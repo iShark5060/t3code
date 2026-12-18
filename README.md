@@ -96,14 +96,9 @@ We wanted something performant, remote-ready, and truly open. If we ever go the 
 
 [All docs](./docs/README.md) has the full list.
 
-## Contributing
+## Building this fork
 
-We have limited review capacity. Small, focused fixes are the most likely to be merged. Features need an approved discussion first.
-
-- Read [CONTRIBUTING.md](./CONTRIBUTING.md) before you report a bug or open a pull request.
-- Put feature requests in [Ideas](https://github.com/pingdotgg/t3code/discussions/categories/ideas).
-- Build from source with the [development runbook](./docs/operations/00_development.md#first-checkout). The [architecture overview](./docs/internals/01_architecture.md) explains how it works.
-- Get help in [Discord](https://discord.gg/jn4EGJjrvv).
+Build from source with the [development runbook](./docs/operations/00_development.md#first-checkout). Releases are a manual Forgejo workflow, described in the [release runbook](./docs/operations/03_release.md).
 
 ## License
 

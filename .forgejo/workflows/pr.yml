@@ -1,0 +1,61 @@
+# build-t3 is a root Debian x86_64 runner. Node comes from setup-vp.
+# The image also needs git, python3, a C toolchain, pkg-config, and libsecret headers.
+name: PR checks
+
+on:
+  pull_request:
+
+concurrency:
+  group: pr-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: build-t3
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build libraries
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y python3 build-essential pkg-config libsecret-1-dev ca-certificates git
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Install
+        run: vp i --frozen-lockfile
+
+      - name: Check
+        run: vp run check
+
+      - name: Ensure Electron runtime is installed
+        run: vp run --filter @t3tools/desktop ensure:electron
+
+      - name: Install Chromium for web tests
+        run: |
+          set -euo pipefail
+          node apps/web/node_modules/playwright/cli.js install --only-shell chromium
+          node apps/web/node_modules/playwright/cli.js install-deps chromium
+
+      - name: Test server
+        run: vp run --filter t3 test
+
+      - name: Test web, desktop, and packages
+        run: >-
+          vp run --parallel --concurrency-limit 4
+          --filter @t3tools/web
+          --filter @t3tools/desktop
+          --filter @t3tools/scripts
+          --filter oxlint-plugin-t3code
+          --filter "./packages/*"
+          test
