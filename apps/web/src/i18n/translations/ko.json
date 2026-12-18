@@ -8187,6 +8187,10 @@
   "95f022c48452dc26": "알 수 없는 IndexedDB 제거 오류",
   "209af684ae725118": "알 수 없는 IndexedDB 커서 오류",
   "3d972ff4e82a7a4a": "이 시스템 컨텍스트에서는 데스크톱 보안 저장소를 사용할 수 없습니다.",
+  "f436016603de5782": [["count"], " commit · ", ["weeks"], " weeks"],
+  "c363acb00ce2d559": [["count"], " commits · ", ["weeks"], " weeks"],
+  "2005a3582ac8a45d": ["Offline · ", ["weeks"], " weeks"],
+  "f33d106b5fb83dac": ["Loading · ", ["weeks"], " weeks"],
   "fc37d0dc21caa8aa": [
     [
       "count",
@@ -10443,6 +10447,12 @@
   "91aadfc843c600de": "Google 계정 확인",
   "a2aaca7ff8310186": "채팅 열기",
   "3a02a2fef4bc8115": "활동",
+  "0438e13b334d9ae7": "GitHub",
+  "e13c0bdc50ab6cfa": "Forgejo",
+  "432886307e6cbd69": "https://git.example.com",
+  "8bb24f4de28c55f9": "Forgejo address",
+  "d5ee6282b10b639f": "username",
+  "3ec5fb24a1d31358": "Clear",
   "2e3883e61e916493": "이미지",
   "ba2e438fdf4bed98": "도구 호출",
   "63765670d612e2c0": [
@@ -21276,6 +21286,7 @@
   "bb73dd0d9c91a45a": "모델을 매핑하려면 서버를 업데이트하세요",
   "00933e00ea3ba26b": "저장할 수 없습니다. 다시 시도하세요.",
   "99a4c3e88fad5453": "한도",
+  "110609dba48c3ced": "Limits have not loaded yet.",
   "d62deebbf56a21aa": "지난 24시간",
   "31d67745f32ff01e": "7일",
   "034099202926ab1d": "30일",

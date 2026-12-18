@@ -8292,6 +8292,10 @@
   "95f022c48452dc26": "不明な IndexedDB 削除エラー",
   "209af684ae725118": "不明な IndexedDB カーソルエラー",
   "3d972ff4e82a7a4a": "このシステムのコンテキストではデスクトップのセキュアストレージを利用できません。",
+  "f436016603de5782": [["count"], " commit · ", ["weeks"], " weeks"],
+  "c363acb00ce2d559": [["count"], " commits · ", ["weeks"], " weeks"],
+  "2005a3582ac8a45d": ["Offline · ", ["weeks"], " weeks"],
+  "f33d106b5fb83dac": ["Loading · ", ["weeks"], " weeks"],
   "fc37d0dc21caa8aa": [
     [
       "count",
@@ -10590,6 +10594,12 @@
   "91aadfc843c600de": "Google アカウントを確認",
   "a2aaca7ff8310186": "チャットを開く",
   "3a02a2fef4bc8115": "アクティビティ",
+  "0438e13b334d9ae7": "GitHub",
+  "e13c0bdc50ab6cfa": "Forgejo",
+  "432886307e6cbd69": "https://git.example.com",
+  "8bb24f4de28c55f9": "Forgejo address",
+  "d5ee6282b10b639f": "username",
+  "3ec5fb24a1d31358": "Clear",
   "2e3883e61e916493": "画像",
   "ba2e438fdf4bed98": "ツール呼び出し",
   "63765670d612e2c0": [
@@ -21439,6 +21449,7 @@
   "bb73dd0d9c91a45a": "モデルをマッピングするにはサーバーを更新してください",
   "00933e00ea3ba26b": "保存できませんでした。もう一度お試しください。",
   "99a4c3e88fad5453": "上限",
+  "110609dba48c3ced": "Limits have not loaded yet.",
   "d62deebbf56a21aa": "過去 24 時間",
   "31d67745f32ff01e": "7 日間",
   "034099202926ab1d": "30 日間",

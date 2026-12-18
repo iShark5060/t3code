@@ -45,6 +45,8 @@ import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUp
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { ContributionHeatmap } from "../../fork/ContributionHeatmap";
+import { UsageLimitsHoverCard } from "../../fork/UsageLimitsHover";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
@@ -208,20 +210,23 @@ function SidebarUtilityItem({
   icon,
   label,
   onClick,
+  detail,
 }: {
   icon: ReactNode;
   label: string;
   onClick: () => void;
+  detail?: ReactNode;
 }) {
   return (
     <SidebarMenuItem className="shrink-0">
       <SharedTooltipTrigger
+        className={detail ? "max-w-xs" : undefined}
         render={
           <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
             {icon}
           </SidebarMenuButton>
         }
-        label={label}
+        label={detail ?? label}
       />
     </SidebarMenuItem>
   );
@@ -320,6 +325,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               icon={<ChartNoAxesColumnIcon />}
               label={gt`Usage`}
               onClick={handleUsageClick}
+              detail={<UsageLimitsHoverCard />}
             />
           ) : null}
         </>
@@ -338,6 +344,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
 }) {
   return (
     <SidebarFooter className="@container">
+      <ContributionHeatmap />
       {/* Half the footer's gap: the icon buttons below already have space above their icons. */}
       <div className="-mb-1 flex flex-col gap-2 empty:hidden">
         <SidebarProviderUpdatePill />
