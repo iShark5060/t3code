@@ -139,6 +139,8 @@ one of those outputs changed, and `T3CODE_RELAY_CLIENT_CONFIG_ENV` redirects it 
 
 ### Deployment CI
 
+This fork does not deploy the relay. The notes below describe the upstream workflow.
+
 The relay is versioned separately from client releases. `.github/workflows/deploy-relay.yml` plans
 the `prod` stage on every push to `main`; when Alchemy detects changes (or `force` is set on
 `workflow_dispatch`), it deploys the persistent `staging` stage (using the un-gated `relay-staging`
