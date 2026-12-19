@@ -47,7 +47,14 @@ function isPrivateEntryName(entryName: string): boolean {
 const SQLITE_ENTRY_PATTERN = /\.sqlite(?:-wal|-shm|-journal)?$/i;
 
 // Finder maintains metadata separately for each directory, including shadow homes.
-const SHADOW_LOCAL_ENTRY_NAMES = new Set(["log", "memories", "tmp", ".DS_Store"]);
+const SHADOW_LOCAL_ENTRY_NAMES = new Set([
+  "log",
+  "memories",
+  "tmp",
+  ".DS_Store",
+  "app-server-control",
+  "app-server-daemon",
+]);
 // Shadow homes may create local runtime locks first; replace them with shared links because they guard shared state.
 const REPLACEABLE_SHARED_RUNTIME_ENTRIES = new Set([
   "mcp-oauth-locks",
@@ -484,6 +491,45 @@ export const materializeCodexShadowHome = Effect.fn("materializeCodexShadowHome"
             sharedHomePath: layout.sharedHomePath,
             effectiveHomePath,
             entryName,
+          })
+        : Effect.void,
+    { discard: true },
+  );
+
+  // Older setups linked some shadow-local entries to the shared home; drop only those links.
+  yield* Effect.forEach(
+    shadowEntryNames,
+    (entryName) =>
+      SHADOW_LOCAL_ENTRY_NAMES.has(entryName)
+        ? Effect.gen(function* () {
+            const linkPath = path.join(effectiveHomePath, entryName);
+            const state = yield* readLinkState({
+              fileSystem,
+              sharedHomePath: layout.sharedHomePath,
+              effectiveHomePath,
+              entryName,
+              linkPath,
+            });
+            if (
+              state._tag !== "Symlink" ||
+              path.resolve(effectiveHomePath, state.target) !==
+                path.join(layout.sharedHomePath, entryName)
+            ) {
+              return;
+            }
+            yield* fileSystem.remove(linkPath).pipe(
+              Effect.catchTags({
+                PlatformError: (cause) =>
+                  new CodexShadowHomeFileSystemError({
+                    sharedHomePath: layout.sharedHomePath,
+                    effectiveHomePath,
+                    operation: "remove",
+                    path: linkPath,
+                    entryName,
+                    cause,
+                  }),
+              }),
+            );
           })
         : Effect.void,
     { discard: true },

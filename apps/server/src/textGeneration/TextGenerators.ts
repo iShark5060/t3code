@@ -20,7 +20,7 @@ import { HttpClient } from "effect/http";
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { SECRET_REDACTED } from "../settingsSecrets.ts";
+import { isSecretRedaction } from "../settingsSecrets.ts";
 import {
   TEXT_GENERATOR_DRIVERS,
   type TextGeneratorConnection,
@@ -136,7 +136,7 @@ export const make = Effect.gen(function* () {
       const config =
         input.config === undefined
           ? saved
-          : input.config.apiKey === SECRET_REDACTED
+          : isSecretRedaction(input.config.apiKey)
             ? // The saved key goes only to the endpoint it was saved for.
               {
                 ...input.config,

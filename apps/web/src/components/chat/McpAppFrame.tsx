@@ -15,6 +15,7 @@ import {
   MCP_APP_COLOR_SCHEME_PARAM,
   MCP_APP_DEFAULT_HEIGHT,
   MCP_APP_MAX_HEIGHT,
+  MCP_APP_MIN_HEIGHT,
   mcpAppAllowAttribute,
   mcpAppFileName,
   type McpAppReference,
@@ -511,7 +512,7 @@ export function McpAppFrame(props: {
           ? "box-content overflow-hidden rounded-lg border border-border"
           : undefined
       }
-      style={{ height }}
+      style={{ height: navigatedAway ? Math.max(height, MCP_APP_MIN_HEIGHT) : height }}
     >
       <div
         ref={attachBox}

@@ -186,11 +186,8 @@ function followThread(threadKey: string, threadRef: ScopedThreadRef): () => void
         autoShowFloatingPreview: getClientSettings().browserAutoShowFloatingPreview,
       });
     }
-    if (
-      before.sessions !== next.sessions ||
-      before.listLoaded !== next.listLoaded ||
-      before.closingTabIds !== next.closingTabIds
-    ) {
+    // A closing mark only keeps a tab from being added, so it needs no reconcile.
+    if (before.sessions !== next.sessions || before.listLoaded !== next.listLoaded) {
       followPreviewSessions(threadRef, next, before);
     }
   });

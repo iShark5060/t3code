@@ -181,6 +181,26 @@ function publishPushFailureDetail(input: {
   }
 }
 
+function cloneFailureDetail(
+  cloneUrl: string,
+  stderrTail: ReadonlyArray<string>,
+  cause: unknown,
+): string {
+  const detail =
+    stderrTail.length > 0 ? stderrTail.join(" ") : "The repository could not be cloned.";
+  const url = URL.parse(cloneUrl);
+  if (
+    !isGitCommandError(cause) ||
+    cause.reason !== "authentication_failed" ||
+    !detail.includes("terminal prompts disabled") ||
+    url === null ||
+    (url.protocol !== "https:" && url.protocol !== "http:")
+  ) {
+    return detail;
+  }
+  return `${detail} Git has no credentials for ${url.host} and T3 Code cannot prompt for them. Set up a Git credential helper for ${url.host} on the server (your host's CLI may offer one), or clone with the SSH URL and an SSH key, then retry.`;
+}
+
 type CloneFallback =
   | { readonly protocol: "https"; readonly url: string }
   | { readonly protocol: "ssh"; readonly url: string };
@@ -470,10 +490,7 @@ export const make = Effect.gen(function* () {
             new SourceControlRepositoryError({
               operation: "cloneRepository",
               provider,
-              detail:
-                stderrTail.length > 0
-                  ? stderrTail.join(" ")
-                  : "The repository could not be cloned.",
+              detail: cloneFailureDetail(normalizedCloneUrl, stderrTail, cause),
               cause,
             }),
         ),

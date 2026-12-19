@@ -20,6 +20,7 @@ export const CODEX_DIRECT_ONLY_T3_TOOLS = [
   "t3_thread_wait",
   "delegate_task",
   "request_secret",
+  "t3_submit_output",
 ] as const;
 export const CODEX_DIRECT_ONLY_T3_TOOL_SET: ReadonlySet<string> = new Set(
   CODEX_DIRECT_ONLY_T3_TOOLS,
