@@ -941,6 +941,25 @@ function fetchFailureDetail(stderr: string): string | undefined {
 }
 
 // Git 2.53+ reports ref races as fetching-ref failures; older versions say cannot lock ref.
+// A signature takes an agent milliseconds unless it is asking a person to approve the key.
+const SSH_KEY_APPROVAL_WINDOW = Duration.seconds(10);
+// OpenSSH logs this at -v just before it asks the agent to sign, then nothing until the answer.
+const SSH_KEY_ACCEPTED_LINE = /^debug1: Server accepts key: /;
+const OPENSSH_COMMAND = /^(?:\S*[\\/])?ssh(?:\.exe)?(?=\s|$)/i;
+
+/**
+ * The ssh command Git would run, with OpenSSH's debug log on. Null leaves Git's own choice alone:
+ * a GIT_SSH program or a wrapper under another name may not take OpenSSH's options.
+ */
+function verboseSshCommand(
+  env: NodeJS.ProcessEnv,
+  configuredSshCommand: string | null,
+): string | null {
+  const command =
+    env.GIT_SSH_COMMAND ?? configuredSshCommand ?? (env.GIT_SSH === undefined ? "ssh" : null);
+  return command !== null && OPENSSH_COMMAND.test(command.trimStart()) ? `${command} -v` : null;
+}
+
 function isRefLockFailure(stderr: string): boolean {
   return stderr
     .split(/\r?\n/)
@@ -10632,8 +10651,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const fetchRemote = Effect.fn("fetchRemote")(function* (input: GitVcsDriver.GitFetchRemoteInput) {
     const args = ["fetch", "--quiet", "--", input.remoteName];
+    const hostEnvForSsh = yield* HostProcess.Environment;
+    const sshCommand = verboseSshCommand(
+      hostEnvForSsh,
+      yield* readConfigValue(input.cwd, "core.sshCommand").pipe(Effect.orElseSucceed(() => null)),
+    );
     const options = {
-      env: yield* upstreamRefreshEnvironment,
+      env: {
+        ...(yield* upstreamRefreshEnvironment),
+        ...(sshCommand === null ? {} : { GIT_SSH_COMMAND: sshCommand }),
+      },
       fallbackErrorDetail: `git fetch ${input.remoteName} failed`,
       timeoutMs: FETCH_REMOTE_TIMEOUT_MS,
     };
@@ -10655,12 +10682,46 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ),
     };
     const runFetch = (fetchArgs: readonly string[]) => {
-      const run = (env: NodeJS.ProcessEnv) =>
-        executeGitWithStableDiagnostics("GitVcsDriver.fetchRemote", input.cwd, fetchArgs, {
-          ...options,
-          env,
-          allowNonZeroExit: true,
-        });
+      const run = Effect.fn("GitVcsDriver.fetchRemote.run")(function* (env: NodeJS.ProcessEnv) {
+        const unapproved = yield* Deferred.make<never, GitCommandError>();
+        const approval = yield* Ref.make<Fiber.Fiber<boolean> | null>(null);
+        const failUnapproved = Effect.sleep(SSH_KEY_APPROVAL_WINDOW).pipe(
+          Effect.andThen(
+            Deferred.fail(
+              unapproved,
+              new GitCommandError({
+                ...gitCommandContext({
+                  operation: "GitVcsDriver.fetchRemote",
+                  cwd: input.cwd,
+                  args: fetchArgs,
+                }),
+                detail:
+                  "Git is waiting for SSH key authorization. Approve the request in the SSH agent on the server, then retry.",
+              }),
+            ),
+          ),
+        );
+        return yield* Effect.raceFirst(
+          executeGitWithStableDiagnostics("GitVcsDriver.fetchRemote", input.cwd, fetchArgs, {
+            ...options,
+            env,
+            allowNonZeroExit: true,
+            progress: {
+              onStderrLine: Effect.fn("GitVcsDriver.fetchRemote.onStderrLine")(function* (
+                line: string,
+              ) {
+                const previous = yield* Ref.get(approval);
+                if (previous !== null) yield* Fiber.interrupt(previous);
+                yield* Ref.set(
+                  approval,
+                  SSH_KEY_ACCEPTED_LINE.test(line) ? yield* Effect.forkChild(failUnapproved) : null,
+                );
+              }),
+            },
+          }),
+          Deferred.await(unapproved),
+        );
+      });
       return run(stallBoundedEnv).pipe(
         Effect.flatMap((result) => {
           if (result.exitCode === 0) return Effect.succeed(result);
