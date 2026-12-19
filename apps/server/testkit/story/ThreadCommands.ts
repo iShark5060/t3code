@@ -192,7 +192,10 @@ export const Thread = {
       ),
   }),
 
-  continue: (threadId: ThreadId): CommandBuilder => ({
+  continue: (
+    threadId: ThreadId,
+    options: Pick<SendOptions, "modelSelection"> = {},
+  ): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: "resume last interrupted run",
     threadId,
@@ -203,7 +206,7 @@ export const Thread = {
         `Thread.continue: ${tid} has no interrupted run`,
       );
       return {
-        ...dispatchMessage(ctx, tid, "continue", "", { type: "start_immediately" }, {}),
+        ...dispatchMessage(ctx, tid, "continue", "", { type: "start_immediately" }, options),
         manualContinuationOfRunId: source.id,
       };
     }),

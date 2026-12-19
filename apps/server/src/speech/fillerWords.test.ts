@@ -9,4 +9,10 @@ describe("removeSpeechFillerWords", () => {
     expect(removeSpeechFillerWords("see eee.pl now", "pl")).toBe("see eee.pl now");
     expect(removeSpeechFillerWords("yyy popraw login", "en")).toBe("yyy popraw login");
   });
+
+  it("keeps the sentence period when it drops a filler", () => {
+    expect(removeSpeechFillerWords("Hello um.", "en")).toBe("Hello.");
+    expect(removeSpeechFillerWords("Hello, um.", "en")).toBe("Hello.");
+    expect(removeSpeechFillerWords("um.", "en")).toBe("");
+  });
 });

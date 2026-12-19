@@ -101,6 +101,7 @@ import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { countProjectMonogramGraphemes } from "@t3tools/shared/projectMonogram";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
+import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import {
   contextBoundaryOrdinal,
@@ -10546,6 +10547,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       targetProviderThread === undefined ||
       targetProviderThread.nativeThreadRef === null ||
       requiresFullProviderSwitchContext;
+    // Resume sends the original request as the live prompt. A run the provider never accepted
+    // has no provider work to replay alongside it.
+    const resumedSource =
+      providerSwitchCoveredRuns.length > 0
+        ? unsentManualContinuationSource(command, projection)
+        : undefined;
+    const resumedSourceUndelivered =
+      resumedSource !== undefined &&
+      !projection.providerTurns.some(
+        (turn) =>
+          isDeliveredProviderTurn(turn) &&
+          projection.attempts.some(
+            (attempt) => attempt.id === turn.runAttemptId && attempt.runId === resumedSource.id,
+          ),
+      );
+    const replayRunIds = providerSwitchCoveredRuns.flatMap((run) =>
+      resumedSourceUndelivered && run.id === resumedSource.id ? [] : [run.id],
+    );
     const providerSwitchInheritedItems =
       isProviderSwitch &&
       !canResumeAcrossInstances &&
@@ -10567,15 +10586,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(latestCompletedRun !== undefined && providerSwitchNeedsFullContext
             ? legacyImportItems
             : []),
-          ...(providerSwitchCoveredRuns.length === 0
+          ...(replayRunIds.length === 0
             ? []
-            : yield* readProviderSwitchItems(
-                command.threadId,
-                providerSwitchCoveredRuns.map((run) => run.id),
-              )),
+            : yield* readProviderSwitchItems(command.threadId, replayRunIds)),
         ];
     const providerSwitchTransferId =
-      !hasProviderSwitchHistory || providerSwitchFromProviderInstanceId === undefined
+      providerSwitchItems.length === 0 ||
+      latestHandoffRun === undefined ||
+      providerSwitchFromProviderInstanceId === undefined
         ? null
         : yield* mapDispatchError(command)(
             idAllocator.allocate.contextTransfer({
