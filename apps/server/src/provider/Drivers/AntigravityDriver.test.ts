@@ -1030,22 +1030,25 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         }
 
         // 4. A read-only ~/.local/bin/agy native binary must stay manual-only.
-        yield* fs.writeFileString(wrapperPath, "\x7fELF-readonly-agy", { mode: 0o555 });
-        yield* fs.chmod(wrapperPath, 0o555);
-        h.controls.selected = {
-          executablePath: wrapperPath,
-          source: "path",
-          version: "1.5.11",
-          managedVersionDirectory: null,
-        };
-        yield* h.instance.snapshot.refresh;
-        expect((yield* h.instance.snapshot.getSnapshot).versionAdvisory).toMatchObject({
-          status: "behind_latest",
-          canUpdate: false,
-          updateCommand: null,
-        });
-        expect((yield* h.instance.snapshot.resolveMaintenance()).update).toBeNull();
-        yield* fs.chmod(wrapperPath, 0o755);
+        // Root can still write a mode-0555 file, so this case does not exist there.
+        if (process.getuid?.() !== 0) {
+          yield* fs.writeFileString(wrapperPath, "\x7fELF-readonly-agy", { mode: 0o555 });
+          yield* fs.chmod(wrapperPath, 0o555);
+          h.controls.selected = {
+            executablePath: wrapperPath,
+            source: "path",
+            version: "1.5.11",
+            managedVersionDirectory: null,
+          };
+          yield* h.instance.snapshot.refresh;
+          expect((yield* h.instance.snapshot.getSnapshot).versionAdvisory).toMatchObject({
+            status: "behind_latest",
+            canUpdate: false,
+            updateCommand: null,
+          });
+          expect((yield* h.instance.snapshot.resolveMaintenance()).update).toBeNull();
+          yield* fs.chmod(wrapperPath, 0o755);
+        }
       }),
   );
 
