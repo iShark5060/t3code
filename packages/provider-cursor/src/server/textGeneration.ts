@@ -50,6 +50,28 @@ function cursorSdkResultDetail(result: RunResult): string {
 }
 
 // Sandboxing fails without cursorsandbox or after a process-wide unsupported result.
+// The SDK defaults a missing type to workspace_readwrite, the policy T3 requests; network keys leave files alone.
+const NETWORK_SANDBOX_POLICY_KEYS = new Set([
+  "networkPolicy",
+  "networkAccess",
+  "networkPolicyStrict",
+]);
+
+function sandboxPolicyKeepsFilesystemIsolation(text: string): boolean {
+  let policy: unknown;
+  try {
+    policy = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (typeof policy !== "object" || policy === null || Array.isArray(policy)) return false;
+  return Object.entries(policy).every(([key, value]) =>
+    key === "type"
+      ? value === "workspace_readwrite" || value === "workspace_readonly"
+      : NETWORK_SANDBOX_POLICY_KEYS.has(key),
+  );
+}
+
 function cursorSandboxUnsupported(cause: unknown): boolean {
   const seen = new Set<object>();
   let current = cause;
@@ -236,8 +258,14 @@ export const makeCursorTextGeneration = Effect.fn("makeCursorTextGeneration")(fu
       const apiKey = yield* resolveCursorApiKey(operation);
       const sdkFailure = (detail: string) => (cause: unknown) =>
         new TextGenerationError({ operation, detail, cause });
-      // sandbox.json expands writable paths independently of settingSources; the public API cannot override it.
-      if (yield* fs.exists(`${yield* HostProcess.HomeDirectory}/.cursor/sandbox.json`)) {
+      // sandbox.json can expand writable paths independently of settingSources; the public API cannot override it.
+      const sandboxPolicyPath = `${yield* HostProcess.HomeDirectory}/.cursor/sandbox.json`;
+      if (
+        (yield* fs.exists(sandboxPolicyPath)) &&
+        !sandboxPolicyKeepsFilesystemIsolation(
+          yield* fs.readFileString(sandboxPolicyPath).pipe(Effect.orElseSucceed(() => "")),
+        )
+      ) {
         return yield* new TextGenerationError({
           operation,
           detail:

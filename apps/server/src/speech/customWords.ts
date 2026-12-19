@@ -171,6 +171,8 @@ export function makeSpeechTextCorrector(
       const lenDiff = candLen > custLen ? candLen - custLen : custLen - candLen;
       if (lenDiff > (longest * 0.25 > 2 ? longest * 0.25 : 2)) continue;
       const distance = editDistance(candidate, custom.key) / longest;
+      // Digits are not misheard spellings: "to code" is not "T3 Code".
+      if (candidate.replace(/\D/g, "") !== custom.key.replace(/\D/g, "")) continue;
       // Even with a 0.3x phonetic discount, distances >= 0.6 can never beat MATCH_THRESHOLD (0.18).
       if (distance >= 0.6) continue;
       let score = distance;
@@ -263,6 +265,11 @@ export function makeSpeechTextCorrector(
     const key = foldApostrophes(spelling).toLocaleLowerCase();
     if (!foldedLookup.has(key)) foldedLookup.set(key, term);
   }
+  const lowercaseTerms = new Set(
+    dictionary
+      .map(({ term }) => foldApostrophes(term))
+      .filter((term) => term === term.toLocaleLowerCase()),
+  );
   const branches = [...new Set(spellings.map(({ spelling }) => escapeSpelling(spelling)))];
   const pattern = new RegExp(
     `(?<!${WORD_CHARACTER})(?:${branches.join("|")})(?!${WORD_CHARACTER})`,
@@ -274,7 +281,9 @@ export function makeSpeechTextCorrector(
     for (const match of text.matchAll(pattern)) {
       output += apply(text.slice(cursor, match.index));
       const matched = normalizeWord(match[0]).toLocaleLowerCase();
-      output += lookup.get(matched) ?? foldedLookup.get(foldApostrophes(matched)) ?? match[0];
+      const term = lookup.get(matched) ?? foldedLookup.get(foldApostrophes(matched)) ?? match[0];
+      // An all-lowercase term has no casing to impose, so the spoken capitals stay.
+      output += lowercaseTerms.has(foldApostrophes(matched)) ? match[0] : term;
       cursor = match.index + match[0].length;
     }
     return output + apply(text.slice(cursor));

@@ -76,6 +76,11 @@ describe("createGitDiffFileContentsLoader", () => {
       oldLines: originalLines,
       newLines: changedLines.map((line, index) => (index === 30 ? "edited since" : line)),
     },
+    {
+      name: "changed an unchanged line on only one side before the hunk",
+      oldLines: originalLines.map((line, index) => (index === 10 ? "line 11 edited" : line)),
+      newLines: changedLines,
+    },
   ])("rejects contents that $name", async ({ oldLines, newLines }) => {
     const loader = loaderReturning(toContents(oldLines), toContents(newLines));
 
