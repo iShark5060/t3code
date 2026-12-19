@@ -1126,7 +1126,7 @@ const layerBase: Layer.Layer<
 
           // Planning does not lock the source. Once deletion commits, maintenance
           // can remove its checkpoints or runs, so a new fork or merge-back must
-          // not reference that history.
+          // not reference that history. A fork may still use a run a live fork shows.
           if (input.commandType === "thread.fork" || input.commandType === "thread.merge_back") {
             const missingSourceError =
               input.commandType === "thread.fork"
@@ -1134,12 +1134,14 @@ const layerBase: Layer.Layer<
                 : "Cannot merge back from a missing or deleted thread.";
             for (const event of input.events) {
               let sourceId: ThreadId | null = null;
+              let runId: RunId | null = null;
               if (
                 input.commandType === "thread.fork" &&
                 event.type === "thread.created" &&
                 event.payload.forkedFrom?.type === "run"
               ) {
                 sourceId = event.payload.forkedFrom.threadId;
+                runId = event.payload.forkedFrom.runId;
               } else if (
                 input.commandType === "thread.merge_back" &&
                 event.type === "context-transfer.created" &&
@@ -1152,7 +1154,10 @@ const layerBase: Layer.Layer<
                 SELECT 1 FROM orchestration_v2_projection_threads
                 WHERE thread_id = ${sourceId} AND deleted_at IS NULL
               `;
-              if (source.length === 0) {
+              if (
+                source.length === 0 &&
+                (runId === null || !(yield* projectionStore.isRunShownByLiveFork(sourceId, runId)))
+              ) {
                 const receipt: CommandReceiptStore.CommandReceiptV2 = {
                   commandId: input.commandId,
                   threadId: input.threadId,
