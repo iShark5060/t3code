@@ -1,7 +1,10 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- kill(0) cannot tell a zombie from a live process.
+import * as NodeFS from "node:fs";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { ProviderInstanceId, type ProviderAuthState } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -17,7 +20,19 @@ const apiKey = "sk-test-secret-value";
 const isAlive = (pid: number) => {
   try {
     process.kill(pid, 0);
-    return true;
+  } catch {
+    return false;
+  }
+  // kill(0) still succeeds for a zombie until the parent reaps it.
+  if (HostProcess.Platform.defaultValue() !== "linux") return true;
+  try {
+    const stat = NodeFS.readFileSync(`/proc/${pid}/stat`, "utf8");
+    return (
+      stat
+        .slice(stat.lastIndexOf(")") + 2)
+        .trim()
+        .split(/\s+/)[0] !== "Z"
+    );
   } catch {
     return false;
   }
