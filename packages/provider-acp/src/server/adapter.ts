@@ -12287,7 +12287,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 (cause) =>
                   new ProviderAdapter.ProviderAdapterProtocolError({
                     driver,
-                    detail: "Failed to build ACP attachment prompt",
+                    detail:
+                      cause._tag === "AcpRequestError" && cause.code === -32602
+                        ? "Failed to build ACP attachment prompt"
+                        : "Failed to read ACP prompt attachments",
                     payload: cause,
                   }),
               ),

@@ -373,11 +373,11 @@ it.effect("asks once for every checkout of a server no integration claims", () =
       "gitlab-cli auth status --hostname git.example.internal",
     ]);
 
-    yield* TestClock.adjust("59 minutes");
+    // An SSH host names no forge, so a sign-in may claim it at any time.
+    yield* TestClock.adjust("59 seconds");
     yield* resolveUnknown(registry, "a");
     assert.deepStrictEqual(asked, once);
-
-    yield* TestClock.adjust("1 minute");
+    yield* TestClock.adjust("1 second");
     yield* resolveUnknown(registry, "a");
     assert.deepStrictEqual(asked, [...once, ...once]);
   }).pipe(Effect.provideService(SpawnExecutableResolution, onPath)),

@@ -288,9 +288,13 @@ const make = Effect.gen(function* () {
     project: OrchestrationProjectShell,
     binding: IssueTrackerProjectBinding | undefined,
   ) =>
-    (project.repositoryIdentity != null
+    // The shell's copy of an identity no forge claimed lags a sign-in made since.
+    (project.repositoryIdentity != null && project.repositoryIdentity.provider !== "unknown"
       ? Effect.succeed(project.repositoryIdentity)
-      : repositoryIdentities.resolve(project.workspaceRoot).pipe(Effect.orElseSucceed(() => null))
+      : repositoryIdentities.resolve(project.workspaceRoot).pipe(
+          Effect.orElseSucceed(() => null),
+          Effect.map((resolved) => resolved ?? project.repositoryIdentity),
+        )
     ).pipe(
       Effect.zipWith(resolveStandaloneBindings(binding), (repositoryIdentity, standalone) => [
         ...standalone,

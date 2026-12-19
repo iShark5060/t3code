@@ -275,6 +275,7 @@ import {
   makeProviderRetryTurnItem,
   PROVIDER_RETRY_BUDGET_MS,
   providerProcessExitGuidance,
+  sleepWhileAwake,
 } from "@t3tools/provider-core/server/failure";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
@@ -12759,7 +12760,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               context.unansweredRequestSince = since;
               const previousWatch = context.unansweredRequestWatch;
               // Only the wait is interruptible: a fired failure runs on its own fiber.
-              context.unansweredRequestWatch = yield* Effect.sleep(PROVIDER_RETRY_BUDGET_MS).pipe(
+              context.unansweredRequestWatch = yield* sleepWhileAwake(
+                PROVIDER_RETRY_BUDGET_MS,
+              ).pipe(
                 Effect.andThen(
                   failUnansweredRequest(context, since).pipe(Effect.forkIn(sessionScope)),
                 ),
@@ -13335,7 +13338,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               previous?.itemOrdinal ??
               (yield* resolveItemOrdinal(context, `terminal-failure:${context.providerTurnId}`));
             // Only the wait is interruptible: a fired failure runs on its own fiber.
-            const expiryWatch = yield* Effect.sleep(PROVIDER_RETRY_BUDGET_MS).pipe(
+            const expiryWatch = yield* sleepWhileAwake(PROVIDER_RETRY_BUDGET_MS).pipe(
               Effect.andThen(
                 failExpiredProviderRetry(context, updatedAt).pipe(Effect.forkIn(sessionScope)),
               ),
