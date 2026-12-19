@@ -25,6 +25,7 @@ import {
   checkOpenCodeProviderStatus,
   makeOpenCode2CatalogWatch,
   makeOpenCode2ModelLoader,
+  openCode2ProviderModels,
   type OpenCode2Model,
 } from "./status.ts";
 import { readOpenCodeGoUsageLimits } from "./usageLimits.ts";
@@ -717,6 +718,33 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
       NodeAssert.deepEqual(legacySlugs(openCode2.models), expected);
     }),
   );
+
+  it("keeps a model current when a later variant of another kind shares its family and price", () => {
+    const models = openCode2ProviderModels(
+      makeOpenCodeSettings(),
+      (
+        [
+          ["gpt-6.2-astra", "gpt-astra", "2026-11-17", "8/40"],
+          ["gpt-6.2-astra-pro", "gpt-astra", "2026-11-17", "8/40"],
+          ["gpt-6.2-astra-healthcare", "gpt-astra", "2026-11-24", "8/40"],
+          ["gpt-6.2-sol", "gpt-sol", "2026-11-17", "2/10"],
+          ["gpt-6.1-sol-healthcare", "gpt-sol", "2026-11-24", "2/10"],
+        ] as const
+      ).map(([id, family, released, price]) => ({
+        providerID: "openai",
+        id,
+        name: id,
+        variants: [],
+        family,
+        released: Date.parse(released),
+        price,
+      })),
+    );
+    NodeAssert.deepEqual(
+      models.filter((model) => model.isLegacy).map((model) => model.slug),
+      [],
+    );
+  });
 });
 
 it.layer(layerTest)("checkOpenCodeProviderStatus with configured server URL", (it) => {

@@ -135,6 +135,16 @@ describe("handoff budget", () => {
       completedAt: now,
       updatedAt: now,
     };
+    assert.equal(
+      historicalMessage({
+        ...base,
+        type: "command_execution",
+        input: "printf",
+        output: "x\u007f\u0019y\tz\n",
+        exitCode: 0,
+      })?.text,
+      "Command: printf\nExit code: 0\nxy\tz\n",
+    );
     const command = historicalMessage({
       ...base,
       type: "command_execution",

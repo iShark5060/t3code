@@ -823,6 +823,43 @@ it.effect("a launch binds only an existing checkout that is one of the project's
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect("a launch binds a worktree when the project path's case differs from Git's", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fileSystem.realPath(
+      yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-case-" }),
+    );
+    const repo = path.join(root, "Repo");
+    const worktree = path.join(root, "feature");
+    yield* fileSystem.makeDirectory(repo);
+    const differentCase = path.join(root, "repo");
+    if (!(yield* fileSystem.exists(differentCase))) return;
+
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const { projectId, built, call } = yield* clientLaunchHarness({
+      runtimeModeCeiling: "auto",
+      launched,
+      workspaceRoot: differentCase,
+      linked: true,
+    });
+    const git = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provideContext(built));
+    for (const args of [
+      ["init", "-b", "main"],
+      ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init"],
+      ["worktree", "add", "-b", "feature", worktree],
+    ]) {
+      yield* git.execute({ operation: "test.setupRepo", cwd: repo, args });
+    }
+    const result = yield* call("t3_thread_launch", {
+      title: "Fix",
+      projectId,
+      workspaceStrategy: { type: "existing_worktree", worktreePath: worktree },
+    });
+    expect(result.at(-1)?.result).toMatchObject({ projectId });
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("a launch binds a task folder of a project whose folder is not a repository", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;

@@ -77,6 +77,7 @@ import {
 } from "@t3tools/contracts";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
+import { withoutControlCharacters } from "@t3tools/shared/controlCharacters";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -1445,7 +1446,8 @@ function timelineItem(input: {
 }): OrchestratorMcpThreadTimelineItem {
   const { item } = input.row;
   const itemText = turnItemText(item);
-  const text = itemText === null ? null : withoutWebhookUrlToken(itemText);
+  const text =
+    itemText === null ? null : withoutControlCharacters(withoutWebhookUrlToken(itemText));
   const offset = textPageStart(text, input.textOffset ?? 0);
   const end = textPageEnd(text, offset, input.maxChars);
   const textTruncated = text !== null && text.length > end;

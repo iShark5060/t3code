@@ -340,7 +340,19 @@ const makeRegistry = Effect.fn("makeSourceControlProviderRegistry")(function* (i
             }),
         ),
       );
-      return yield* refineContext(cwd, selectProviderContext(remotes.remotes));
+      const selected = selectProviderContext(remotes.remotes);
+      const context = yield* refineContext(cwd, selected);
+      if (context?.provider.kind !== "unknown") return context;
+      // An origin no integration claims must not hide a remote on a recognized host.
+      const recognized = remotes.remotes
+        .map((remote) => {
+          const provider = sourceControlDefinitions.recognizeRemote(remote.url);
+          return provider && provider.kind !== "unknown"
+            ? { provider, remoteName: remote.name, remoteUrl: remote.url }
+            : null;
+        })
+        .find((candidate) => candidate !== null);
+      return recognized ?? context;
     },
   );
 

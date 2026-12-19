@@ -21,6 +21,7 @@ import {
   isAntigravitySignInRequiredError,
   makeAntigravityStderrHandler,
   makeAntigravityStdoutTransform,
+  antigravityAuthConfigIssue,
   antigravityLoginResponse,
   parseAntigravityAuthorizationUrl,
   prepareAntigravityProfile,
@@ -131,8 +132,16 @@ describe("Antigravity process environment", () => {
       gcpProject: "",
       gcpLocation: "",
     });
-    expect(vertexKey.GOOGLE_API_KEY).toBe("vertex-secret");
+    expect(vertexKey.GOOGLE_API_KEY).toBeUndefined();
     expect(vertexKey.GEMINI_API_KEY).toBeUndefined();
+    expect(
+      antigravityAuthConfigIssue({
+        authMethod: "agent-platform",
+        apiKey: "vertex-secret",
+        gcpProject: "proj",
+        gcpLocation: "global",
+      }),
+    ).not.toBeNull();
 
     const business = spawnFor({
       authMethod: "oauth-business",

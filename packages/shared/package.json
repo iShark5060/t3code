@@ -158,6 +158,10 @@
       "types": "./src/shell.ts",
       "import": "./src/shell.ts"
     },
+    "./controlCharacters": {
+      "types": "./src/controlCharacters.ts",
+      "import": "./src/controlCharacters.ts"
+    },
     "./appImageRuntimeEnv": {
       "types": "./src/appImageRuntimeEnv.ts",
       "import": "./src/appImageRuntimeEnv.ts"

@@ -31,20 +31,22 @@ export function UsageLimitsHoverCard() {
   const rows = buildUsageHoverRows(accounts, showUsed);
 
   return (
-    <div className="flex min-w-52 flex-col gap-2 py-1 text-left">
-      <p className="text-sm font-medium text-sidebar-foreground">{gt`Limits`}</p>
+    <div className="flex min-w-52 flex-col px-1 text-left text-pretty">
+      <p className="text-sm leading-5 font-medium">{gt`Limits`}</p>
       {rows.length === 0 ? (
-        <p className="text-xs text-sidebar-muted-foreground">{gt`Limits have not loaded yet.`}</p>
+        <p className="mt-0.5 text-xs leading-4 text-muted-foreground">{gt`Limits have not loaded yet.`}</p>
       ) : (
         rows.map((row) => (
-          <section key={`${row.driver}:${row.label}`}>
-            <p className="mb-1 text-xs font-semibold text-sidebar-foreground">{row.label}</p>
+          <section className="pt-3 pb-1" key={`${row.driver}:${row.label}`}>
+            <p className="mb-1 text-xs leading-4 font-semibold">{row.label}</p>
             {row.bars.map((bar) => (
               <div
                 key={bar.id}
                 className="mt-1.5 grid grid-cols-[auto_minmax(7rem,1fr)] items-center gap-2"
               >
-                <span className="text-xs text-secondary-label tabular-nums">{bar.short}</span>
+                <span className="text-xs leading-5 text-muted-foreground tabular-nums">
+                  {bar.short}
+                </span>
                 <span className="h-1.5 overflow-hidden rounded-full bg-current/15">
                   <span
                     className="block h-full rounded-full"

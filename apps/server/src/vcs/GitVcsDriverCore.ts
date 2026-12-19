@@ -103,6 +103,22 @@ function filterPrivateCheckpointRefs(stdout: string): string {
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+
+// Git reports paths in the case on disk; FileSystem.realPath keeps the case it is given.
+const realPathOnDisk = (target: string) =>
+  Effect.callback<string, NodeJS.ErrnoException>((resume) => {
+    NodeFS.realpath.native(target, (error, resolved) => {
+      resume(error ? Effect.fail(error) : Effect.succeed(resolved));
+    });
+  });
+
+// With `AddKeysToAgent`, every background fetch asks the agent to store the key, and gpg-agent
+// opens pinentry for it. A command-line `-o` beats ssh_config; only OpenSSH takes it.
+const withoutAddKeysToAgent = (sshCommand: string) => {
+  const program = /^\s*(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(sshCommand);
+  const name = (program?.[1] ?? program?.[2] ?? program?.[3])?.split(/[\\/]/).at(-1)?.toLowerCase();
+  return name === "ssh" || name === "ssh.exe" ? `${sshCommand} -o AddKeysToAgent=no` : sshCommand;
+};
 /** T3's record of the branch, named as on the host, that a branch was cut from. */
 const branchBaseConfigKey = (branch: string) => `branch.${branch}.t3-merge-base`;
 /**
@@ -2569,7 +2585,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ? executable
       : `'${executable.replaceAll("'", "'\\''")}'`;
     return {
-      ...override("GIT_SSH_COMMAND", command ?? fallback),
+      ...override("GIT_SSH_COMMAND", withoutAddKeysToAgent(command ?? fallback)),
       ...override("GIT_SSH_VARIANT", variant ?? "auto"),
     };
   });
@@ -11228,8 +11244,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         : [];
     });
     if (candidates.length === 0) return [];
-    const commonDir = yield* readGitCommonDir(cwd);
-    if (commonDir === null) return [];
+    const projectCommonDir = yield* readGitCommonDir(cwd);
+    if (projectCommonDir === null) return [];
+    const commonDir = yield* realPathOnDisk(projectCommonDir).pipe(
+      Effect.orElseSucceed(() => projectCommonDir),
+    );
 
     const valid = yield* Effect.filter(
       candidates,
@@ -11237,7 +11256,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         Effect.gen(function* () {
           // Locked registrations can outlive their checkouts, and Git can list a separate metadata
           // directory as the main worktree. Probe the current directory before granting access.
-          const physical = yield* fileSystem.realPath(worktree);
+          const physical = yield* realPathOnDisk(worktree);
           const prefix = "false\ntrue\n";
           const readPaths = (...args: string[]) =>
             executeGit(
@@ -11273,11 +11292,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ) {
             return false;
           }
-          const physicalRoot = yield* fileSystem.realPath(root);
+          const physicalRoot = yield* realPathOnDisk(root);
           if (path.relative(physicalRoot, physical) !== "") return false;
           const candidateCommonDir = yield* resolveGitCommonDirOutput(physical, commonDirOutput);
-          if (path.relative(commonDir, candidateCommonDir) !== "") return false;
-          const adminDir = yield* fileSystem.realPath(gitDirPath);
+          if (
+            path.relative(
+              commonDir,
+              yield* realPathOnDisk(candidateCommonDir).pipe(
+                Effect.orElseSucceed(() => candidateCommonDir),
+              ),
+            ) !== ""
+          ) {
+            return false;
+          }
+          const adminDir = yield* realPathOnDisk(gitDirPath);
           if (main) return path.relative(commonDir, adminDir) === "";
           // Git lists the main entry first. A linked entry must point back from its own admin dir.
           if (path.relative(path.join(commonDir, "worktrees"), path.dirname(adminDir)) !== "") {
@@ -11286,7 +11314,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           const gitFile = yield* fileSystem.readFileString(path.join(adminDir, "gitdir"));
           const registered = path.resolve(adminDir, gitFile.replace(/\r?\n$/, ""));
           if (path.basename(registered) !== ".git") return false;
-          const registeredRoot = yield* fileSystem.realPath(path.dirname(registered));
+          const registeredRoot = yield* realPathOnDisk(path.dirname(registered));
           return path.relative(registeredRoot, physical) === "";
         }).pipe(Effect.orElseSucceed(() => false)),
       { concurrency: 8 },

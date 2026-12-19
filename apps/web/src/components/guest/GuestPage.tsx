@@ -489,6 +489,7 @@ function GuestThread({
           onImageExpand={openExpandedImage}
           onFileOpen={openFile}
           renderHtmlRender={renderHtmlRender}
+          renderMcpApp={() => null}
           renderFooter={(items) => {
             const unplaced = unplacedGuestMessages(messages, items, awaitingRowIds);
             return unplaced.length === 0 ? null : (

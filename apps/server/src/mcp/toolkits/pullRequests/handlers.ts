@@ -804,7 +804,24 @@ const make = Effect.gen(function* () {
           ? { number: input.number, repository: targetRepository }
           : null;
     if (named === null) return yield* new PullRequestBranchHasNoneError();
-    const target = yield* resolveTarget(named, project);
+    // resolveTarget's errors suggest url and host, which these tools do not take.
+    const projectRemoteUnresolved = new PullRequestForgeError({
+      detail:
+        "This thread's project has no recognised remote, so its pull requests cannot be read here.",
+    });
+    const target = yield* resolveTarget(named, project).pipe(
+      Effect.catchTags({
+        PullRequestTargetIncompleteError: () => Effect.fail(projectRemoteUnresolved),
+        PullRequestHostRequiredError: () => Effect.fail(projectRemoteUnresolved),
+        PullRequestUrlUnavailableError: () =>
+          Effect.fail(
+            new PullRequestForgeError({
+              detail:
+                "This thread's project is on a forge whose pull request links are unknown, so its pull requests cannot be read here.",
+            }),
+          ),
+      }),
+    );
     const ref: PullRequestRef = {
       projectId: project.id,
       host: target.host,

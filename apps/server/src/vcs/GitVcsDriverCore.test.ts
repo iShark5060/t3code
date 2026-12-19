@@ -2271,7 +2271,7 @@ it.effect.each([
   {
     name: "built-in SSH defaults",
     trustedConfig: [],
-    expected: ["ssh", "auto"],
+    expected: ["ssh -o AddKeysToAgent=no", "auto"],
   },
   {
     name: "a selected valueless SSH setting",
@@ -7326,6 +7326,37 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             }),
           );
         }),
+    );
+
+    it.effect("keeps background status fetches from adding SSH keys to the agent", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const tempDir = yield* makeTmpDir("git-vcs-driver-ssh-args-");
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const fileSystem = yield* FileSystem.FileSystem;
+        const pathService = yield* Path.Path;
+        const argsLogPath = pathService.join(tempDir, "ssh-args.txt");
+        const sshPath = pathService.join(tempDir, "ssh");
+        yield* fileSystem.writeFileString(
+          sshPath,
+          `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsLogPath}'\nexit 1\n`,
+        );
+        yield* fileSystem.chmod(sshPath, 0o755);
+
+        yield* git(cwd, ["remote", "add", "origin", "ssh://example.invalid/repo.git"]);
+        yield* git(cwd, ["update-ref", `refs/remotes/origin/${initialBranch}`, "HEAD"]);
+        yield* git(cwd, ["branch", "--set-upstream-to", `origin/${initialBranch}`]);
+
+        yield* (yield* GitVcsDriver.GitVcsDriver).statusDetails(cwd).pipe(
+          Effect.provideService(HostProcess.Environment, {
+            ...(yield* HostProcess.Environment),
+            GIT_SSH_COMMAND: `'${sshPath.replaceAll("'", `'\\''`)}' -F user-config`,
+          }),
+        );
+
+        const args = (yield* fileSystem.readFileString(argsLogPath)).trim().split(/\r?\n/);
+        assert.deepEqual(args.slice(0, 4), ["-F", "user-config", "-o", "AddKeysToAgent=no"]);
+      }),
     );
 
     it.effect("reuses the no-upstream fallback ahead count for default-branch delta", () =>

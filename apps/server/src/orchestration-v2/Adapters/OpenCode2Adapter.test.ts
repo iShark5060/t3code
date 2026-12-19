@@ -114,9 +114,15 @@ const ev = (
 const mcpRules = [
   rule("t3-code-*", "*", "deny"),
   rule("t3-code-c26f2f1fb6fbbcc2_*", "*", "allow"),
+  rule("automation_create", "*", "deny"),
+  rule("automation_pause", "*", "deny"),
+  rule("automation_resume", "*", "deny"),
+  rule("automation_delete", "*", "deny"),
   rule("t3u-*", "*", "deny"),
 ];
 const t3Rules = [rule("*", "*", "allow"), ...mcpRules];
+// An external server is not given T3's MCP server, so OpenCode keeps its own scheduler.
+const externalT3Rules = t3Rules.filter((entry) => !entry.action.startsWith("automation_"));
 const buildPaths = [
   rule("external_directory", "/home/.local/share/opencode/tool-output/*", "allow"),
 ];
@@ -486,7 +492,11 @@ const openResumed = Effect.fn("openResumed")(function* (
   const harness = yield* openHarness(
     [
       ...opening,
-      ...reqData("session.get", { sessionID: SESSION }, sessionInfo()),
+      ...reqData(
+        "session.get",
+        { sessionID: SESSION },
+        sessionInfo(opts?.external === true ? { permissions: externalT3Rules } : {}),
+      ),
       ...openRequests(),
       ...(opts?.version === "2.2.5" || opts?.version === "2.2.6"
         ? req("rpc.call", "<any>", { output: null })
@@ -2950,7 +2960,11 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             ...req("session.instructions.entry.put", {
               sessionID: SESSION,
               key: "t3-code",
-              value: buildRuntimeInstructions({ harness: "OpenCode", model: bigPickle.model }),
+              value: buildRuntimeInstructions({
+                harness: "OpenCode",
+                model: bigPickle.model,
+                pullRequestLinking: false,
+              }),
             }),
             ...promptSeq(),
             execOk(),
@@ -3005,7 +3019,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         req("session.update", {
           sessionID: SESSION,
           permissions: [
-            ...t3Rules,
+            ...externalT3Rules,
             ...[
               ...servers.map((s) => rule(`${uMcp(s)}_*`, "*", "allow")),
               ...stale.map((s) => rule(`${uMcp(s)}_*`, "*", "deny")),
@@ -3025,7 +3039,11 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       const harness = yield* openHarness(
         [
           ...opening,
-          ...reqData("session.get", { sessionID: SESSION }, sessionInfo()),
+          ...reqData(
+            "session.get",
+            { sessionID: SESSION },
+            sessionInfo({ permissions: externalT3Rules }),
+          ),
           ...openRequests(),
           ...rulesOut(["docs", "docs_wiki"], ["grill-me"]),
           ...addMcp("docs"),
@@ -3083,12 +3101,16 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         const harness = yield* openHarness(
           [
             ...opening,
-            ...reqData("session.get", { sessionID: SESSION }, sessionInfo()),
+            ...reqData(
+              "session.get",
+              { sessionID: SESSION },
+              sessionInfo({ permissions: externalT3Rules }),
+            ),
             ...openRequests(),
             ...req("session.update", {
               sessionID: SESSION,
               permissions: [
-                ...t3Rules,
+                ...externalT3Rules,
                 ...servers
                   .map((s) => rule(`${uMcp(s)}_*`, "*", "allow"))
                   .toSorted((x, y) => x.action.length - y.action.length),
@@ -3837,6 +3859,10 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
               rule("*", "*", "allow"),
               rule("t3-code-*", "*", "deny"),
               rule("t3-code-7c81f4ba96860743_*", "*", "allow"),
+              rule("automation_create", "*", "deny"),
+              rule("automation_pause", "*", "deny"),
+              rule("automation_resume", "*", "deny"),
+              rule("automation_delete", "*", "deny"),
               rule("t3u-*", "*", "deny"),
             ],
           }),

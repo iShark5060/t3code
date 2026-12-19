@@ -18,4 +18,8 @@ describe("resolveSpellCheckerLanguages", () => {
       "pt-BR",
     ]);
   });
+
+  it("keeps English spellcheck when the OS lists only a non-English language", () => {
+    expect(resolveSpellCheckerLanguages(["en-US"], ["sv-SE"], ["en-US", "sv"])).toContain("en-US");
+  });
 });

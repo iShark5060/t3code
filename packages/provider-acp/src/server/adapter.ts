@@ -10069,9 +10069,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               const admitted = yield* runRuntimeCallbackAtGeneration(
                 handlerGeneration,
                 Effect.gen(function* () {
-                  const context = followsAgentWorkState
-                    ? yield* Ref.get(activeTurn)
-                    : yield* activeContext;
+                  const context = yield* Ref.get(activeTurn);
+                  // An ask that raced session/cancel lands after the turn settled; ACP expects `cancelled`.
+                  if (context === null && !followsAgentWorkState) {
+                    return {
+                      _tag: "Immediate" as const,
+                      response: { outcome: { outcome: "cancelled" } } as const,
+                    };
+                  }
                   const disposition = dispositionFor(
                     context?.input.runtimePolicy ?? latestRuntimePolicy,
                     policyRequest(
@@ -10100,14 +10105,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                           : ({ outcome: { outcome: "selected", optionId } } as const),
                     };
                   }
-                  const approvalContext = yield* activeContext;
-                  if (approvalContext !== null) {
-                    yield* applySteerBoundaryPermissionRequest(approvalContext, params);
+                  if (context === null) {
+                    return {
+                      _tag: "Immediate" as const,
+                      response: { outcome: { outcome: "cancelled" } } as const,
+                    };
                   }
+                  yield* applySteerBoundaryPermissionRequest(context, params);
                   return {
                     _tag: "Pending" as const,
                     pending: yield* beginApprovalRequest(
-                      approvalContext,
+                      context,
                       params,
                       handlerGeneration,
                       transportRequestId,

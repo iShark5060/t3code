@@ -603,6 +603,21 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.isUndefined(options.extraArgs?.["dangerously-skip-permissions"]);
   });
 
+  it.each([
+    ["bypassPermissions", { accepted: true, directory: "/workspace" }],
+    ["auto", undefined],
+    ["default", undefined],
+  ] as const)("attests workspace trust only in %s", (permissionMode, expected) => {
+    const options = ClaudeAdapter.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-workspace-trust",
+      resume: false,
+      cwd: "/workspace",
+      permissionMode,
+    });
+    assert.deepEqual(options.workspaceTrust, expected);
+  });
+
   it("passes workspace folders and every --add-dir and --plugin-dir launch directory to Claude", () => {
     const options = ClaudeAdapter.makeClaudeQueryOptions({
       modelSelection: CLAUDE_TEST_MODEL_SELECTION,

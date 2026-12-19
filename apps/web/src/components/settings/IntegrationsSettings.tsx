@@ -49,7 +49,9 @@ import { ScreenRotationIcon } from "~/browser/ScreenRotationIcon";
 import { resolveEnvironmentOptionLabel } from "~/components/BranchToolbar.logic";
 import { previewBridge } from "~/components/preview/previewBridge";
 import { cn, randomUUID } from "~/lib/utils";
-import { useEnvironments, usePrimaryEnvironment } from "~/state/environments";
+import { useAtomValue } from "@effect/atom-react";
+import { useEnvironment, useEnvironments } from "~/state/environments";
+import { localEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { deviceEnvironment, useDeviceState } from "~/state/device";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -1190,8 +1192,8 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
   // The default profile is a device preference, which a project cannot override.
   const defaultProfileReadOnly = scope.kind === "project" || scope.kind === "checkout";
   const { environments, isReady: environmentsReady } = useEnvironments();
-  const primaryEnvironment = usePrimaryEnvironment();
-  // Cookie import runs on this desktop, whose policy the primary environment reports.
+  const localEnvironment = useEnvironment(useAtomValue(localEnvironmentIdAtom));
+  // Cookie import runs on this machine's service, even when the app's own environment is off.
   const messages = useMessages();
   const cookieImportDenial = managedCapabilityDenial(
     usePrimaryManagedPolicy(),
@@ -1427,17 +1429,17 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
                   {importableSources.map((source) => (
                     <MenuItem
                       key={source.id}
-                      disabled={!settingsHydrated || primaryEnvironment == null}
+                      disabled={!settingsHydrated || localEnvironment == null}
                       onClick={() => {
-                        if (!settingsHydrated || primaryEnvironment == null) return;
+                        if (!settingsHydrated || localEnvironment == null) return;
                         setImportSession({
                           source,
-                          environmentId: primaryEnvironment.environmentId,
+                          environmentId: localEnvironment.environmentId,
                           environmentName: resolveEnvironmentOptionLabel(
                             {
                               isPrimary: true,
-                              environmentId: primaryEnvironment.environmentId,
-                              runtimeLabel: primaryEnvironment.label,
+                              environmentId: localEnvironment.environmentId,
+                              runtimeLabel: localEnvironment.label,
                             },
                             messages,
                           ),
@@ -1447,7 +1449,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
                       {source.name}
                     </MenuItem>
                   ))}
-                  {primaryEnvironment == null ? (
+                  {localEnvironment == null ? (
                     <MenuItem disabled>
                       <T>Connect to an environment to import cookies</T>
                     </MenuItem>

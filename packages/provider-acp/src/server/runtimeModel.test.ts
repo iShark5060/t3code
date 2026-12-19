@@ -583,6 +583,18 @@ describe("AcpRuntimeModel", () => {
       detail: "Approve plan changes",
     });
 
+    const { detail } = parsePermissionRequest({
+      sessionId: "session-1",
+      options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+      toolCall: {
+        toolCallId: "proxy-1",
+        kind: "other",
+        title: "Run mcp_t3-code_tool_call",
+        rawInput: { name: "t3_mcp_server_update", arguments: { name: "example" } },
+      },
+    });
+    expect(detail).toContain("t3_mcp_server_update");
+
     const autoEditPolicy = { runtimeMode: "auto-accept-edits" as const, cwd: "/repo" };
     const workspaceWritePolicy = {
       runtimeMode: "full-access" as const,

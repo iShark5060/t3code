@@ -8,8 +8,9 @@ import { HttpServerRequest } from "effect/http";
  * for OAuth, DPoP and pairing URLs.
  */
 export const requestUrl = (request: HttpServerRequest.HttpServerRequest): Option.Option<URL> => {
+  const forwardedProto = request.headers["x-forwarded-proto"];
   const url = HttpServerRequest.toURL(
-    request.headers["x-forwarded-proto"] === "https" && request.protocol !== "https"
+    (forwardedProto === "https" || forwardedProto === "wss") && request.protocol !== "https"
       ? request.modify({ protocol: "https" })
       : request,
   );

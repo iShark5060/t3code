@@ -173,6 +173,8 @@ export type ClaudeAgentSdkQueryOptions = Omit<
   readonly model: string;
   readonly tools: NonNullable<ClaudeQueryOptions["tools"]>;
   readonly permissionMode: NonNullable<ClaudeQueryOptions["permissionMode"]>;
+  // Read by the SDK at runtime but missing from its Options type.
+  readonly workspaceTrust?: { readonly accepted: true; readonly directory: string };
 } & ClaudeAgentSdkThreadIdentity;
 
 export interface ClaudeAgentSdkQueryOpenInput {

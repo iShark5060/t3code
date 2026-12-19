@@ -227,6 +227,7 @@ function SidebarUtilityItem({
           </SidebarMenuButton>
         }
         label={detail ?? label}
+        variant={detail ? "glass" : undefined}
       />
     </SidebarMenuItem>
   );

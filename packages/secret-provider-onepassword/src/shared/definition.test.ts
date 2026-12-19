@@ -13,6 +13,15 @@ describe("1Password definition", () => {
     }
   });
 
+  it("keeps the edge spaces of a field label in a copied reference", () => {
+    for (const reference of [
+      "op://Private/OpenAI/credential ",
+      "op://Private/OpenAI/ credential",
+    ]) {
+      expect(definition.isReference(reference), reference).toBe(true);
+    }
+  });
+
   it("rejects anything that is not a plain reference", () => {
     for (const reference of [
       "--help",

@@ -75,7 +75,11 @@ export const PullRequestTargetInput = Schema.Struct({
       description: "Custom HTTP(S) URLs also need repository and number.",
     }),
   ),
-  repository: Schema.optional(TrimmedNonEmptyString),
+  repository: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description: "`owner/repo`, without the host.",
+    }),
+  ),
   number: Schema.optional(PositiveInt),
   host: Schema.optional(
     TrimmedNonEmptyString.annotate({
@@ -588,7 +592,11 @@ const ReadPullRequestGuideTool = Tool.make("read_pull_request_guide", {
 export const ThreadPullRequestInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   number: Schema.optional(PositiveInt.annotate({ description: "Default: branch PR." })),
-  repository: Schema.optional(TrimmedNonEmptyString),
+  repository: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description: "`owner/repo`, without the host.",
+    }),
+  ),
 });
 export type ThreadPullRequestInput = typeof ThreadPullRequestInput.Type;
 
