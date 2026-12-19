@@ -458,6 +458,9 @@ describe("runsGitWithoutConsole", () => {
   it.each([
     [["rev-parse", "--git-path", "index"], true],
     [["--git-dir", "C:\\repo\\.git", "symbolic-ref", "refs/remotes/origin/HEAD"], true],
+    [["-C", "C:\\repo", "rev-parse", "--show-toplevel"], true],
+    [["for-each-ref", "--format=%(refname)", "refs/heads"], true],
+    [["for-each-ref", "--format=%(contents)", "refs/tags"], false],
     [["rev-parse", "HEAD"], false],
     [["config", "--get", "--edit"], false],
   ])("Git for Windows %j without a console: %s", (args, expected) => {

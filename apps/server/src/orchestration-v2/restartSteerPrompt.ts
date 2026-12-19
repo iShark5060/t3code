@@ -54,6 +54,9 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
             .toSorted((a, b) => a.ordinal - b.ordinal)
         : [];
     const promptMessages = [...carriedSteers, providerMessage];
+    const thread = yield* store.getThread(providerMessage.threadId);
+    const parentThreadId =
+      thread?.lineage.relationshipToParent === "subagent" ? thread.lineage.parentThreadId : null;
     const promptText = promptMessages
       .map((part, index) => {
         const text = withMessageSenderNote(
@@ -62,6 +65,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
             text: part.text,
             records: part.context?.records ?? [],
           }),
+          parentThreadId,
         );
         return part.createdBy === "user" && promptMessages[index - 1]?.createdBy === "agent"
           ? `User message:\n${text}`
