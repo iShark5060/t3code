@@ -5219,8 +5219,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             : yield* Effect.forEach(inProgressHeads, ({ head }) => readOperationPaths([head]));
         // Git's relative paths use the physical cwd, even when the project uses a symlink.
         const physicalCwd = yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => cwd));
-        // Reftable keeps CHERRY_PICK_HEAD and REVERT_HEAD as refs with no file under .git. A
-        // same-named branch resolves to its full name; an ambiguity warning would blank stdout.
+        // Reftable keeps CHERRY_PICK_HEAD and REVERT_HEAD as refs with no file under .git, so
+        // only a repository with a reftable directory needs the ref probe. A same-named branch
+        // resolves to its full name; an ambiguity warning would blank stdout.
         const operationRefs = new Set<string>(["CHERRY_PICK_HEAD", "REVERT_HEAD"]);
         const isOperationRef = (head: string) =>
           runGitStdout(
@@ -5237,14 +5238,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             ],
             true,
           ).pipe(Effect.map((ref) => ref.trim() === head));
-        const inProgress = yield* Effect.findFirst(inProgressHeads, ({ head }, index) =>
-          fileSystem.exists(path.resolve(physicalCwd, resolvedHeadPaths[index] ?? "")).pipe(
-            Effect.filterOrElse(
-              (exists) => exists || !operationRefs.has(head),
-              () => isOperationRef(head),
+        const inProgress = yield* readOperationPaths(["reftable"]).pipe(
+          Effect.flatMap((reftablePath) =>
+            fileSystem.exists(path.resolve(physicalCwd, reftablePath.trim())),
+          ),
+          Effect.flatMap((usesReftable) =>
+            Effect.findFirst(inProgressHeads, ({ head }, index) =>
+              fileSystem.exists(path.resolve(physicalCwd, resolvedHeadPaths[index] ?? "")).pipe(
+                Effect.filterOrElse(
+                  (found) => found || !usesReftable || !operationRefs.has(head),
+                  () => isOperationRef(head),
+                ),
+              ),
             ),
           ),
-        ).pipe(
           Effect.mapError(
             (cause) =>
               new GitCommandError({

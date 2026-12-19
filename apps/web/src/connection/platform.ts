@@ -226,17 +226,21 @@ const releaseSshTunnelClaim = (bridge: DesktopBridge, claim: string) =>
     catch: sshPreparationError,
   }).pipe(Effect.ignore({ log: "Warn" }));
 
-const sshSetupKey = (target: DesktopSshEnvironmentTarget, claimTunnel: boolean) =>
-  `${claimTunnel}:${sshTargetKey(target)}`;
+const sshSetupKey = (
+  target: DesktopSshEnvironmentTarget,
+  claimTunnel: boolean,
+  issuePairingToken: boolean,
+) => `${claimTunnel}:${issuePairingToken}:${sshTargetKey(target)}`;
 
 const ensureDesktopSshEnvironment = (
   bridge: DesktopBridge,
   target: DesktopSshEnvironmentTarget,
   claimTunnel: boolean,
+  issuePairingToken = true,
 ) =>
   Effect.tryPromise({
     try: (signal) => {
-      const key = sshSetupKey(target, claimTunnel);
+      const key = sshSetupKey(target, claimTunnel, issuePairingToken);
       const pending = pendingSshSetups.get(key);
       if (pending?.signal.aborted) {
         pending.signal = signal;
@@ -244,7 +248,7 @@ const ensureDesktopSshEnvironment = (
       }
       const setup = {
         promise: bridge.ensureSshEnvironment(target, {
-          issuePairingToken: true,
+          issuePairingToken,
           ...(claimTunnel ? { claimTunnel } : {}),
         }),
         signal,
@@ -364,10 +368,7 @@ export const prepareDesktopSshEnvironment = Effect.fn("web.connectionPlatform.ss
     const m = yield* Effect.promise(() => getMessages());
     const bearerToken = input.bearerToken;
     if (bearerToken !== undefined) {
-      const bootstrap = yield* Effect.tryPromise({
-        try: () => bridge.ensureSshEnvironment(input.target, { issuePairingToken: false }),
-        catch: sshPreparationError,
-      });
+      const bootstrap = yield* ensureDesktopSshEnvironment(bridge, input.target, false, false);
       // Check identity before sending saved credentials or pairing.
       const descriptor = yield* Effect.tryPromise({
         try: () => bridge.fetchSshEnvironmentDescriptor(bootstrap.httpBaseUrl),
@@ -500,8 +501,10 @@ const layerCapabilities = Layer.effectContext(
         if (bridge === undefined) {
           return;
         }
-        pendingSshSetups.delete(sshSetupKey(target, false));
-        pendingSshSetups.delete(sshSetupKey(target, true));
+        pendingSshSetups.delete(sshSetupKey(target, false, true));
+        pendingSshSetups.delete(sshSetupKey(target, true, true));
+        pendingSshSetups.delete(sshSetupKey(target, false, false));
+        pendingSshSetups.delete(sshSetupKey(target, true, false));
         yield* Effect.tryPromise({
           try: () => bridge.disconnectSshEnvironment(target),
           catch: (cause) =>

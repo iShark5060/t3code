@@ -258,6 +258,34 @@ describe("desktop SSH pairing", () => {
     }),
   );
 
+  it.effect("launches SSH once across repeated interrupted reconnects with the saved token", () =>
+    Effect.gen(function* () {
+      const bridge = makeBridge([]);
+      const setup = pendingSetup();
+      const ensure = vi.spyOn(bridge, "ensureSshEnvironment").mockReturnValue(setup.promise);
+      const input = {
+        target: TARGET,
+        expectedEnvironmentId: EnvironmentId.make("environment-ssh"),
+        bearerToken: "saved-token",
+      };
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const interrupted = yield* Effect.forkChild(prepareDesktopSshEnvironment(bridge, input), {
+          startImmediately: true,
+        });
+        yield* Fiber.interrupt(interrupted);
+      }
+
+      const retry = yield* Effect.forkChild(prepareDesktopSshEnvironment(bridge, input), {
+        startImmediately: true,
+      });
+      setup.resolve({ ...SSH_BOOTSTRAP, pairingToken: null });
+      const prepared = yield* Fiber.join(retry);
+
+      expect(prepared.bearerToken).toBe("saved-token");
+      expect(ensure).toHaveBeenCalledExactlyOnceWith(TARGET, { issuePairingToken: false });
+    }),
+  );
+
   it.effect("reconnects with the saved token while it holds every standard scope", () =>
     Effect.gen(function* () {
       const calls: string[] = [];

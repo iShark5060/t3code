@@ -42,6 +42,9 @@ export function attachMcpAppDocumentLink(
         candidate === undefined
       ) {
         for (const transferred of event.ports) transferred.close();
+        // A proxy-injected script may post first. A bad handover or the app's own JSON-RPC
+        // before the port shows the bootstrap is missing.
+        if (event.data?.t3 !== MCP_APP_DOCUMENT_MESSAGE && event.data?.jsonrpc !== "2.0") return;
         stop("missing");
         return;
       }
