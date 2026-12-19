@@ -248,7 +248,8 @@ export function makeSpeechTextCorrector(
   const keys = customWordKeys(words);
   const escapePattern = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const foldApostrophes = (value: string) => value.replaceAll("’", "'");
-  const escapeSpelling = (value: string) => escapePattern(value).replace(/['’]/g, "['’]");
+  const escapeSpelling = (value: string) =>
+    escapePattern(value).replace(/['’]/g, "['’]").replaceAll(" ", "[\\t\\p{Zs}]+");
 
   const spellings = dictionary
     .flatMap(({ term, aliases }) => [term, ...aliases].map((spelling) => ({ spelling, term })))
@@ -272,7 +273,7 @@ export function makeSpeechTextCorrector(
     let cursor = 0;
     for (const match of text.matchAll(pattern)) {
       output += apply(text.slice(cursor, match.index));
-      const matched = match[0].toLocaleLowerCase();
+      const matched = normalizeWord(match[0]).toLocaleLowerCase();
       output += lookup.get(matched) ?? foldedLookup.get(foldApostrophes(matched)) ?? match[0];
       cursor = match.index + match[0].length;
     }
