@@ -3205,6 +3205,15 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             threads: [{ target: { driverKind: driver, model } }],
             clientRequestId: "create-retry",
           };
+          if (parentEnabled) {
+            const otherProject = yield* service
+              .createThreads(scope, {
+                threads: [{ target: { projectId: ProjectId.make("project:mcp-other") } }],
+                clientRequestId: "other-project",
+              })
+              .pipe(Effect.flip);
+            assert.equal(otherProject.code, "invalid_request");
+          }
           const first = yield* service.createThreads(scope, request);
           const child = first.threads[0]!;
           const selection = parentEnabled

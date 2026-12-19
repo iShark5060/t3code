@@ -105,7 +105,7 @@ describe("Antigravity usage limits", () => {
         if (yield* HostProcess.isWindows) return;
         const usage = yield* probeWith({
           script: [
-            `[ "$1 $3 $4" = "--log-file usage --json" ] || exit 9`,
+            `[ "$1 $3 $5 $6" = "--log-file --settings usage --json" ] || exit 9`,
             `[ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = "1" ] || exit 7`,
             `[ "$(cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token")" = instance-token ] || exit 8`,
             writeLoginLog,
@@ -187,6 +187,25 @@ describe("Antigravity usage limits", () => {
       }).pipe(Effect.scoped),
     );
 
+    it.effect(
+      "ignores the standalone CLI's Gemini API key provider when reading Google limits",
+      () =>
+        Effect.gen(function* () {
+          if (yield* HostProcess.isWindows) return;
+          const usage = yield* probeWith({
+            script: [
+              `case "$*" in *'"modelProvider":""'*) ;; *) echo 'modelProvider is set to "gemini" in settings.json, but the GEMINI_API_KEY environment variable is not set.' >&2; exit 1 ;; esac`,
+              `while [ "$1" != --log-file ]; do shift; done`,
+              writeLoginLog,
+              `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+            ].join("\n"),
+          });
+          const limits = yield* usage.probe;
+          expect(limits.unavailable).toBeUndefined();
+          expect(limits.windows).toHaveLength(3);
+        }).pipe(Effect.scoped),
+    );
+
     // mise 2026.12 resolves a shim's tool from its data dir under $HOME and exits 1 when it is missing.
     it.effect("reads usage when agy is a mise shim that needs the user's home", () =>
       Effect.gen(function* () {
@@ -200,7 +219,7 @@ describe("Antigravity usage limits", () => {
           installed,
           [
             "#!/bin/sh",
-            `[ "$1 $3 $4" = "--log-file usage --json" ] || exit 9`,
+            `[ "$1 $3 $5 $6" = "--log-file --settings usage --json" ] || exit 9`,
             `[ "$(cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token")" = instance-token ] || exit 8`,
             `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
           ].join("\n"),
@@ -365,6 +384,11 @@ describe("Antigravity usage limits", () => {
         name: "an unexpected payload",
         script: `echo '{"status":"SUCCESS","command":{"name":"usage","data":{}}}'`,
         expected: { reason: "probeFailed" },
+      },
+      {
+        name: "full per-model buckets without a window or reset",
+        script: `echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-a","remaining_fraction":1},{"id":"gemini-b","remaining_fraction":1}]}]}}}'`,
+        expected: { reason: "unsupported" },
       },
     ])("reports $name as unavailable", ({ script, version, expected }) =>
       Effect.gen(function* () {

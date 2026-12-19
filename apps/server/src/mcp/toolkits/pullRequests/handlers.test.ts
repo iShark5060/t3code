@@ -951,6 +951,8 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
         expect(compact).toMatchObject({
           visibility: "private",
           headSha: "abc123",
+          reviewDecision: null,
+          reviewers: [],
           checks: { passed: 2, pending: 1, failed: ["Lint", "E2E"], incomplete: true },
           unresolvedThreads: 1,
         });

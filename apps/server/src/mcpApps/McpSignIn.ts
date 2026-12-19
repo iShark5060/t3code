@@ -103,6 +103,11 @@ const GATEWAY_STATUS_WAIT = "10 seconds";
 
 const isSignInError = Schema.is(ProviderMcpSignInError);
 
+/** A server that sent its own Authorization header needs no sign-in, whatever OAuth it offers. */
+const hasOwnAuthorization = (server: ResolvedMcpServer) =>
+  server.transport.type === "http" &&
+  server.transport.headers.some((header) => header.name.toLowerCase() === "authorization");
+
 const make = Effect.gen(function* () {
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -603,7 +608,7 @@ const make = Effect.gen(function* () {
                 ? ("signed-in" as const)
                 : signIn === "signedIn"
                   ? ("signed-out" as const)
-                  : signIn === "signedOut"
+                  : signIn === "signedOut" && !hasOwnAuthorization(server)
                     ? ("signed-out" as const)
                     : signIn === "unreachable"
                       ? ("unreachable" as const)
@@ -842,6 +847,7 @@ const make = Effect.gen(function* () {
     if (
       server?.transport.type !== "http" ||
       parseCredentialDestination(server.transport.url) === undefined ||
+      hasOwnAuthorization(server) ||
       (yield* oauth.value.holdsToken(server))
     ) {
       return;

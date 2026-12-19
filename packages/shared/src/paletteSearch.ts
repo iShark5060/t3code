@@ -394,9 +394,9 @@ function wordEnd(field: SearchField, index: number): number {
     }
     return end;
   }
-  let end = field.accented ? skipAccents(text, index + 1) : index + 1;
+  let end = field.accented ? letterEnd(text, index) : index + 1;
   while (end < text.length && !wordStarts[end] && ALPHANUMERIC.test(text[end]!)) {
-    end = field.accented ? skipAccents(text, end + 1) : end + 1;
+    end = field.accented ? letterEnd(text, end) : end + 1;
   }
   return end;
 }
@@ -826,7 +826,10 @@ function joinedPrefixEnd(
 
 function plainWordLength(field: SearchField, start: number, end: number): number {
   if (!field.accented) return end - start;
-  return field.text.slice(start, end).replace(COMBINING_ACCENT_ALL, "").length;
+  return field.text
+    .slice(start, end)
+    .replace(COMBINING_ACCENT_ALL, "")
+    .replace(/[\u3099\u309a]/g, "").length;
 }
 
 /**

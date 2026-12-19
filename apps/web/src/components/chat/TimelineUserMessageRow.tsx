@@ -33,6 +33,7 @@ import {
 } from "../../session-logic";
 import {
   type ChatFileAttachment,
+  type ChatMessage,
   isFileAttachment,
   isImageAttachment,
   isVideoAttachment,
@@ -1350,6 +1351,7 @@ function UserTimelineRow({
               {fileCardsOnly || audioOnly ? null : (
                 <div onCopyCapture={onBodyCopyCapture}>
                   <CollapsibleUserMessageBody
+                    message={row.message}
                     text={body.text}
                     quotes={body.quotes}
                     renderContextReference={renderContextReference}
@@ -1460,6 +1462,7 @@ const COLLAPSED_USER_MESSAGE_FADE_HEIGHT_REM = 1.75;
 const COLLAPSED_USER_MESSAGE_FADE_MASK = `linear-gradient(to bottom, black calc(100% - ${COLLAPSED_USER_MESSAGE_FADE_HEIGHT_REM}rem), transparent)`;
 
 const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(props: {
+  message: ChatMessage;
   text: string;
   quotes: ReturnType<typeof splitUserMessageFileQuotes>["quotes"];
   renderContextReference: (reference: ChatMarkdownContextReference) => ReactNode;
@@ -1473,6 +1476,7 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(prop
   const hasVisibleBody = props.text.trim().length > 0 || props.quotes.length > 0;
   const { ref: contentRef, tallEnough: canCollapse } = useTallEnoughToFold(
     props.collapsible !== false && hasVisibleBody,
+    props.message,
   );
   const isCollapsed = canCollapse && !expanded;
   const showCollapseControl = canCollapse;

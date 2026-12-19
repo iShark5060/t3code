@@ -10458,17 +10458,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             );
     // Without a source run the digest covers the parent's whole history: inherited fork rows
     // first, so the cap truncates them first, then imported and run items.
+    const sideChatParentRuns = sourceRunsAfterFork.filter(
+      (run) => run.status !== "queued" && run.status !== "rolled_back",
+    );
+    // Only what the parent's agent still sees: nothing before its latest fresh-context message.
+    const sideChatBoundary =
+      !sideChatFork || sourceProjection === null
+        ? 0
+        : contextBoundaryOrdinal({
+            runs: sourceProjection.runs,
+            turnItems: (yield* projectionStore
+              .getThreadRecords(sourceProjection.thread.id, ["turnItems"], {
+                turnItemTypes: ["user_message"],
+              })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new OrchestratorProjectionError({
+                      threadId: sourceProjection.thread.id,
+                      cause,
+                    }),
+                ),
+              )).turnItems,
+          });
     const sideChatParentRunIds = [
       // Queued messages have not reached the main thread yet.
-      ...sourceRunsAfterFork
-        .filter((run) => run.status !== "queued" && run.status !== "rolled_back")
-        .map((run) => run.id),
-      ...(sourceRun === null && sourceProjection?.thread.historyOrigin === "v1_import"
+      ...sideChatParentRuns.filter((run) => run.ordinal >= sideChatBoundary).map((run) => run.id),
+      ...(sourceRun === null &&
+      sourceProjection?.thread.historyOrigin === "v1_import" &&
+      sideChatBoundary === 0
         ? [null]
         : []),
     ];
     const sideChatInheritedItems =
-      sideChatWithoutSource && sourceProjection !== null
+      sideChatWithoutSource && sourceProjection !== null && sideChatBoundary === 0
         ? yield* readInheritedItems(sourceProjection.thread)
         : [];
     const sideChatDigest =

@@ -623,6 +623,11 @@ export const ReadPullRequestResult = Schema.Struct({
   headBranch: Schema.String,
   baseBranch: Schema.String,
   headSha: Schema.NullOr(Schema.String),
+  reviewDecision: Schema.NullOr(PullRequestReviewDecision),
+  reviewers: Schema.Array(Schema.String).annotate({
+    description:
+      "GitHub: outstanding review requests (logins or org/team). Other hosts may include reviewers who already reviewed.",
+  }),
   mergeability: PullRequestMergeability,
   behindBy: Schema.NullOr(Schema.Int),
   autoMergeEnabled: Schema.NullOr(Schema.Boolean),

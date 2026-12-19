@@ -809,6 +809,10 @@ describe("findSearchTokenRanges", () => {
     expect(findSearchTokenRanges("Le Cafe\u0301 ouvert", "cafe")).toEqual([{ start: 3, end: 8 }]);
   });
 
+  it("keeps a decomposed kana voicing mark inside a joined-word highlight", () => {
+    expect(findSearchTokenRanges("ハ\u309Aン", "パン")).toEqual([{ start: 0, end: 3 }]);
+  });
+
   it("widens a highlight that ends inside a grapheme to the whole grapheme", () => {
     const text = "किताबें पढ़ो 👍🏽";
     const highlighted = (ranges: ReadonlyArray<{ start: number; end: number }>) =>

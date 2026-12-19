@@ -604,6 +604,19 @@ describe("AcpRegistryAdapter", () => {
       ),
     );
 
+    it.effect("opens when a stored legacy mode is not offered by the mode config option", () =>
+      openPicks({
+        runtime: {
+          modes: {
+            currentModeId: "default",
+            availableModes: ["default", "autoEdit"].map((id) => ({ id, name: id })),
+          },
+          configOptions: [selectOpt("permission-mode", "mode", "ask", ["ask", "auto"])],
+        },
+        storedModePick: "autoEdit",
+      }).pipe(Effect.provide(layerTest)),
+    );
+
     // Cline 3.0.76: model catalog follows the provider option.
     it.effect("applies the selected provider before checking the model it offers", () =>
       Effect.gen(function* () {

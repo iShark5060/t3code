@@ -448,7 +448,9 @@ export const make = Effect.gen(function* () {
           mergeCommitSha: pull.mergeCommitSha,
           mergedBy: Json.toActor(pull.mergedBy, input.host),
           closedAt: null,
-          reviewers: [],
+          reviewers: (pull.reviewRequests ?? []).flatMap(
+            (login) => Json.toActor(login, input.host) ?? [],
+          ),
           checks,
           ...(checksState === null ? {} : { checksState }),
           mergeCapabilities: { merge: mayMerge, squash: mayMerge, rebase: false },

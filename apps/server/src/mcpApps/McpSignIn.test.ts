@@ -810,6 +810,31 @@ it.effect("asks an agent's thread to sign in to a server it adds, and forgets on
   ),
 );
 
+it.effect(
+  "asks no sign-in for a server that offers OAuth but has its own Authorization header",
+  () =>
+    withToolsHarness(true, {}, ({ service, readNotices }) =>
+      Effect.gen(function* () {
+        const name = McpServerName.make("keyed");
+        yield* service.saveServer({
+          threadId,
+          name,
+          config: {
+            enabled: true,
+            transport: {
+              type: "http",
+              url: "https://keyed.example/mcp",
+              headers: [{ name: "Authorization", value: "Bearer api-key", sensitive: true }],
+            },
+          },
+        });
+        assert.deepStrictEqual(yield* readNotices, []);
+        const listed = (yield* service.gatewayServers({})).servers.find((s) => s.name === name);
+        assert.notStrictEqual(listed?.signIn, "signed-out");
+      }),
+    ),
+);
+
 it.effect("lists a server's saved address, never one its variables expanded", () =>
   withToolsHarness(
     true,

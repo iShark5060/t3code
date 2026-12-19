@@ -3047,8 +3047,8 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
-  // regression: a thread loaded without its effort ignored a higher turn/start effort
-  it.effect("resumes and forks a thread at the selected reasoning effort", () =>
+  // regression: a load-time effort replaced Codex's cached request baseline
+  it.effect("resumes and forks a thread without a load-time reasoning effort", () =>
     Effect.gen(function* () {
       const { thread, controller } = yield* openCodexHarness({ scenario: "codex-load-effort" });
       const modelSelection = {
@@ -3073,7 +3073,7 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
         const req = controller.requests().find((r) => r.method === method)?.params as {
           readonly config?: Record<string, unknown>;
         };
-        assert.equal(req?.config?.["model_reasoning_effort"], "high");
+        assert.equal(req?.config?.["model_reasoning_effort"], undefined);
       }
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
