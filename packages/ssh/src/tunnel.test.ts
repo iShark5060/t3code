@@ -1397,7 +1397,19 @@ const canBind = (port) =>
   const isAlive = (pid: number) => {
     try {
       process.kill(pid, 0);
-      return true;
+    } catch {
+      return false;
+    }
+    // kill(0) still succeeds for a zombie until the parent reaps it.
+    if (HostProcess.Platform.defaultValue() !== "linux") return true;
+    try {
+      const stat = NodeFS.readFileSync(`/proc/${pid}/stat`, "utf8");
+      return (
+        stat
+          .slice(stat.lastIndexOf(")") + 2)
+          .trim()
+          .split(/\s+/)[0] !== "Z"
+      );
     } catch {
       return false;
     }
