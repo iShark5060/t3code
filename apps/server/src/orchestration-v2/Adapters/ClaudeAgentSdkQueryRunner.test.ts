@@ -16,6 +16,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as Sink from "effect/Sink";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -390,6 +392,72 @@ it.effect.each([
     if (testCase.readable) assert.deepEqual(exit, Exit.succeed(rules));
     else assert.isTrue(Exit.isFailure(exit));
   }),
+);
+
+it.effect("gives Claude the desktop session display a boot-started Linux server missed", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const env = { PATH: "/usr/bin:/bin", WAYLAND_DISPLAY: "" };
+      const queryCalls: Array<Parameters<typeof ClaudeSdk.query>[0]> = [];
+      const managerEnvironment = JSON.stringify({
+        type: "as",
+        data: ["DISPLAY=:0", "HOME=/home/user", "WAYLAND_DISPLAY=wayland-1"],
+      });
+      const runner = yield* ClaudeAgentSdkQueryRunner.pipe(
+        Effect.provide(
+          makeLayerQueryRunner({
+            query: (input) => {
+              queryCalls.push(input);
+              return { close: () => {} } as unknown as ClaudeSdk.Query;
+            },
+          }).pipe(
+            Layer.provide(PortScanner.layerTest),
+            Layer.provide(
+              Layer.succeed(ProviderEventLoggers, { native: undefined, canonical: undefined }),
+            ),
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(HostProcess.Platform, "linux"),
+                Layer.succeed(HostProcess.Environment, env),
+                Layer.succeed(
+                  ChildProcessSpawner.ChildProcessSpawner,
+                  ChildProcessSpawner.make(() =>
+                    Effect.succeed(
+                      ChildProcessSpawner.makeHandle({
+                        pid: ChildProcessSpawner.ProcessId(1),
+                        exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+                        exitStatus: Effect.succeed({
+                          _tag: "Exited",
+                          code: ChildProcessSpawner.ExitCode(0),
+                        }),
+                        isRunning: Effect.succeed(false),
+                        kill: () => Effect.void,
+                        unref: Effect.succeed(Effect.void),
+                        stdin: Sink.drain,
+                        stdout: Stream.make(new TextEncoder().encode(managerEnvironment)),
+                        stderr: Stream.empty,
+                        all: Stream.empty,
+                        getInputFd: () => Sink.drain,
+                        getOutputFd: () => Stream.empty,
+                      }),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
+      );
+      const { mcpServers: _mcpServers, ...options } = resumedMcpQueryInput.options;
+      const session = yield* runner.open({ ...resumedMcpQueryInput, options: { ...options, env } });
+      yield* Effect.addFinalizer(() => session.close.pipe(Effect.orDie));
+
+      const spawnEnv = queryCalls[0]?.options?.env;
+      assert.equal(spawnEnv?.DISPLAY, ":0");
+      assert.equal(spawnEnv?.WAYLAND_DISPLAY, "");
+    }),
+  ),
 );
 
 it.effect("times out a CLI that never boots", () =>

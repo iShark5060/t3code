@@ -94,6 +94,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import { increment, terminalSessionsTotal } from "../observability/Metrics.ts";
 import { expandHomeVariable } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { readGraphicalSessionEnv } from "../process/externalLauncher.ts";
 import * as WindowsProcessTable from "../process/windowsProcessTable.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClient.ts";
@@ -2232,6 +2234,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const resolveExecutable = yield* SpawnExecutableResolution;
   // Inherit the full environment minus createTerminalSpawnEnv's blocklist; allowlists silently drop user tooling variables.
   const baseEnv = options.env ?? process.env;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const shellResolver = options.shellResolver ?? (() => defaultShellResolver(platform, baseEnv));
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const resolveLaunchInputEnvironment = Effect.fn("terminal.resolveLaunchInputEnvironment")(
@@ -3570,8 +3573,14 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
               Effect.provideService(FileSystem.FileSystem, fileSystem),
               withShellPreparationTimeout,
             );
+            // Read per spawn: the desktop session can start after a boot-started server.
+            const sessionDisplayEnv = yield* readGraphicalSessionEnv().pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.provideService(HostProcess.Environment, baseEnv),
+              Effect.provideService(HostProcess.Platform, platform),
+            );
             const terminalEnv = createTerminalSpawnEnv(
-              baseEnv,
+              { ...sessionDisplayEnv, ...baseEnv },
               session.runtimeEnv,
               session.runtimeUnsetEnv,
               platform,

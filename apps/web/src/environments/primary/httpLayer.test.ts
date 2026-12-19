@@ -2,7 +2,7 @@ import type { DesktopBridge } from "@t3tools/contracts";
 import { afterEach, describe, expect, it, vi } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import { HttpClient } from "effect/http";
+import { Headers, HttpClient, UrlParams } from "effect/http";
 
 import { __resetDesktopPrimaryAuthForTests } from "./desktopAuth";
 import * as PrimaryEnvironmentHttpLayer from "./httpLayer";
@@ -82,4 +82,15 @@ describe("primary environment HTTP layer", { concurrent: false }, () => {
       expect(request.headers.get("authorization")).toBe("Bearer desktop-bearer-token");
     }).pipe(Effect.provide(PrimaryEnvironmentHttpLayer.layerForCurrentOrigin()));
   });
+
+  it.effect("preserves credential redaction for the wrapped HTTP client", () =>
+    Effect.gen(function* () {
+      expect(yield* Headers.CurrentRedactedNames).toEqual(
+        expect.arrayContaining(["dpop", "expo-session"]),
+      );
+      expect(yield* UrlParams.CurrentRedactedNames).toEqual(
+        expect.arrayContaining(["token", "access_token"]),
+      );
+    }).pipe(Effect.provide(PrimaryEnvironmentHttpLayer.layerForCurrentOrigin())),
+  );
 });

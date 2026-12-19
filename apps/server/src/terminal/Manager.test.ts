@@ -43,6 +43,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as Sink from "effect/Sink";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import { expect } from "vite-plus/test";
@@ -274,7 +275,11 @@ const createManager = (
 ): Effect.Effect<
   ManagerFixture,
   PlatformError.PlatformError,
-  FileSystem.FileSystem | Path.Path | Scope.Scope | ProcessRunner.ProcessRunner
+  | FileSystem.FileSystem
+  | Path.Path
+  | Scope.Scope
+  | ProcessRunner.ProcessRunner
+  | ChildProcessSpawner.ChildProcessSpawner
 > =>
   Effect.flatMap(Effect.service(FileSystem.FileSystem), (fs) =>
     Effect.gen(function* () {
@@ -2332,6 +2337,53 @@ it.layer(
       const characterLocale = env.LC_ALL || env.LC_CTYPE || env.LANG;
       expect(characterLocale).toMatch(/UTF-?8/i);
     }).pipe(Effect.provide(layerWithHostPlatform("darwin"))),
+  );
+
+  it.effect("gives terminals the desktop session display a boot-started Linux server missed", () =>
+    Effect.gen(function* () {
+      const env = { PATH: "/usr/bin:/bin", XDG_RUNTIME_DIR: "/run/user/1000" };
+      const managerEnvironment = JSON.stringify({
+        type: "as",
+        data: ["DISPLAY=:0", "HOME=/home/user", "WAYLAND_DISPLAY=wayland-1"],
+      });
+      const { manager, ptyAdapter } = yield* createManager(5, { env }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerWithHostPlatform("linux"),
+            Layer.succeed(HostProcess.Environment, env),
+            Layer.succeed(
+              ChildProcessSpawner.ChildProcessSpawner,
+              ChildProcessSpawner.make(() =>
+                Effect.succeed(
+                  ChildProcessSpawner.makeHandle({
+                    pid: ChildProcessSpawner.ProcessId(1),
+                    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+                    exitStatus: Effect.succeed({
+                      _tag: "Exited",
+                      code: ChildProcessSpawner.ExitCode(0),
+                    }),
+                    isRunning: Effect.succeed(false),
+                    kill: () => Effect.void,
+                    unref: Effect.succeed(Effect.void),
+                    stdin: Sink.drain,
+                    stdout: Stream.make(new TextEncoder().encode(managerEnvironment)),
+                    stderr: Stream.empty,
+                    all: Stream.empty,
+                    getInputFd: () => Sink.drain,
+                    getOutputFd: () => Stream.empty,
+                  }),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      yield* manager.open(openInput());
+
+      const spawnEnv = ptyAdapter.spawnInputs[0]?.env;
+      expect(spawnEnv?.DISPLAY).toBe(":0");
+      expect(spawnEnv?.WAYLAND_DISPLAY).toBe("wayland-1");
+    }),
   );
 
   it.effect("strips AppImage runtime env from terminal sessions", () =>

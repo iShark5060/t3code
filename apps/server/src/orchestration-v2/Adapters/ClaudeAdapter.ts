@@ -193,6 +193,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
+import { readGraphicalSessionEnv } from "../../process/externalLauncher.ts";
 import { snapshotMcpApp } from "../../mcpApps/McpAppSnapshot.ts";
 import {
   claudeProgramReader,
@@ -1803,11 +1804,19 @@ export const makeClaudeQueryRunner = (
         endsOnFailedRequest = claudeHistoryEndsOnFailedRequest(history);
         resumeSessionAt = claudeResumeSessionAt(history) ?? resumeSessionAt;
       }
+      const environment = sdkOptions.env ?? hostEnvironment;
+      // Read per spawn: the desktop session can start after a boot-started server.
+      const sessionDisplayEnv = yield* readGraphicalSessionEnv().pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(HostProcess.Environment, environment),
+        Effect.provideService(HostProcess.Platform, platform),
+      );
       const queryOptions = {
         ...sdkOptions,
         ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
         env: {
-          ...(sdkOptions.env ?? hostEnvironment),
+          ...sessionDisplayEnv,
+          ...environment,
           // The CLI would re-run a failed request by itself, then run the resume prompt as a second turn.
           ...(input.resume && !endsOnFailedRequest
             ? {
@@ -1817,10 +1826,7 @@ export const makeClaudeQueryRunner = (
             : {}),
           [PortScanner.AGENT_THREAD_ENV]: input.threadId,
           // Claude keys task lists by session, so /clear would start an empty one.
-          CLAUDE_CODE_TASK_LIST_ID: claudeTaskListId(
-            sdkOptions.env ?? hostEnvironment,
-            input.threadId,
-          ),
+          CLAUDE_CODE_TASK_LIST_ID: claudeTaskListId(environment, input.threadId),
         },
       };
       // The SDK can prepend a scope wrapper to native binaries; script entries run through node.

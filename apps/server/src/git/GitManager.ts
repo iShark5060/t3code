@@ -1484,13 +1484,16 @@ export const make = Effect.gen(function* () {
                   const remoteName = yield* gitCore.resolvePrimaryRemoteName(cwd);
                   const remoteUrl = yield* readRemoteUrl(cwd, remoteName);
                   const pullRequestKey = pullRequestRepositoryKey(pullRequest.url);
+                  // Owner and repository only: an SSH host alias spells the host differently.
+                  const repositoryPath = (key: string) => {
+                    const canonical = sourceControlDefinitions.canonicalRepositoryKey(key);
+                    return canonical.slice(canonical.indexOf("/") + 1);
+                  };
                   if (
                     remoteUrl === null ||
                     pullRequestKey === null ||
-                    sourceControlDefinitions.canonicalRepositoryKey(pullRequestKey) !==
-                      sourceControlDefinitions.canonicalRepositoryKey(
-                        sourceControlDefinitions.repositoryKeyFromRemote(remoteUrl),
-                      )
+                    repositoryPath(pullRequestKey) !==
+                      repositoryPath(sourceControlDefinitions.repositoryKeyFromRemote(remoteUrl))
                   ) {
                     return yield* cause;
                   }

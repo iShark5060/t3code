@@ -50,7 +50,7 @@ export function layerForCurrentOrigin() {
       const layerBearerClient = Layer.effect(
         HttpClient.HttpClient,
         Effect.map(HttpClient.HttpClient, withPrimaryBearerToken),
-      ).pipe(Layer.provide(layerBase));
+      ).pipe(Layer.provideMerge(layerBase));
 
       return Layer.merge(
         layerBearerClient,
