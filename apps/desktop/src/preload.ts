@@ -184,6 +184,17 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     return ipcRenderer.invoke(IpcChannels.SET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL, enabled);
   },
   getHostEnvironmentId: () => ipcRenderer.invoke(IpcChannels.GET_HOST_ENVIRONMENT_ID_CHANNEL),
+  getLocalEnvironmentThemes: () =>
+    ipcRenderer.invoke(IpcChannels.GET_LOCAL_ENVIRONMENT_THEMES_CHANNEL),
+  onLocalEnvironmentThemes: (listener) => {
+    const handler = (_event: unknown, themes: unknown) => {
+      if (Array.isArray(themes)) listener(themes);
+    };
+    ipcRenderer.on(IpcChannels.LOCAL_ENVIRONMENT_THEMES_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(IpcChannels.LOCAL_ENVIRONMENT_THEMES_CHANNEL, handler);
+  },
+  readLocalThemeBackground: (themeId) =>
+    ipcRenderer.invoke(IpcChannels.GET_LOCAL_THEME_BACKGROUND_CHANNEL, themeId),
   getClientSettings: () => ipcRenderer.invoke(IpcChannels.GET_CLIENT_SETTINGS_CHANNEL),
   setClientSettings: (settings) =>
     ipcRenderer.invoke(IpcChannels.SET_CLIENT_SETTINGS_CHANNEL, settings),

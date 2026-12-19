@@ -184,6 +184,11 @@ export const primaryServerKeybindingsAtom = createShortcutKeybindingsAtom({
 
 const EMPTY_ENVIRONMENT_THEMES: ReadonlyArray<EnvironmentTheme> = [];
 
+/** Windows desktop publishes this machine's userdata themes even when the local environment is off. */
+export const desktopLocalThemesAtom = Atom.make<ReadonlyArray<EnvironmentTheme> | null>(null).pipe(
+  Atom.withLabel("web-desktop-local-themes"),
+);
+
 const themeServerConfigAtom = Atom.make((get): ServerConfig | null => {
   const environmentId = get(localEnvironmentIdAtom);
   return environmentId === null ? null : get(serverEnvironment.configValueAtom(environmentId));
@@ -196,6 +201,8 @@ const themeServerConfigAtom = Atom.make((get): ServerConfig | null => {
  */
 export const themeServerEnvironmentThemesAtom = Atom.make(
   (get): ReadonlyArray<EnvironmentTheme> | null => {
+    const desktopThemes = get(desktopLocalThemesAtom);
+    if (desktopThemes !== null) return desktopThemes;
     const config = get(themeServerConfigAtom);
     if (config === null) return null;
     if (config.environmentThemes !== undefined) return config.environmentThemes;

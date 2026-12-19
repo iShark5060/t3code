@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import type { DatabaseMigrationProgress } from "./server.ts";
+import type { DatabaseMigrationProgress, EnvironmentTheme } from "./server.ts";
 import type { PreviewCaptureFailureEncoded } from "./previewCapture.ts";
 
 import { SnapShotSource } from "./chatAttachment.ts";
@@ -1176,6 +1176,14 @@ export interface DesktopBridge {
   setLocalEnvironmentEnabled: (enabled: boolean) => Promise<void>;
   /** The environment ID recorded in this app's T3 home, such as its own machine's background service. */
   getHostEnvironmentId?: () => Promise<string | null>;
+  /** Windows desktop reads this machine's userdata themes even while the local environment is off. */
+  getLocalEnvironmentThemes?: () => Promise<ReadonlyArray<EnvironmentTheme>>;
+  onLocalEnvironmentThemes?: (
+    listener: (themes: ReadonlyArray<EnvironmentTheme>) => void,
+  ) => () => void;
+  readLocalThemeBackground?: (
+    themeId: string,
+  ) => Promise<{ readonly mime: string; readonly base64: string } | null>;
   getLocalEnvironmentBearerToken: () => Promise<string>;
   getClientSettings: () => Promise<ClientSettings | null>;
   setClientSettings: (settings: ClientSettings) => Promise<void>;

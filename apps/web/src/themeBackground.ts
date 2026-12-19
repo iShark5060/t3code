@@ -26,6 +26,13 @@ function show(nextUrl: string | null): void {
   objectUrl = nextUrl;
 }
 
+async function loadDesktopBackground(themeId: string): Promise<string | null> {
+  const file = await window.desktopBridge?.readLocalThemeBackground?.(themeId);
+  if (file === undefined || file === null) return null;
+  const binary = Uint8Array.from(atob(file.base64), (char) => char.charCodeAt(0));
+  return URL.createObjectURL(new Blob([binary], { type: file.mime }));
+}
+
 async function loadBackground(
   environmentId: EnvironmentId,
   themeId: string,
@@ -65,17 +72,23 @@ export function applyThemeBackground(themeId: string | undefined): void {
       ? undefined
       : appAtomRegistry.get(themeServerEnvironmentThemesAtom)?.find((theme) => theme.id === themeId)
           ?.background;
+  const desktopBackground =
+    environmentId === null &&
+    window.desktopBridge?.getClientPlatform() === "win32" &&
+    window.desktopBridge.readLocalThemeBackground !== undefined;
   const key =
-    environmentId === null || themeId === undefined || revision === undefined
+    themeId === undefined ||
+    revision === undefined ||
+    (environmentId === null && !desktopBackground)
       ? null
-      : JSON.stringify([environmentId, themeId, revision]);
+      : JSON.stringify([environmentId ?? "desktop", themeId, revision]);
   if (key === shownKey) return;
   shownKey = key;
   loading?.abort();
   loading = null;
   // The previous image must not show under the next theme while it loads.
   show(null);
-  if (environmentId === null || themeId === undefined || key === null) return;
+  if (themeId === undefined || key === null) return;
   const controller = new AbortController();
   loading = controller;
   let retries = 0;
@@ -93,7 +106,11 @@ export function applyThemeBackground(themeId: string | undefined): void {
     shownKey = null;
   };
   const load = () => {
-    loadBackground(environmentId, themeId, controller.signal).then((url) => {
+    const loadImage =
+      environmentId === null
+        ? loadDesktopBackground(themeId)
+        : loadBackground(environmentId, themeId, controller.signal);
+    loadImage.then((url) => {
       if (controller.signal.aborted) {
         if (url !== null) URL.revokeObjectURL(url);
         return;
