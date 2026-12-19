@@ -14256,6 +14256,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               status === "completed" &&
               terminalFailure === null &&
               context.pendingSteers.size > 0 &&
+              !context.steersClosed &&
               claudeEchoedPromptUuids(message).length > 0
             ) {
               context.heldResult = message;
