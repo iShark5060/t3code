@@ -629,6 +629,21 @@ export const make = Effect.gen(function* () {
         preferredName: input.remoteName?.trim() || "origin",
         url: remoteUrl,
       });
+      // ensureRemote keeps the matching remote's URL; a retry choosing a protocol must apply it.
+      if (input.protocol === "ssh" || input.protocol === "https") {
+        const current = yield* git.execute({
+          operation: "SourceControlRepositoryService.publishRepository.remoteUrl",
+          cwd: input.cwd,
+          args: ["remote", "get-url", remoteName],
+        });
+        if (current.stdout.trim() !== remoteUrl) {
+          yield* git.execute({
+            operation: "SourceControlRepositoryService.publishRepository.applyProtocol",
+            cwd: input.cwd,
+            args: ["remote", "set-url", remoteName, remoteUrl],
+          });
+        }
+      }
 
       // Empty repos cannot push HEAD; report partial success because the remote already exists.
       const hasCommits = yield* git

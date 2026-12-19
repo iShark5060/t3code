@@ -133,6 +133,13 @@ export class GitLabCliCommandError extends Schema.TaggedError<GitLabCliCommandEr
   { ...gitLabCliExecutionErrorContext, userFacingDetail: Schema.optional(Schema.String) },
 ) {
   get detail(): string {
+    const cause = this.cause;
+    if (isVcsProcessExitError(cause) && cause.failureKind === "not-found") {
+      return cause.detail;
+    }
+    if (isVcsProcessExitError(cause) && cause.detail.startsWith(GITLAB_API_DETAIL_PREFIX)) {
+      return `GitLab CLI command failed: ${cause.detail}`;
+    }
     return "GitLab CLI command failed.";
   }
 
@@ -518,6 +525,15 @@ function parseRepositoryLookup(
 // glab prints a missing project or merge request as `404 ... Not Found (HTTP 404)`, and an expired
 // OAuth login as an `invalid_grant` refresh failure without suggesting `glab auth login`.
 // A bare "404" is not enough: connection errors echo the request URL, which can contain those digits.
+const GITLAB_API_DETAIL_PREFIX = "GitLab returned ";
+// glab ends an API failure with `<status> {message: <GitLab's reply>}`, after the request URL.
+const GITLAB_API_MESSAGE = /\b([45]\d\d) \{message: (.{1,300}?)\}(?=\.?(?: |$))/;
+
+const glabFailureDetail = (stderr: string): string | null => {
+  const match = GITLAB_API_MESSAGE.exec(stderr.replace(/\s+/g, " ").trim());
+  return match === null ? null : `${GITLAB_API_DETAIL_PREFIX}${match[1]}: ${match[2]}`;
+};
+
 const classifyGlabFailure = (stderr: string): VcsProcessExitFailureKind | null => {
   const normalized = stderr.toLowerCase();
   if (normalized.includes("glab auth login") || normalized.includes("invalid_grant")) {
@@ -604,6 +620,7 @@ export const make = Effect.gen(function* () {
           ...(withholdToken ? WITHOUT_ENVIRONMENT_TOKEN : {}),
         },
         classifyFailure: classifyGlabFailure,
+        failureDetail: glabFailureDetail,
         notFoundDetail: "Merge request not found.",
         timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         ...(input.stdin === undefined ? {} : { stdin: input.stdin }),

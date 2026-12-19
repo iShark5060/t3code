@@ -1434,6 +1434,10 @@ export function applyToProjection(
         thread: applyThreadPullRequestLinkUpdate(projection.thread, event.payload),
       };
     case "thread.created":
+      return {
+        ...base,
+        thread: event.payload,
+      };
     case "thread.archived":
     case "thread.unarchived":
     case "thread.deleted":
@@ -1453,7 +1457,10 @@ export function applyToProjection(
     case "thread.guest-share-updated":
       return {
         ...base,
-        thread: event.payload,
+        thread: {
+          ...event.payload,
+          activeProviderThreadId: projection.thread.activeProviderThreadId,
+        },
       };
     // Reordering and PR refreshes preserve the orchestrator's activity timestamp.
     case "thread.active-reordered":
@@ -1463,14 +1470,20 @@ export function applyToProjection(
     case "thread.issue-synced":
       return {
         ...base,
-        thread: event.payload,
+        thread: {
+          ...event.payload,
+          activeProviderThreadId: projection.thread.activeProviderThreadId,
+        },
         updatedAt: event.payload.updatedAt,
       };
     case "thread.visited":
     case "thread.marked-unread":
       return {
         ...projection,
-        thread: event.payload,
+        thread: {
+          ...event.payload,
+          activeProviderThreadId: projection.thread.activeProviderThreadId,
+        },
       };
     case "thread.visit-recorded":
       return {

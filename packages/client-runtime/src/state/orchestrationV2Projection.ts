@@ -357,6 +357,11 @@ export function applyOrchestrationV2ProjectionEvent(
   const partialTimeline = options?.partialTimeline === true;
   const latestLocalTurnOrdinal = options?.latestLocalTurnOrdinal;
   const base = event.cleanup === true ? projection : { ...projection, updatedAt: event.occurredAt };
+  // After creation only provider-thread.updated moves the link.
+  const keepProviderLink = (thread: OrchestrationV2ThreadProjection["thread"]) => ({
+    ...thread,
+    activeProviderThreadId: projection.thread.activeProviderThreadId,
+  });
   switch (event.type) {
     case "thread.pull-request-link-updated":
       return {
@@ -364,6 +369,7 @@ export function applyOrchestrationV2ProjectionEvent(
         thread: applyThreadPullRequestLinkUpdate(projection.thread, event.payload),
       };
     case "thread.created":
+      return { ...base, thread: event.payload };
     case "thread.archived":
     case "thread.unarchived":
     case "thread.deleted":
@@ -381,18 +387,22 @@ export function applyOrchestrationV2ProjectionEvent(
     case "thread.model-selection-updated":
     case "thread.provider-switched":
     case "thread.guest-share-updated":
-      return { ...base, thread: event.payload };
+      return { ...base, thread: keepProviderLink(event.payload) };
     // Reordering and PR refreshes keep the orchestrator's activity time, as the server does.
     case "thread.active-reordered":
     case "thread.pull-request-synced":
     case "thread.issue-synced":
-      return { ...base, thread: event.payload, updatedAt: event.payload.updatedAt };
+      return {
+        ...base,
+        thread: keepProviderLink(event.payload),
+        updatedAt: event.payload.updatedAt,
+      };
     // Visited tracking, tags and tool overrides are not activity: skip the updatedAt bump.
     case "thread.visited":
     case "thread.tags-updated":
     case "thread.tool-overrides-updated":
     case "thread.marked-unread":
-      return { ...projection, thread: event.payload };
+      return { ...projection, thread: keepProviderLink(event.payload) };
     case "thread.visit-recorded":
       return {
         ...projection,

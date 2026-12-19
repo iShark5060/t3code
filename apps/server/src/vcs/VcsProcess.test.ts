@@ -522,6 +522,19 @@ describe("VcsProcess.run", () => {
     }).pipe(provideLive),
   );
 
+  it.effect("uses a caller-supplied failure detail without keeping stderr", () =>
+    Effect.gen(function* () {
+      const error = yield* run({
+        operation: "test.failure-detail",
+        command: "node",
+        args: ["-e", "process.stderr.write('404 gone'); process.exit(1)"],
+        cwd: process.cwd(),
+        failureDetail: (stderr) => (stderr.includes("404") ? "Project gone." : null),
+      }).pipe(Effect.flip);
+      expect(error).toMatchObject({ failureKind: "command-failed", detail: "Project gone." });
+    }).pipe(provideLive),
+  );
+
   it.effect("retains spawn causes without exposing process arguments in the error message", () =>
     Effect.gen(function* () {
       const secretArgument = "--token=super-secret-token";
