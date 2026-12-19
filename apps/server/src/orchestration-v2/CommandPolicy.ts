@@ -241,7 +241,9 @@ export function unattendedSteerAllowed(
     projection.providerTurns.some(
       (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
     ) &&
-    !projection.runtimeRequests.some((request) => request.status === "pending") &&
+    !projection.runtimeRequests.some(
+      (request) => request.status === "pending" && request.responseCapability.type !== "message",
+    ) &&
     !projection.runs.some((run) => run.status === "queued" && run.queueHeld === true) &&
     turns?.supportsActiveSteering === true &&
     turns.activeSteeringInterruptsTools !== true &&

@@ -994,10 +994,28 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     readonly cyberAccess?: { readonly defaultProgram: string | undefined } | undefined;
     /** The user's `model_reasoning_summary` from the Codex config, when set. */
     readonly configuredReasoningSummary?: CodexSchema.V2TurnStartParams__ReasoningSummary;
+    /** The user's `sandbox_workspace_write` from the Codex config, when set. */
+    readonly configuredWorkspaceWriteSandbox?: Omit<
+      Extract<CodexSchema.V2TurnStartParams__SandboxPolicy, { readonly type: "workspaceWrite" }>,
+      "type"
+    >;
   }) {
-    const { approvalPolicy, approvalsReviewer, sandboxPolicy } = yield* codexTurnPermissions(
-      input.runtimePolicy,
-    );
+    const permissions = yield* codexTurnPermissions(input.runtimePolicy);
+    const { approvalPolicy, approvalsReviewer } = permissions;
+    const sandboxPolicy =
+      permissions.sandboxPolicy?.type === "workspaceWrite" &&
+      input.configuredWorkspaceWriteSandbox !== undefined
+        ? {
+            ...input.configuredWorkspaceWriteSandbox,
+            ...permissions.sandboxPolicy,
+            writableRoots: [
+              ...new Set([
+                ...(input.configuredWorkspaceWriteSandbox.writableRoots ?? []),
+                ...(permissions.sandboxPolicy.writableRoots ?? []),
+              ]),
+            ],
+          }
+        : permissions.sandboxPolicy;
     const selectedEffort = codexReasoningEffort(input.models ?? [], input.modelSelection);
     const effort =
       selectedEffort === undefined ? undefined : yield* decodeTurnReasoningEffort(selectedEffort);
@@ -5676,6 +5694,36 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           },
         );
 
+        // Codex withdraws a request with serverRequest/resolved, which interrupts its handler.
+        const cancelWithdrawnRequest = Effect.fnUntraced(function* (artifacts: {
+          readonly node: OrchestrationV2ExecutionNode;
+          readonly request: OrchestrationV2RuntimeRequest;
+          readonly turnItem: OrchestrationV2TurnItem;
+        }) {
+          const now = yield* DateTime.now;
+          yield* emitProviderEvent({
+            type: "runtime_request.updated",
+            driver: CODEX_PROVIDER,
+            threadId: artifacts.node.threadId,
+            runtimeRequest: { ...artifacts.request, status: "cancelled", resolvedAt: now },
+          });
+          yield* emitProviderEvent({
+            type: "node.updated",
+            driver: CODEX_PROVIDER,
+            node: { ...artifacts.node, status: "cancelled", completedAt: now },
+          });
+          yield* emitProviderEvent({
+            type: "turn_item.updated",
+            driver: CODEX_PROVIDER,
+            turnItem: {
+              ...artifacts.turnItem,
+              status: "cancelled",
+              completedAt: now,
+              updatedAt: now,
+            },
+          });
+        });
+
         const buildApprovalRequestArtifacts = Effect.fn(
           "CodexAdapter.buildApprovalRequestArtifacts",
         )(function* (input: {
@@ -7129,6 +7177,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   return updated;
                 }),
               ),
+              // Codex withdraws a request with serverRequest/resolved, which interrupts this handler.
+              Effect.onInterrupt(() => cancelWithdrawnRequest(artifacts)),
             );
             if (resolved === "acceptForSession" || resolved === "acceptAlways") {
               allowance.add("command");
@@ -7202,6 +7252,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   return updated;
                 }),
               ),
+              // Codex withdraws a request with serverRequest/resolved, which interrupts this handler.
+              Effect.onInterrupt(() => cancelWithdrawnRequest(artifacts)),
             );
             if (resolved === "acceptForSession" || resolved === "acceptAlways") {
               allowance.add("file-change");
@@ -7266,6 +7318,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   return updated;
                 }),
               ),
+              // Codex withdraws a request with serverRequest/resolved, which interrupts this handler.
+              Effect.onInterrupt(() => cancelWithdrawnRequest(artifacts)),
             );
             return permissionsResponseFromDecision({
               decision: resolved,
@@ -7399,6 +7453,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   return updated;
                 }),
               ),
+              // Codex withdraws a request with serverRequest/resolved, which interrupts this handler.
+              Effect.onInterrupt(() => cancelWithdrawnRequest(artifacts)),
             );
             if (resolved === "acceptAlways" && projectApproval !== undefined) {
               yield* serverSettings
@@ -7499,6 +7555,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   return updated;
                 }),
               ),
+              // Codex withdraws a request with serverRequest/resolved, which interrupts this handler.
+              Effect.onInterrupt(() => cancelWithdrawnRequest(artifacts)),
             );
             if (resolved === "acceptForSession" || resolved === "acceptAlways") {
               allowance.add("command");
@@ -7568,6 +7626,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   return updated;
                 }),
               ),
+              // Codex withdraws a request with serverRequest/resolved, which interrupts this handler.
+              Effect.onInterrupt(() => cancelWithdrawnRequest(artifacts)),
             );
             if (resolved === "acceptForSession" || resolved === "acceptAlways") {
               allowance.add("file-change");
@@ -9067,6 +9127,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 withAppServerDeadline("config/read"),
               );
             const configuredReasoningSummary = config?.model_reasoning_summary ?? undefined;
+            const workspaceWrite = config?.sandbox_workspace_write ?? undefined;
             const mcpServerNames = config === undefined ? undefined : codexMcpServerNames(config);
             const pinned = loadedConfig.get(threadId);
             const asyncCompaction = yield* backgroundCompactionEnabled;
@@ -9110,6 +9171,24 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               subscriptionSharing: adapterOptions.resolveRuntime !== undefined,
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
+              ...(workspaceWrite === undefined
+                ? {}
+                : {
+                    configuredWorkspaceWriteSandbox: {
+                      ...(workspaceWrite.writable_roots == null
+                        ? {}
+                        : { writableRoots: workspaceWrite.writable_roots }),
+                      ...(workspaceWrite.network_access == null
+                        ? {}
+                        : { networkAccess: workspaceWrite.network_access }),
+                      ...(workspaceWrite.exclude_tmpdir_env_var == null
+                        ? {}
+                        : { excludeTmpdirEnvVar: workspaceWrite.exclude_tmpdir_env_var }),
+                      ...(workspaceWrite.exclude_slash_tmp == null
+                        ? {}
+                        : { excludeSlashTmp: workspaceWrite.exclude_slash_tmp }),
+                    },
+                  }),
             });
             const pendingTurn = { turnInput, hasPrompt: codexInput.length > 0, startSent: false };
             yield* Ref.update(pendingRootTurns, (current) => {

@@ -69,6 +69,17 @@ type McpElicitationPersistenceDecision = Extract<
 function mcpElicitationPersistenceDecision(
   value: string,
 ): McpElicitationPersistenceDecision | null {
+  const words = value
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z]+/);
+  if (
+    words.some(
+      (word) => word === "deny" || word === "never" || word === "block" || word === "reject",
+    )
+  ) {
+    return null;
+  }
   const normalized = value.toLowerCase();
   if (normalized.includes("session")) return "acceptForSession";
   if (

@@ -64,6 +64,19 @@ function dispatchProjection(
   } as unknown as OrchestrationV2ThreadProjection;
 }
 
+it("still steers while a question answered by a later message is pending", () => {
+  const projection = {
+    ...dispatchProjection(baseCapabilities),
+    runtimeRequests: [
+      { kind: "user_input", status: "pending", responseCapability: { type: "message" } },
+    ],
+  } as unknown as OrchestrationV2ThreadProjection;
+  assert.deepEqual(
+    CommandPolicy.resolveMessageDispatchIntent(projection, { type: "start_immediately" }, "steer"),
+    { type: "steer_active", targetRunId: activeRunId },
+  );
+});
+
 it("resolves automatic message delivery from authoritative provider capabilities", () => {
   assert.deepEqual(
     CommandPolicy.resolveMessageDispatchIntent(

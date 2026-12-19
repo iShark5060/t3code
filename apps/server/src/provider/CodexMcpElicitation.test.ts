@@ -52,6 +52,31 @@ describe("Codex MCP elicitation approvals", () => {
     });
   });
 
+  it("does not treat a camelCase session denial as approval", () => {
+    const denial = {
+      ...request,
+      _meta: { ...request._meta, persist: ["once"] },
+      requestedSchema: {
+        ...request.requestedSchema,
+        properties: {
+          approval: {
+            type: "string",
+            oneOf: [
+              { const: "once", title: "Allow once" },
+              { const: "denyForSession", title: "Deny for this session" },
+            ],
+          },
+        },
+      },
+    } satisfies EffectCodexSchema.McpServerElicitationRequestParams;
+    NodeAssert.equal(
+      describeMcpElicitation(denial).options.some(
+        (option) => option.decision === "acceptForSession",
+      ),
+      false,
+    );
+  });
+
   it("returns session-scoped approval in the MCP response", () => {
     NodeAssert.deepStrictEqual(toMcpElicitationResponse(request, "acceptForSession"), {
       action: "accept",

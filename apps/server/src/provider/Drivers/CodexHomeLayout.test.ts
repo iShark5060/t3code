@@ -183,6 +183,28 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
     );
 
     it.effect.skipIf(!symlinksSupported)(
+      "keeps a real sessions directory Codex already created in the shadow home",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const sharedHome = yield* makeTempDir("t3code-codex-shared-");
+          const shadowRoot = yield* makeTempDir("t3code-codex-shadow-root-");
+          const shadowHome = path.join(shadowRoot, "shadow");
+          yield* fileSystem.makeDirectory(path.join(sharedHome, "sessions"), { recursive: true });
+          yield* fileSystem.makeDirectory(path.join(shadowHome, "sessions"), { recursive: true });
+          yield* writeTextFile(path.join(shadowHome, "sessions", "rollout.jsonl"), "{}\n");
+          const layout = yield* resolveCodexHomeLayout(
+            decodeCodexSettings({ homePath: sharedHome, shadowHomePath: shadowHome }),
+          );
+          yield* materializeCodexShadowHome(layout);
+          expect(
+            yield* fileSystem.readFileString(path.join(shadowHome, "sessions", "rollout.jsonl")),
+          ).toBe("{}\n");
+        }),
+    );
+
+    it.effect.skipIf(!symlinksSupported)(
       "removes app-server daemon links an earlier setup made in the shadow home",
       () =>
         Effect.gen(function* () {

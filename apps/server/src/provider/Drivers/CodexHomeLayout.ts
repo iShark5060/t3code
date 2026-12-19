@@ -313,6 +313,8 @@ const ensureSymlink = Effect.fn("CodexHomeLayout.ensureSymlink")(function* (inpu
   );
 
   if (state._tag === "NotSymlink") {
+    // Codex writes sessions and other shared folders into the shadow home; keep a real directory.
+    if (KNOWN_SHARED_DIRECTORY_NAMES.has(input.entryName)) return;
     if (!REPLACEABLE_SHARED_RUNTIME_ENTRIES.has(input.entryName)) {
       return yield* new CodexShadowHomeEntryConflictError({
         sharedHomePath: input.sharedHomePath,
