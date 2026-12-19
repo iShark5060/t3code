@@ -136,6 +136,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FiberMap from "effect/FiberMap";
 import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
@@ -19679,6 +19680,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
+  const layerScope = yield* Effect.scope;
+  // A visit only moves a read watermark, so its request must not wait while an agent write
+  // holds the SQLite writer. It keeps its place under the thread lock and commits later.
+  const dispatchVisit = Effect.fnUntraced(function* (
+    command: Extract<DispatchCommand, { readonly type: "thread.visit" }>,
+  ) {
+    const visit = yield* dispatchWithReceipt(command).pipe(Effect.forkIn(layerScope));
+    const settled = yield* Fiber.join(visit).pipe(Effect.timeoutOption("500 millis"));
+    if (Option.isSome(settled)) return settled.value;
+    yield* Fiber.await(visit).pipe(
+      Effect.flatMap((exit) =>
+        Exit.isFailure(exit)
+          ? Effect.logWarning("A thread visit failed after its request returned", {
+              threadId: command.threadId,
+              commandId: command.commandId,
+              cause: exit.cause,
+            })
+          : Effect.void,
+      ),
+      Effect.forkIn(layerScope),
+    );
+    return { sequence: 0, storedEvents: [] } satisfies OrchestratorV2DispatchResult;
+  });
+  const dispatchCommand = Effect.fnUntraced(function* (command: DispatchCommand) {
+    return yield* command.type === "thread.visit"
+      ? dispatchVisit(command)
+      : dispatchWithReceipt(command);
+  });
+
   // dispatchCommandWithReceipt owns the dispatch span; this wrapper selects the thread locks.
   const dispatchWithReceipt = Effect.fnUntraced(function* (command: DispatchCommand) {
     // The latest stable run is the one with a checkpoint. Wait for a just-completed run's capture,
@@ -20503,7 +20533,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     awaitRestartContinuation: Effect.fn("OrchestratorV2.awaitRestartContinuation")(function (run) {
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),
-    dispatch: dispatchWithReceipt,
+    dispatch: dispatchCommand,
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
       return threadDispatch.withLock(
         input.threadId,

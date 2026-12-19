@@ -2121,6 +2121,7 @@ interface ActiveAcpTurn {
   readonly attemptedInputRecoveryKeys: Set<string>;
   /** Tools the agent failed after Stop; later updates keep them interrupted. */
   readonly stoppedToolCallIds: Set<string>;
+  readonly clientTerminalIds: Set<string>;
   readonly toolUpdatesSkipped: Map<string, number>;
   readonly toolStartedAt: Map<string, DateTime.Utc>;
   readonly subagents: Map<string, ActiveAcpSubagent>;
@@ -9838,7 +9839,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         ) {
           if (clientTerminals === undefined) return;
           yield* targetRuntime.handleCreateTerminal((request) =>
-            guardClientTerminalCreate.pipe(Effect.andThen(clientTerminals.create(request))),
+            guardClientTerminalCreate.pipe(
+              Effect.andThen(clientTerminals.create(request)),
+              Effect.tap(({ terminalId }) =>
+                Effect.map(Ref.get(activeTurn), (context) => {
+                  context?.clientTerminalIds.add(terminalId);
+                }),
+              ),
+            ),
           );
           yield* targetRuntime.handleTerminalOutput(clientTerminals.output);
           yield* targetRuntime.handleTerminalWaitForExit(clientTerminals.waitForExit);
@@ -10305,6 +10313,40 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                         },
                       };
               if (form === undefined) return { action: "decline" } as const;
+              if (form.questions.length === 0) {
+                const userInput = yield* requestUserInputWithAdmission(
+                  handlerGeneration,
+                  (context) =>
+                    Effect.gen(function* () {
+                      yield* applySteerBoundaryUserInputRequest(context);
+                      const ordinal = yield* Ref.getAndUpdate(
+                        nextElicitationOrdinal,
+                        (current) => current + 1,
+                      );
+                      const nativeRequestId = `${context.nativeTurnId}:elicitation:${ordinal}`;
+                      return {
+                        nativeItemId: nativeRequestId,
+                        nativeRequestId,
+                        questions: [
+                          {
+                            id: "approve",
+                            header: params.message.trim() || "Approve this request",
+                            question: params.message.trim() || "Approve this request",
+                            options: [
+                              { label: "Approve", description: "Allow this request" },
+                              { label: "Decline", description: "Refuse this request" },
+                            ],
+                          },
+                        ],
+                      };
+                    }),
+                  transportRequestId,
+                );
+                const answer = userInput.answers?.approve;
+                return answer === "Approve"
+                  ? ({ action: "accept", content: {} } as const)
+                  : ({ action: "decline" } as const);
+              }
 
               const userInput = yield* requestUserInputWithAdmission(
                 handlerGeneration,
@@ -12996,6 +13038,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               blockedInputRecoveryKeys: new Set(),
               attemptedInputRecoveryKeys: new Set(),
               stoppedToolCallIds: new Set(),
+              clientTerminalIds: new Set(),
               toolUpdatesSkipped: new Map(),
               toolStartedAt: new Map(),
               subagents: new Map(),
@@ -14348,6 +14391,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       }
                       // A settled soft interrupt keeps background subagents, and with them their MCP calls.
                       yield* cancelPendingRuntimeRequests({ stopMcpCalls: !settledSoftInterrupt });
+                      if (!settledSoftInterrupt && clientTerminals !== undefined) {
+                        yield* clientTerminals.killAndAwait(context.clientTerminalIds);
+                      }
                       // Finalize before killing so projection catches up and concurrent interrupts see activeTurn cleared.
                       if (
                         (hardRestart || context.promptSettled || settledSoftInterrupt) &&

@@ -9846,17 +9846,30 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         yield* progress.onSubmodulesStarted();
       }
       const onSubmoduleLine = progress?.onSubmoduleLine;
-      const updateSubmodules = (paths: readonly string[], cwd = worktreePath) =>
+      const updateSubmodules = (
+        paths: readonly string[],
+        cwd = worktreePath,
+        borrowEnv?: NodeJS.ProcessEnv,
+      ) =>
         runGit(
           "GitVcsDriver.createWorktree.updateSubmodules",
           cwd,
           [
+            ...(borrowEnv
+              ? [
+                  "-c",
+                  "submodule.alternateLocation=superproject",
+                  "-c",
+                  "submodule.alternateErrorStrategy=ignore",
+                ]
+              : []),
             "submodule",
             "update",
             "--init",
             ...(submoduleMode.value === "recursive" ? ["--recursive"] : []),
             // Git reports transfer progress to a pipe only when forced.
             ...(onSubmoduleLine ? ["--progress"] : []),
+            ...(borrowEnv ? ["--dissociate"] : []),
             // A clone left by a failed update already has HEAD at the gitlink, so Git would skip it.
             // Literal, so `lib[1]` cannot also match a populated `lib1` and discard its edits.
             // --checkout, since a configured merge or rebase would not fill an existing clone.
@@ -9867,9 +9880,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           {
             // Cloning scales with remote size; let it finish or be cancelled, like worktree add.
             timeoutMs: null,
+            ...(borrowEnv ? { env: borrowEnv } : {}),
             ...(onSubmoduleLine
               ? {
-                  env: { LANGUAGE: "C" },
+                  env: { ...borrowEnv, LANGUAGE: "C" },
                   progress: { onStdoutLine: onSubmoduleLine, onStderrLine: onSubmoduleLine },
                   // Progress for many submodules can pass the output cap; truncate instead of failing.
                   appendTruncationMarker: true,
@@ -10003,7 +10017,36 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         { writesSharedConfig: true },
       ).pipe(
         Effect.andThen(checkOutUncheckedSubmodules(worktreePath)),
-        Effect.andThen(updateSubmodules([])),
+        Effect.andThen(
+          Effect.gen(function* () {
+            const objectsPath = yield* runGitStdout(
+              "GitVcsDriver.createWorktree.objectsPath",
+              worktreePath,
+              ["rev-parse", "--git-path", "objects"],
+            );
+            const objectDirectories = yield* runGitStdout(
+              "GitVcsDriver.createWorktree.alternates",
+              worktreePath,
+              ["count-objects", "-v"],
+            );
+            const physicalWorktree = yield* fileSystem.realPath(worktreePath);
+            const emptyObjects = yield* fileSystem.makeTempDirectoryScoped({
+              prefix: "t3code-submodule-objects-",
+            });
+            yield* updateSubmodules(
+              [],
+              worktreePath,
+              privateObjectDirectoryEnv(
+                emptyObjects,
+                path.resolve(physicalWorktree, objectsPath.trim()),
+                objectDirectories,
+              ),
+            );
+          }).pipe(
+            Effect.scoped,
+            Effect.catch(() => updateSubmodules([])),
+          ),
+        ),
         Effect.matchEffect({
           onFailure: (cause) =>
             Effect.logWarning("worktree submodule checkout failed; submodules may be incomplete", {

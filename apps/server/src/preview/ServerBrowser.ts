@@ -2083,23 +2083,26 @@ const make = Effect.gen(function* () {
       (viewer) => viewer.id === opener.control.controller,
     );
     await runPromise(
-      openTab({
-        threadId: opener.threadId,
-        ...(/^https?:/i.test(url) ? { url } : {}),
-        runtime: "server",
-        ...(opener.profileId === undefined ? {} : { profileId: opener.profileId }),
-        colorScheme: opener.colorScheme,
-        openerTabId: opener.tabId,
-        ...(opener.control.agentId === null
-          ? {}
-          : { automationOwner: opener.control.agentId, reveal: false }),
-        beforePublish: (snapshot) =>
-          adoptedPages.set(tabKey(snapshot.threadId, snapshot.tabId), {
-            page: popup,
-            openerTabId: opener.tabId,
-            desktopMissed: opener.desktopMissed,
-          }),
-      }),
+      openTab(
+        {
+          threadId: opener.threadId,
+          ...(/^https?:/i.test(url) ? { url } : {}),
+          runtime: "server",
+          ...(opener.profileId === undefined ? {} : { profileId: opener.profileId }),
+          colorScheme: opener.colorScheme,
+          openerTabId: opener.tabId,
+          ...(opener.control.agentId === null
+            ? {}
+            : { automationOwner: opener.control.agentId, reveal: false }),
+          beforePublish: (snapshot) =>
+            adoptedPages.set(tabKey(snapshot.threadId, snapshot.tabId), {
+              page: popup,
+              openerTabId: opener.tabId,
+              desktopMissed: opener.desktopMissed,
+            }),
+        },
+        { reclaimIdleSlot: true, popup: true },
+      ),
     ).then(
       (tab) => {
         if (opener.control.agentId === null) controller?.push({ _tag: "popup", tabId: tab.tabId });
@@ -2155,11 +2158,8 @@ const make = Effect.gen(function* () {
     [...tabs.values()].filter((tab) => tab.control.agentId === agentSessionId).length +
       openingReservations().filter((pending) => pending.agentId === agentSessionId).length >=
     AGENT_TAB_LIMIT;
-  const atTabLimit = (agentSessionId: string) =>
-    serverAtTabLimit() || agentAtTabLimit(agentSessionId);
-
-  const assertTabCapacity = (agentSessionId: string) => {
-    if (atTabLimit(agentSessionId))
+  const assertTabCapacity = (agentSessionId: string | null) => {
+    if (serverAtTabLimit() || (agentSessionId !== null && agentAtTabLimit(agentSessionId)))
       throw new BrowserControlInterrupted({
         message: `Too many server browser tabs are open (${AGENT_TAB_LIMIT} per agent session, ${SERVER_TAB_LIMIT} per server). Close one with t3_preview_close or reuse one from preview_status tabs.`,
         reason: "tabLimit",
@@ -2204,7 +2204,7 @@ const make = Effect.gen(function* () {
   // A Playwright launch must settle before its capacity can be released.
   const openTab = Effect.fn("ServerBrowser.openTab")(function* (
     input: Parameters<typeof manager.open>[0],
-    options: { readonly reclaimIdleSlot?: boolean } = {},
+    options: { readonly reclaimIdleSlot?: boolean; readonly popup?: boolean } = {},
   ) {
     let key: string = NodeCrypto.randomUUID();
     const reservation = { agentId: input.automationOwner ?? null };
@@ -2220,7 +2220,7 @@ const make = Effect.gen(function* () {
             ) {
               await freeIdleAgentSlot(input.automationOwner);
             }
-            assertTabCapacity(input.automationOwner);
+            assertTabCapacity(options.popup === true ? null : input.automationOwner);
           }
           pendingTabs.set(key, reservation);
         },

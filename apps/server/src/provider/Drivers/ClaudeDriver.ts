@@ -318,12 +318,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
                 usageAccess.pipe(
                   Effect.flatMap((allowed) =>
                     allowed
-                      ? ClaudeResetCredits.readClaudeResetCredits(configDir, version)
+                      ? resetCreditCoordinator.shareRead(
+                          configDir,
+                          ClaudeResetCredits.readClaudeResetCredits(configDir, version).pipe(
+                            Effect.provideService(HttpClient.HttpClient, httpClient),
+                            Effect.provideService(FileSystem.FileSystem, fileSystem),
+                            Effect.provideService(Path.Path, path),
+                          ),
+                        )
                       : Effect.undefined,
                   ),
-                  Effect.provideService(HttpClient.HttpClient, httpClient),
-                  Effect.provideService(FileSystem.FileSystem, fileSystem),
-                  Effect.provideService(Path.Path, path),
                 ),
             ).pipe(Effect.scoped),
           ),
@@ -394,7 +398,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       // Reset credits need Claude's sign-in token, which T3 reads only with usage access.
       const resetCredits =
         usesSavedOAuth && !usageLimits.unavailable && version && (yield* usageAccess)
-          ? yield* ClaudeResetCredits.readClaudeResetCredits(configDir, version)
+          ? yield* resetCreditCoordinator.shareRead(
+              configDir,
+              ClaudeResetCredits.readClaudeResetCredits(configDir, version).pipe(
+                Effect.provideService(HttpClient.HttpClient, httpClient),
+                Effect.provideService(FileSystem.FileSystem, fileSystem),
+                Effect.provideService(Path.Path, path),
+              ),
+            )
           : undefined;
       return {
         usageLimits: resetCredits ? { ...usageLimits, resetCredits } : usageLimits,

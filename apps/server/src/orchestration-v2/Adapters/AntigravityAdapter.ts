@@ -8,6 +8,7 @@ import type { SelfInvocation } from "@t3tools/shared/nodeRuntime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Exit from "effect/Exit";
@@ -42,7 +43,10 @@ import {
   readAntigravityPromptBackgroundActivity,
   readAntigravitySubagentTranscript,
 } from "../../provider/acp/AntigravityChildWork.ts";
-import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
+import {
+  linkedWorktreeGitDir,
+  readAntigravityClientTextFile,
+} from "../../provider/acp/AntigravityClientFiles.ts";
 import { antigravitySessionBelongsToOtherWorkspace } from "../../provider/acp/AntigravitySessionFiles.ts";
 import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
@@ -165,11 +169,23 @@ export function makeAntigravityAcpAdapterFlavor(
   options: AntigravityAdapterOptions & AntigravityFlavorServices,
 ): AcpAdapterFlavor {
   const { profileDirectory } = options;
-  const antigravityClientFileRoots = (cwd: string | null, extraRoots: ReadonlyArray<string>) => [
-    ...(cwd === null ? [] : [cwd]),
-    ...extraRoots,
-    options.host.paths.attachmentsDir,
-  ];
+  const antigravityClientFileRoots = Effect.fn("AntigravityAdapter.clientFileRoots")(function* (
+    cwd: string | null,
+    extraRoots: ReadonlyArray<string>,
+  ) {
+    if (cwd === null) return [...extraRoots, options.host.paths.attachmentsDir];
+    const worktreeGitDir = yield* linkedWorktreeGitDir({
+      fileSystem: options.fileSystem,
+      path: options.path,
+      cwd,
+    }).pipe(Effect.orElseSucceed(() => Option.none<string>()));
+    return [
+      cwd,
+      ...extraRoots,
+      options.host.paths.attachmentsDir,
+      ...Option.toArray(worktreeGitDir),
+    ];
+  });
   const makeRuntime = Effect.fn("AntigravityAdapter.makeRuntime")(
     function* (input: AcpAdapterRuntimeInput) {
       const scope = yield* Scope.fork(yield* Effect.scope);
@@ -441,13 +457,17 @@ export function makeAntigravityAcpAdapterFlavor(
     runtimeModeForSessionMode: antigravityRuntimeModeForSessionMode,
     clientFileSystem: {
       readTextFile: (request, cwd, extraRoots) =>
-        readAntigravityClientTextFile({
-          fileSystem: options.fileSystem,
-          path: options.path,
-          cwd,
-          allowedRoots: antigravityClientFileRoots(cwd, extraRoots),
-          request,
-        }),
+        antigravityClientFileRoots(cwd, extraRoots).pipe(
+          Effect.flatMap((allowedRoots) =>
+            readAntigravityClientTextFile({
+              fileSystem: options.fileSystem,
+              path: options.path,
+              cwd,
+              allowedRoots,
+              request,
+            }),
+          ),
+        ),
     },
     permissionDisposition: antigravityPermissionDisposition,
     approvalOptions: antigravityApprovalOptions,

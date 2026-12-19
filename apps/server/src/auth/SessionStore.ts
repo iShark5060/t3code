@@ -138,6 +138,8 @@ export class SessionTokenNotRenewableError extends Schema.TaggedError<SessionTok
   "SessionTokenNotRenewableError",
   {
     sessionId: AuthSessionId,
+    /** The token is renewable but bound to another key, as after a client lost its key. */
+    proofKeyMismatch: Schema.optionalKey(Schema.Boolean),
   },
 ) {
   override get message(): string {
@@ -1006,8 +1008,14 @@ const make = Effect.gen(function* () {
         Effect.mapError((cause) => new InvalidSessionTokenPayloadError({ cause })),
       );
       // The token's own expiry is ignored here: the session row's expiry is the renewal window.
-      if (claims.rnw !== 1 || claims.jkt !== input.proofKeyThumbprint) {
+      if (claims.rnw !== 1) {
         return yield* new SessionTokenNotRenewableError({ sessionId: claims.sid });
+      }
+      if (claims.jkt !== input.proofKeyThumbprint) {
+        return yield* new SessionTokenNotRenewableError({
+          sessionId: claims.sid,
+          proofKeyMismatch: true,
+        });
       }
       const row = yield* authSessions
         .getById({ sessionId: claims.sid })

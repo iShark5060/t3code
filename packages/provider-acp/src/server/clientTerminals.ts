@@ -120,6 +120,8 @@ export interface AcpClientTerminals {
   readonly kill: (
     request: EffectAcpSchema.KillTerminalRequest,
   ) => Effect.Effect<EffectAcpSchema.KillTerminalResponse, EffectAcpErrors.AcpRequestError>;
+  /** Stop ends the stopped turn's commands; agents may answer session/cancel without killing them. */
+  readonly killAndAwait: (terminalIds: Iterable<string>) => Effect.Effect<void>;
   readonly release: (
     request: EffectAcpSchema.ReleaseTerminalRequest,
   ) => Effect.Effect<EffectAcpSchema.ReleaseTerminalResponse, EffectAcpErrors.AcpRequestError>;
@@ -394,6 +396,18 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
       Effect.as({}),
     );
 
+  const killAndAwait: AcpClientTerminals["killAndAwait"] = (terminalIds) =>
+    Effect.forEach(
+      terminalIds,
+      (terminalId) => {
+        const terminal = terminals.get(terminalId);
+        return terminal === undefined
+          ? Effect.void
+          : terminal.kill.pipe(Effect.andThen(Deferred.await(terminal.exit)), Effect.ignore);
+      },
+      { discard: true },
+    );
+
   const release: AcpClientTerminals["release"] = (request) =>
     Effect.uninterruptible(
       requireTerminal(request.sessionId, request.terminalId, "terminal/release").pipe(
@@ -456,6 +470,7 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
     output: logged("terminal/output", output),
     waitForExit: logged("terminal/wait_for_exit", waitForExit),
     kill: logged("terminal/kill", kill),
+    killAndAwait,
     release: logged("terminal/release", release),
     readOutputSnapshot,
     readCommandLine,

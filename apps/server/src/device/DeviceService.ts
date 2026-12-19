@@ -744,9 +744,6 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     )
       return next;
     if (previous.enabled === next.enabled) {
-      if (previous.agentAccessEnabled && !next.agentAccessEnabled) {
-        yield* Effect.forEach(hosts.values(), (host) => host.stopAgent, { discard: true });
-      }
       yield* publish((state) => ({
         ...state,
         agentAccessEnabled: next.agentAccessEnabled,
@@ -773,7 +770,15 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     appliedSettings = next;
     return next;
   });
-  const syncSettings = lifecycleLock.withPermit(applySettings);
+  const syncSettings = lifecycleLock.withPermit(
+    Effect.gen(function* () {
+      const next = yield* readDeviceSettings;
+      if (appliedSettings.agentAccessEnabled && !next.agentAccessEnabled) {
+        yield* Effect.forEach(hosts.values(), (host) => host.stopAgent, { discard: true });
+      }
+      return yield* applySettings;
+    }),
+  );
 
   const list: DeviceService["Service"]["list"] = Effect.gen(function* () {
     if (!(yield* syncSettings).enabled) return (yield* SynchronizedRef.get(stateRef)).state;
@@ -870,6 +875,10 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     function* (input) {
       const next = yield* lifecycleLock.withPermit(
         Effect.gen(function* () {
+          // Stop first so a daemon that keeps running leaves agent access on, not falsely off.
+          if (input.agentAccessEnabled === false) {
+            yield* Effect.forEach(hosts.values(), (host) => host.stopAgent, { discard: true });
+          }
           yield* settings
             .updateSettings({
               ...(input.enabled === undefined ? {} : { enableDeviceSupport: input.enabled }),
