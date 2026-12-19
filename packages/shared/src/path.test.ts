@@ -55,6 +55,7 @@ describe("resolvePastedPath", () => {
     ["Bash escaped comma after the root", "", "/\\,work/repo", "/,work/repo"],
     ["Explorer, a drive", "", '"C:\\Users\\me\\My Code"', "C:\\Users\\me\\My Code"],
     ["after a prefilled folder", "~/", "~/'/Users/me/My Code'", "/Users/me/My Code"],
+    ["over its parent folder", "/Users/me/", "/Users/me/My\\ Code", "/Users/me/My Code"],
   ])("reads the path copied from %s", (_source, previous, next, expected) => {
     expect(resolvePastedPath(previous, next)).toBe(expected);
   });
@@ -65,6 +66,10 @@ describe("resolvePastedPath", () => {
     ["mixed UNC share separator", "", "//host\\share\\team\\,notes"],
     ["mixed UNC prefix", "", "/\\host/share/team\\,notes/repo"],
     ["Windows separators", "", "C:\\Users\\me\\code"],
+    ["a typed backslash before a pasted name", "/tmp/a\\ b/", "/tmp/a\\ b/repo"],
+    ["a name after ~/, which may be a Windows home", "~/", "~/Projects\\#archive\\repo"],
+    ["a name after a Windows share", "//server/share/", "//server/share/Projects\\#archive\\repo"],
+    ["Windows separators after /", "/Users/me/", "/Users/me/Projects\\#archive\\repo"],
   ])("keeps %s", (_case, previous, next) => {
     expect(resolvePastedPath(previous, next)).toBe(next);
   });
