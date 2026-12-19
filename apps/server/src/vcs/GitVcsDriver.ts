@@ -192,6 +192,8 @@ export interface CreateWorktreeOptions {
    * of swapping it in later under index.lock.
    */
   readonly refreshIndexBeforeReturning?: boolean;
+  /** The branch `baseRefName` tracks, when the caller already resolved it against the remotes. */
+  readonly baseBranchName?: string;
 }
 
 export interface GitCommitProgress {
