@@ -759,6 +759,8 @@ export interface ProviderAdapterForkThreadInput {
   readonly ownerNodeId?: NodeId;
   readonly modelSelection?: ModelSelection;
   readonly runtimePolicy?: ProviderAdapterRuntimePolicy;
+  /** Side chats must not keep the parent's Claude `/goal`; its Stop hook would block their turns. */
+  readonly sideChat?: boolean;
 }
 
 /** A native compaction run on a copy of a session while the session kept working. */

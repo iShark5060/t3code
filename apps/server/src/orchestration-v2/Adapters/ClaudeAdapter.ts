@@ -3395,6 +3395,19 @@ const claudeCursorBeforeCompaction = (
   return earlierTurn === undefined ? null : claudeTurnCursor(earlierTurn);
 };
 
+const isClaudeForkBehindSourceHead = (
+  input: ProviderAdapter.ProviderAdapterForkThreadInput,
+): boolean => {
+  if (input.providerTurnId === undefined) {
+    return false;
+  }
+  const latest = (input.sourceProviderTurns ?? [])
+    .filter((turn) => turn.providerThreadId === input.sourceProviderThread.id)
+    .toSorted((left, right) => left.ordinal - right.ordinal)
+    .at(-1);
+  return latest !== undefined && latest.id !== input.providerTurnId;
+};
+
 const resolveClaudeForkUpToMessageId = Effect.fn("ClaudeAdapter.resolveForkUpToMessageId")(
   function* (input: ProviderAdapter.ProviderAdapterForkThreadInput) {
     if (input.providerTurnId === undefined || input.sourceProviderTurns === undefined) {
@@ -17955,6 +17968,72 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 updated.add(forked.sessionId);
                 return updated;
               });
+              // A side chat keeps the fork point's goal, whose Stop hook would block its turns.
+              // Only at the parent's head does the parent's current goal show that.
+              const sourceGoal =
+                forkInput.sourceProviderThread.goal ??
+                goalsByNativeThread.get(sourceNativeThreadId) ??
+                null;
+              const goalClearedAt =
+                forkInput.sideChat === true &&
+                (sourceGoal != null || isClaudeForkBehindSourceHead(forkInput))
+                  ? yield* Effect.scoped(
+                      Effect.gen(function* () {
+                        const launchArgSettings = yield* readClaudeLaunchArgSettings({
+                          settings: adapterOptions.settings,
+                          cwd: input.runtimePolicy.cwd,
+                          fileSystem,
+                          path,
+                        });
+                        const query = yield* Effect.acquireRelease(
+                          queryRunner.open({
+                            threadId: forkInput.targetThreadId,
+                            providerSessionId: input.providerSessionId,
+                            untracked: true,
+                            options: makeClaudeQueryOptions({
+                              modelSelection: forkInput.modelSelection ?? input.modelSelection,
+                              modelCatalog,
+                              nativeThreadId: forked.sessionId,
+                              resume: true,
+                              cwd: input.runtimePolicy.cwd,
+                              settings: adapterOptions.settings,
+                              ...(launchArgSettings === undefined
+                                ? {}
+                                : { sdkSettings: claudeSdkLaunchArgSettings(launchArgSettings) }),
+                              environment: adapterOptions.environment,
+                              tools: [],
+                            }),
+                          }),
+                          (query) => query.close.pipe(Effect.ignore),
+                        );
+                        const uuid = yield* random
+                          .uuidV4()
+                          .pipe(Effect.filterOrFail(isClaudePromptUuid));
+                        yield* query.offer(makeClaudeUserMessage({ text: "/goal clear", uuid }));
+                        const result = yield* query.messages.pipe(
+                          Stream.filter((message) => message.type === "result"),
+                          Stream.runHead,
+                          Effect.timeout("15 seconds"),
+                        );
+                        if (Option.isNone(result)) {
+                          return yield* Effect.fail("no result" as const);
+                        }
+                        if (result.value.is_error) {
+                          return yield* Effect.fail(result.value.subtype);
+                        }
+                        return uuid;
+                      }),
+                    ).pipe(
+                      // The side chat still works with the goal; its turns just run into the Stop hook.
+                      Effect.catchCause((cause) =>
+                        Effect.logWarning("orchestration-v2.claude-side-chat-goal-clear-failed", {
+                          threadId: forkInput.targetThreadId,
+                          cause,
+                        }).pipe(Effect.as(undefined)),
+                      ),
+                    )
+                  : undefined;
+              const headMessageId = goalClearedAt ?? forked.headMessageId;
               const now = yield* DateTime.now;
               // Native forks retain document/image history. Inherit full current
               // usage even at an earlier fork point; this is conservative.
@@ -17973,13 +18052,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     ? {}
                     : { providerTurnId: forkInput.providerTurnId }),
                 },
-                ...(forked.headMessageId === undefined && claudeAttachmentBudget === undefined
+                ...(headMessageId === undefined && claudeAttachmentBudget === undefined
                   ? {}
                   : {
                       nativeMetadata: {
-                        ...(forked.headMessageId === undefined
+                        ...(headMessageId === undefined
                           ? {}
-                          : { forkHeadMessageId: forked.headMessageId }),
+                          : { forkHeadMessageId: headMessageId }),
                         ...(claudeAttachmentBudget === undefined ? {} : { claudeAttachmentBudget }),
                       },
                     }),

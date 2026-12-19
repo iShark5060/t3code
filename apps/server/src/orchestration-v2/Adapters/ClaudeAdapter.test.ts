@@ -2970,6 +2970,37 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("clears a parent Claude goal when forking a side chat", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness({
+        query: {
+          onForkSession: () =>
+            Effect.succeed({
+              sessionId: "forked-side-chat-session",
+              headMessageId: "forked-assistant-head",
+            }),
+          onOffer: (message, controller, processIndex) =>
+            message.message.content === "/goal clear"
+              ? controller.emitResult({ result: "Goal cleared" }, processIndex)
+              : Effect.void,
+        },
+      });
+      const forked = yield* h.runtime.forkThread({
+        sourceProviderThread: {
+          ...h.providerThread,
+          goal: { objective: "all tests pass", status: "active", checks: 0 },
+        },
+        targetThreadId: ThreadId.make("thread-claude-side-chat"),
+        sideChat: true,
+      });
+      assert.equal(
+        h.claude.offers().some((offer) => offer.message.content === "/goal clear"),
+        true,
+      );
+      assert.equal(forked.nativeMetadata?.forkHeadMessageId !== "forked-assistant-head", true);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it("only accepts enqueues accounted for by the copy's own /compact or task notification", () => {
     const notification =
       "<task-notification>\n<task-id>bg</task-id>\n<status>stopped</status>\n</task-notification>";

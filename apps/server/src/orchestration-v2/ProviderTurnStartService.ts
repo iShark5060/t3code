@@ -2429,6 +2429,7 @@ export const layer: Layer.Layer<
                   ? {}
                   : { providerTurnId: sourceProviderTurn.id }),
                 ...(sourceMessage === undefined ? {} : { message: sourceMessage }),
+                ...(projection.thread.lineage.sideChat === true ? { sideChat: true } : {}),
               }),
             );
             if (forked._tag === "Success") return forked.success;
