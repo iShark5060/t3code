@@ -317,6 +317,9 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   const random = yield* SecureRandom.SecureRandom;
   const bootedAt = yield* Clock.currentTimeMillis;
   const lives = new Map<string, WatchLife>();
+  /** When each group's current rate-limit pause began, and whether its watchers were told. */
+  const pauses = new Map<string, { readonly since: number; readonly reported: boolean }>();
+  const PAUSE_REPORT_MS = 20 * 60_000;
 
   const lifeOf = (target: WatchTarget): WatchLife => {
     const existing = lives.get(lifeKey(target));
@@ -679,6 +682,29 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     return { projectId: first.thread.projectId, ...identityOf(first.link) };
   };
 
+  const reportPause = Effect.fn("PullRequestWatchReactor.reportPause")(function* (
+    group: WatchGroup,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    const pause = pauses.get(group.key);
+    if (pause === undefined) {
+      pauses.set(group.key, { since: now, reported: false });
+      return;
+    }
+    if (pause.reported || now - pause.since < PAUSE_REPORT_MS) return;
+    pauses.set(group.key, { ...pause, reported: true });
+    yield* eachTarget(group, (target) =>
+      record(target, target.watch, {
+        text: `T3 Code has not been able to read pull request #${target.link.number} (${target.link.url}) for ${minutes(now - pause.since)} minutes because the host is rate limiting requests. The watch stays on and resumes when the limit resets; check the pull request yourself if you need its state sooner.`,
+        notification: {
+          source: { kind: "monitor" },
+          outcome: "updated",
+          summary: `#${target.link.number}: rate limited, still watching`,
+        },
+      }).pipe(Effect.tap(() => woke(target))),
+    );
+  });
+
   const fingerprintOf = (group: WatchGroup) =>
     pullRequests.watchFingerprint(referenceOf(group)).pipe(
       Effect.catchCause(
@@ -686,7 +712,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
             : providerFailureReason(cause) === "rate-limited"
-              ? Effect.succeed("paused")
+              ? reportPause(group).pipe(Effect.as("paused" as const))
               : Effect.logDebug("pull request watch fingerprint failed", {
                   pullRequest: group.key,
                   cause,
@@ -698,6 +724,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     group: WatchGroup,
     fingerprint: ProviderChangeRequestWatchFingerprint | null,
   ) {
+    if (fingerprint !== null) pauses.delete(group.key);
     const now = yield* Clock.currentTimeMillis;
     const last = lastReads.get(group.key);
     const plan = planRead(group, last, fingerprint, now);
@@ -734,7 +761,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         return;
       }
       const reason = providerFailureReason(detailRead.cause);
-      if (reason === "rate-limited") return;
+      if (reason === "rate-limited") return yield* reportPause(unended);
       // Transport and host failures can outlast the failure limit; keep the watch for recovery.
       if (reason === "failed") {
         readFailures.delete(group.key);

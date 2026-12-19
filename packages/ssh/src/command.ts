@@ -11,7 +11,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { buildSshChildEnvironment, type SshAuthOptions } from "./auth.ts";
+import { buildSshChildEnvironment, SshAuthUrlOpener, type SshAuthOptions } from "./auth.ts";
 import { SshCommandError, SshInvalidTargetError } from "./errors.ts";
 
 const DEFAULT_SSH_COMMAND_TIMEOUT_MS = 60_000;
@@ -148,6 +148,36 @@ interface SshCommandOutput {
 }
 
 // Appends as chunks arrive so a timeout can still report what was printed.
+// Tailscale SSH check mode prints this approval link to stderr and holds the
+// session open until the user approves it in a browser. The lookahead skips a
+// link cut short at a chunk boundary.
+const TAILSCALE_CHECK_URL = /https:\/\/login\.tailscale\.com\/a\/[\w-]+(?=\s)/u;
+const MAX_SCANNED_LINE_LENGTH = 1_024;
+
+const collectStderrOpeningAuthUrl = <E>(
+  stream: Stream.Stream<Uint8Array, E>,
+  output: SshCommandOutput,
+  open: (url: string) => Effect.Effect<void>,
+): Effect.Effect<void, E> => {
+  let unscanned = "";
+  let opened = false;
+  return stream.pipe(
+    Stream.decodeText(),
+    Stream.runForEach((chunk) => {
+      output.stderr += chunk;
+      if (opened) return Effect.void;
+      const text = unscanned + chunk;
+      const url = TAILSCALE_CHECK_URL.exec(text)?.[0] ?? null;
+      if (url === null) {
+        unscanned = text.slice(text.lastIndexOf("\n") + 1).slice(-MAX_SCANNED_LINE_LENGTH);
+        return Effect.void;
+      }
+      opened = true;
+      return open(url);
+    }),
+  );
+};
+
 const collectProcessOutput = <E>(
   stream: Stream.Stream<Uint8Array, E>,
   output: SshCommandOutput,
@@ -313,10 +343,11 @@ const runSshCommandInScope = Effect.fn("ssh/command.runSshCommand.inScope")(func
       ),
     );
 
+  const authUrlOpener = yield* SshAuthUrlOpener;
   const [, , exitCode] = yield* Effect.all(
     [
       collectProcessOutput(child.stdout, output, "stdout"),
-      collectProcessOutput(child.stderr, output, "stderr"),
+      collectStderrOpeningAuthUrl(child.stderr, output, authUrlOpener.open),
       child.exitCode.pipe(Effect.map(Number)),
     ],
     { concurrency: "unbounded" },
