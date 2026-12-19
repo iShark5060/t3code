@@ -1088,9 +1088,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       if (state === undefined) return undefined;
       const background = callsAbove(sessionId).findLast((call) => call.background);
       if (background !== undefined) {
-        return isOrchestrationV2WorkActive(background.status)
-          ? { state, turn: background.turn }
-          : undefined;
+        if (isOrchestrationV2WorkActive(background.status)) {
+          return { state, turn: background.turn };
+        }
+        // A finished background subagent can start turns of its own, even one whose start a
+        // stream gap hid. No run owns them, so its requests go to the root thread outside any run.
+        return { state, turn: background.turn };
       }
       return state.active === undefined ? undefined : { state, turn: state.active };
     };

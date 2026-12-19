@@ -265,6 +265,32 @@ describe("Antigravity Auto", () => {
       }
     },
   );
+
+  it("allows T3 read-only MCP tools in Supervised and still asks before writes", () => {
+    const policy = { runtimeMode: "approval-required" as const, cwd: "/workspace" };
+    const request = (
+      title: string,
+      rawInput?: Record<string, unknown>,
+    ): EffectAcpSchema.RequestPermissionRequest => ({
+      sessionId: "session-1",
+      toolCall: { toolCallId: "call-1", title, kind: "execute", rawInput },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+    });
+    expect(
+      antigravityPermissionDisposition(
+        policy,
+        request("Run mcp_t3-code_t3_thread_list?"),
+        autoSession,
+      ),
+    ).toBe("allow");
+    expect(
+      antigravityPermissionDisposition(
+        policy,
+        request("MCP Tool delegate_task", { ServerName: "t3-code", ToolName: "delegate_task" }),
+        autoSession,
+      ),
+    ).toBe("ask");
+  });
 });
 
 describe("applyAntigravityAcpModelSelection", () => {
