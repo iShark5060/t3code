@@ -350,8 +350,8 @@ function markOpenCodeLegacy(
     readonly release: OpenCodeRelease;
   }>,
 ): Array<ServerProviderModel> {
-  const familyKey = ({ providerID, family }: OpenCodeRelease) =>
-    family ? `${providerID}/${family}` : undefined;
+  const familyKey = ({ providerID, id, family }: OpenCodeRelease) =>
+    family && !id.startsWith("~") ? `${providerID}/${family}` : undefined;
   const active = new Map<
     string,
     Array<{ readonly released: number; readonly line: string; readonly price: string | undefined }>

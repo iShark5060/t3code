@@ -108,7 +108,7 @@ export const BROWSER_IMPORT_SOURCES: ReadonlyArray<BrowserImportSourceDefinition
     keychainAccount: "Microsoft Edge",
     macSegments: ["Microsoft Edge"],
     linuxSegments: ["microsoft-edge"],
-    linuxSecretApplication: "msedge",
+    linuxSecretApplication: "chromium",
   }),
   chromiumSource({
     id: "brave",

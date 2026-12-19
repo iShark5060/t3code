@@ -4983,6 +4983,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           agentFeedback: mcpAvailable ? (turnInput.agentFeedback ?? "off") : "off",
           harness: "OpenCode",
           model: turnInput.modelSelection.model,
+          pullRequestLinking: mcpAvailable,
           reasoningEffort: variant,
           runtimePolicy: turnInput.runtimePolicy,
         }),

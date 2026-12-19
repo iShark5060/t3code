@@ -160,10 +160,14 @@ export function acpProviderOptionDescriptors(input: {
   const seen = new Set<string>();
   const mirroredModeChoiceSets: Array<ReadonlySet<string>> = [];
   let hasModeCategory = false;
+  const primaryModelOption = input.configOptions?.find(
+    (option) =>
+      option.category === "model" && option.type === "select" && option.id.trim().length > 0,
+  );
 
   for (const option of input.configOptions ?? []) {
-    // Model and collaboration_mode choices use T3 model and interaction controls.
-    if (option.category === "model" || option.category === "collaboration_mode") {
+    // The primary model and collaboration_mode choices use T3 model and interaction controls.
+    if (option === primaryModelOption || option.category === "collaboration_mode") {
       continue;
     }
     const id = boundedOpaqueValue(option.id, MAX_TEXT_LENGTH);

@@ -2342,6 +2342,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       );
       args = distribution.args;
     }
+    if (agent.id === "devin") args = [...args, "--process-model", "in-process"];
 
     const baseSpawnEnvironment = {
       ...effectiveEnvironment,

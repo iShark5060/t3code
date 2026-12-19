@@ -66,7 +66,7 @@ function getFillerPattern(baseLanguage: string | undefined, cuePattern: string |
       ...(baseLanguage ? (LANGUAGE_FILLER_WORDS[baseLanguage] ?? []) : []),
     ];
     pattern = new RegExp(
-      `(?<!${WORD_CHARACTER})(?:(${cuePattern || "(?!)"})(?!${WORD_CHARACTER})|(?:${words.map(escapeRegex).join("|")})(?!${WORD_CHARACTER}),?)`,
+      `(?<!${WORD_CHARACTER})(?:(${cuePattern || "(?!)"})(?!${WORD_CHARACTER})|(?<!-)(?:${words.map(escapeRegex).join("|")})(?!${WORD_CHARACTER}|-),?)`,
       "giu",
     );
     if (fillerRegexCache.size >= FILLER_REGEX_CACHE_MAX) fillerRegexCache.clear();

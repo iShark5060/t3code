@@ -416,6 +416,24 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
     ),
   );
 
+  it.effect("keeps the user's notify command off", () =>
+    withFakeCodexEnv(
+      {
+        output: JSON.stringify({ title: "Quiet title" }),
+        requireArg: "--config notify=[]",
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const result = yield* textGeneration.generateThreadTitle({
+            cwd: process.cwd(),
+            message: "Describe this change",
+            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+          });
+          expect(result.title).toBe("Quiet title");
+        }),
+    ),
+  );
+
   it.effect("passes Codex a canonical output path when the temp directory is a symlink", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

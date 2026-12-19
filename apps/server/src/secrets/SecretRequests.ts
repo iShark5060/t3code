@@ -60,6 +60,9 @@ function answerValues(
 ): ReadonlyArray<readonly [FieldName, string]> | undefined {
   if (item.fields === undefined)
     return "secret" in answer ? [[undefined, answer.secret]] : undefined;
+  const [only, ...rest] = item.fields;
+  if ("secret" in answer)
+    return only !== undefined && rest.length === 0 ? [[only.name, answer.secret]] : undefined;
   if (!("values" in answer)) return undefined;
   const { values } = answer;
   const entries: Array<readonly [string, string]> = [];

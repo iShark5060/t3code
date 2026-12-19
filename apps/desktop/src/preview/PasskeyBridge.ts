@@ -240,7 +240,9 @@ export function installPasskeyBridge(invoke: InvokePasskeyCeremony) {
     container,
     "create",
     function create(this: CredentialsContainer, options?: CreationOptions) {
-      return options?.publicKey && options.mediation !== "conditional"
+      return options?.publicKey &&
+        options.mediation !== "conditional" &&
+        options.mediation !== "silent"
         ? run(PASSKEY_CREATE_CHANNEL, options.publicKey, options.signal)
         : Reflect.apply(nativeCreate, this, [options]);
     },
@@ -249,7 +251,9 @@ export function installPasskeyBridge(invoke: InvokePasskeyCeremony) {
     container,
     "get",
     function get(this: CredentialsContainer, options?: CredentialRequestOptions) {
-      return options?.publicKey && options.mediation !== "conditional"
+      return options?.publicKey &&
+        options.mediation !== "conditional" &&
+        options.mediation !== "silent"
         ? run(PASSKEY_GET_CHANNEL, options.publicKey, options.signal)
         : Reflect.apply(nativeGet, this, [options]);
     },

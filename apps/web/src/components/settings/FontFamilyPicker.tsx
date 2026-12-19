@@ -55,11 +55,12 @@ let enumerationLoad: Promise<void> | null = null;
 export function discoverInstalledFonts(): void {
   if (enumerationState.status !== "unknown" || enumerationLoad !== null) return;
   enumerationLoad = queryInstalledFontFamilies().then((result) => {
+    enumerationLoad = null;
+    if (result.status === "denied") return;
     enumerationState =
       result.status === "granted"
         ? { status: "granted", families: result.families }
         : { status: "unavailable" };
-    enumerationLoad = null;
     for (const listener of enumerationListeners) listener();
   });
 }

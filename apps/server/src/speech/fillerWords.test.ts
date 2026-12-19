@@ -15,4 +15,10 @@ describe("removeSpeechFillerWords", () => {
     expect(removeSpeechFillerWords("Hello, um.", "en")).toBe("Hello.");
     expect(removeSpeechFillerWords("um.", "en")).toBe("");
   });
+
+  it("keeps hyphenated expressions like uh-huh intact", () => {
+    expect(
+      removeSpeechFillerWords("Uh-huh, that's right. Um, uh-oh, it failed. Mm-hmm.", "en"),
+    ).toBe("Uh-huh, that's right. uh-oh, it failed. Mm-hmm.");
+  });
 });

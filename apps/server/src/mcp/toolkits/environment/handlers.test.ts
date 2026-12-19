@@ -361,3 +361,23 @@ it.effect("t3_mcp_server_update refuses OAuth fields it would not save", () => {
     expect((yield* settings.getSettings).mcpServers.gmail).toEqual(existing);
   }).pipe(Effect.provide(layerEnvironment({ settings: { mcpServers: { gmail: existing } } })));
 });
+
+it.effect("t3_mcp_server_update refuses header names that are not HTTP tokens", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const result = yield* toolkit
+      .handle("t3_mcp_server_update", {
+        name: "docs",
+        server: {
+          enabled: true,
+          url: "https://docs.example/mcp",
+          headers: { "Bad Header": "x" },
+        },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(result.at(-1)?.result).toMatchObject({
+      code: "invalid_request",
+      message: "A header name is not a valid HTTP header name.",
+    });
+  }).pipe(Effect.provide(layerEnvironment())),
+);

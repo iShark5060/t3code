@@ -1,3 +1,7 @@
+// FileSystem.realPath is Node's JS realpath, which keeps the letter case it is given.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- native realpath corrects letter case.
+import * as NodeFSP from "node:fs/promises";
+
 import {
   GitCommandError,
   isRuntimeModeAbove,
@@ -631,7 +635,6 @@ const make = Effect.gen(function* () {
   // Elsewhere the two forms name different folders.
   const unicodeForm = (target: string) =>
     hostPlatform === "darwin" ? target.normalize("NFC") : target;
-  const comparable = (target: string) => real(target).pipe(Effect.map(unicodeForm));
 
   /** Where a folder's `.git` file points, or null when `.git` is a directory or absent. */
   const gitDirPointer = Effect.fnUntraced(function* (folder: string) {
@@ -658,6 +661,9 @@ const make = Effect.gen(function* () {
   // rename: a worktree linked to the repository, on the thread's branch. Null when it is.
   /** The checkout's own Git directory when it is a worktree linked to its repository. */
   const linkedGitDir = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
+    const real = (target: string) =>
+      Effect.promise(() => NodeFSP.realpath(target).catch(() => target));
+    const comparable = (target: string) => real(target).pipe(Effect.map(unicodeForm));
     const resolved = yield* gitDirPointer(checkout.worktreePath);
     if (resolved === null) return null;
     const realResolved = yield* real(resolved);

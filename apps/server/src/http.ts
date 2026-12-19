@@ -1064,6 +1064,7 @@ const streamStaticFile = (file: FileSystem.File, size: bigint) =>
 const SPA_FRAME_HEADERS = {
   "Content-Security-Policy": "frame-ancestors 'none'",
   "X-Frame-Options": "DENY",
+  "Referrer-Policy": "same-origin",
 };
 
 const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(

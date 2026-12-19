@@ -311,6 +311,7 @@ export const readTailscaleStatus = readTailscaleOutput("status", ["status", "--j
 );
 
 const TailscaleExitNodeJson = Schema.Struct({
+  BackendState: Schema.optional(Schema.Unknown),
   ExitNodeStatus: Schema.optional(Schema.Struct({ Online: Schema.optional(Schema.Unknown) })),
   Peer: Schema.optional(
     Schema.Record(
@@ -344,6 +345,7 @@ const parseTailscaleExitNode = (
     Effect.mapError((cause) => new TailscaleStatusParseError({ cause })),
     Effect.map((parsed) => {
       if (parsed.ExitNodeStatus === undefined) return null;
+      if (parsed.BackendState !== undefined && parsed.BackendState !== "Running") return null;
       const peer = Object.values(parsed.Peer ?? {}).find(
         (candidate) => candidate.ExitNode === true,
       );
