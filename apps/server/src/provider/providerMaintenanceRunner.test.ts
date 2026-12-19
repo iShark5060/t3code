@@ -1600,3 +1600,75 @@ it.effect(
     );
   },
 );
+
+it.effect("fails a manual update and drops an auto-update when provider work stays busy", () => {
+  const calls: string[] = [];
+  return Effect.gen(function* () {
+    const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
+    const { registry } = yield* makeRegistry();
+    let waitingForDrain = Deferred.makeUnsafe<void>();
+    const updater = yield* makeTestRunner({
+      ...registry,
+      setProviderMaintenanceActionState: (input) =>
+        registry
+          .setProviderMaintenanceActionState(input)
+          .pipe(
+            Effect.tap(() =>
+              input.state?.message === "Waiting for running provider work to finish."
+                ? Deferred.succeed(waitingForDrain, undefined)
+                : Effect.void,
+            ),
+          ),
+    });
+    const workStarted = yield* Deferred.make<void>();
+    const releaseWork = yield* Deferred.make<void>();
+    const activeWork = yield* gate
+      .execute(
+        CODEX_INSTANCE_ID,
+        Deferred.succeed(workStarted, undefined).pipe(Effect.andThen(Deferred.await(releaseWork))),
+      )
+      .pipe(Effect.forkScoped);
+    yield* Deferred.await(workStarted);
+
+    // Auto-update drops silently and restores prior state.
+    const autoFiber = yield* updater
+      .updateProvider({ provider: CODEX_DRIVER, dropIfBusy: true })
+      .pipe(Effect.forkScoped);
+    yield* Deferred.await(waitingForDrain);
+    yield* Effect.yieldNow;
+    yield* TestClock.adjust("5 seconds");
+    const autoResult = yield* Fiber.join(autoFiber);
+    assert.isUndefined(autoResult.providers[0]?.updateState);
+
+    // Manual update fails with an actionable busy message without running the installer.
+    waitingForDrain = Deferred.makeUnsafe<void>();
+    const manualFiber = yield* updater
+      .updateProvider({ provider: CODEX_DRIVER })
+      .pipe(Effect.forkScoped);
+    yield* Deferred.await(waitingForDrain);
+    yield* Effect.yieldNow;
+    yield* TestClock.adjust("5 seconds");
+    const manualResult = yield* Fiber.join(manualFiber);
+    assert.strictEqual(manualResult.providers[0]?.updateState?.status, "failed");
+    assert.match(
+      manualResult.providers[0]?.updateState?.message ?? "",
+      /Active turns or a running server/,
+    );
+    assert.deepStrictEqual(calls, []);
+
+    yield* Deferred.succeed(releaseWork, undefined);
+    yield* Fiber.join(activeWork);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        ProviderInstallationGate.layer,
+        layerNonWindowsPlatform,
+        layerLatestVersionHttpClient("1.0.0"),
+        layerMockSpawner((_command, args) => {
+          calls.push(args.join(" "));
+          return { stdout: "updated" };
+        }),
+      ),
+    ),
+  );
+});
