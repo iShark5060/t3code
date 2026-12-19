@@ -533,6 +533,21 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   status: OrchestratorMcpThreadStatus,
   latestRunId: Schema.NullOr(RunId),
   activeRunId: Schema.NullOr(RunId),
+  /** Absent from linked environments that predate it. */
+  queueHeld: Schema.optional(Schema.Boolean),
+  lastErrorClass: Schema.optional(
+    Schema.NullOr(
+      Schema.Literals([
+        "usage_limit",
+        "provider_error",
+        "transport_error",
+        "permission_error",
+        "validation_error",
+        "unknown",
+      ]),
+    ),
+  ),
+  usageLimitResetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
   runtimeMode: RuntimeMode,
@@ -611,6 +626,8 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   textTruncated: Schema.Boolean,
   nextTextOffset: Schema.optional(Schema.NullOr(NonNegativeInt)),
   updatedAt: IsoDateTime,
+  failureClass: Schema.optional(Schema.String),
+  failureResetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
 });
 export type OrchestratorMcpThreadTimelineItem = typeof OrchestratorMcpThreadTimelineItem.Type;
 

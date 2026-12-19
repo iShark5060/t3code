@@ -24,6 +24,7 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Console from "effect/Console";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -291,6 +292,10 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
     readonly clientLabel?: string;
   },
   run: (tools: ThreadTools) => Effect.Effect<A, E, R>,
+  clientSession?: {
+    readonly access: "full-access" | "read-only";
+    readonly ttl: Duration.Duration;
+  },
 ) {
   const logLevel = yield* GlobalFlag.LogLevel;
   const config = yield* resolveCliAuthConfig(flags, logLevel, { quietLogs: flags.json });
@@ -315,9 +320,10 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
         label: flags.clientLabel ?? "t3 thread cli",
         // The CLI runs as the machine's owner. New threads still start at
         // the project's default mode, never at this ceiling by default.
-        access: "full-access",
+        access: clientSession?.access ?? "full-access",
         peerLink: false,
         client: { deviceType: "bot" },
+        ...(clientSession === undefined ? {} : { ttl: clientSession.ttl }),
       }),
       (session) =>
         environmentAuth.revokeSession(session.sessionId).pipe(Effect.ignore({ log: true })),
@@ -1132,6 +1138,7 @@ const threadListCommand = Command.make("list", {
           yield* Console.log(`${thread.threadId}  ${status.padEnd(11)}  ${thread.title}`);
         }
       }),
+      { access: "read-only", ttl: Duration.minutes(2) },
     ).pipe(reportThreadErrors),
   ),
 );
@@ -1433,6 +1440,7 @@ const threadShowCommand = Command.make("show", {
             yield* Console.log(`\n[${entry.role}]\n${entry.text}`);
           }
         }),
+        { access: "read-only", ttl: Duration.minutes(2) },
       );
     }).pipe(reportThreadErrors),
   ),

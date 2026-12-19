@@ -132,7 +132,7 @@ describe("resolveRemoteOpenState", () => {
 });
 
 describe("remoteFallbackEditors", () => {
-  it("keeps the VS Code fallback for remote links on a Mac", () => {
+  it("offers Cursor, VS Code, and Zed for remote links on a Mac", () => {
     expect(
       remoteFallbackEditors({
         userAgent:
@@ -140,7 +140,7 @@ describe("remoteFallbackEditors", () => {
         platform: "MacIntel",
         maxTouchPoints: 0,
       }),
-    ).toEqual(["vscode"]);
+    ).toEqual(["cursor", "vscode", "zed"]);
   });
 });
 

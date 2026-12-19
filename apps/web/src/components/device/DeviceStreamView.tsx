@@ -37,8 +37,17 @@ const NO_AX_ATOM = Atom.make(AsyncResult.initial<ReadonlyArray<DeviceAxElement>,
 );
 const CONTROLS_RAIL_WIDTH = 56;
 
-function screenAspect(platform: DevicePlatform, screen: DeviceScreenSize | null): number {
+function screenAspect(
+  platform: DevicePlatform,
+  screen: DeviceScreenSize | null,
+  deviceName: string,
+): number {
   if (!screen) return platform === "ios" ? 9 / 19.5 : 9 / 20;
+  // A Duo panel reports the inner or outer display; the flat view keeps the inner shape.
+  if (deviceModel(platform, deviceName)?.id === "iphone-duo") {
+    const inner = Math.max(screen.width, screen.height) / Math.min(screen.width, screen.height);
+    if (inner < 1.2) return 466 / 678;
+  }
   const landscape =
     screen.orientation === "landscape_left" || screen.orientation === "landscape_right";
   const w = landscape
@@ -152,7 +161,7 @@ export function DeviceStreamView(props: {
     return () => canvas.remove();
   };
 
-  const aspect = screenAspect(props.platform, screen);
+  const aspect = screenAspect(props.platform, screen, props.deviceName ?? "");
 
   const retainingFrame =
     status === "connecting" && hasFrame && inputState.connected && screen !== null;

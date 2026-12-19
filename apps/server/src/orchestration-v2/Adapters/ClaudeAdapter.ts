@@ -3217,6 +3217,16 @@ function claudeStopHookFeedback(message: SDKMessage): string | undefined {
   return text.startsWith(prefix) ? text.slice(prefix.length) : undefined;
 }
 
+/** The CLI repeats an API error as a synthetic reply; the turn's failure already carries it. */
+function isClaudeApiErrorNotice(message: SDKMessage): boolean {
+  return (
+    message.type === "assistant" &&
+    message.parent_tool_use_id === null &&
+    message.message.model === "<synthetic>" &&
+    message.error !== undefined
+  );
+}
+
 /** The CLI confirms a goal change as a synthetic reply; the goal row shows that change instead. */
 function isClaudeGoalAcknowledgement(message: SDKMessage): boolean {
   if (
@@ -5366,7 +5376,7 @@ function terminalStatusFromResult(
     return isOverloadedResult(message) ||
       message.api_error_status === 429 ||
       terminalResultError(message.terminal_reason, failureHint) !== undefined ||
-      (message.is_error && failureHint !== undefined)
+      message.is_error
       ? "failed"
       : "completed";
   }
@@ -6558,10 +6568,16 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   const continuationRequests = adapterOptions.continuationRequests ?? {
     offer: () => Effect.void,
   };
-  const homePath = yield* resolveClaudeHomePath(
-    adapterOptions.settings,
-    adapterOptions.environment,
-  ).pipe(Effect.provideService(Path.Path, path));
+  const claudeHomeDirectory = yield* HostProcess.HomeDirectory;
+  const homePathFor = (cwd: string | null) =>
+    resolveClaudeHomePath(
+      adapterOptions.settings,
+      adapterOptions.environment,
+      cwd ?? undefined,
+    ).pipe(
+      Effect.provideService(Path.Path, path),
+      Effect.provideService(HostProcess.HomeDirectory, claudeHomeDirectory),
+    );
   const hostEnvironment = yield* HostProcess.Environment;
   const hostPlatform = yield* HostProcess.Platform;
   const hostHome = yield* HostProcess.HomeDirectory;
@@ -6576,15 +6592,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   const missingNativeThreads = new Set<string>();
   const resolveSettings = adapterOptions.resolveSettings ?? resolveClaudeSettings;
   const resolveBypassAvailability = (cwd: string | null) =>
-    resolveClaudeModeAvailability({
-      settings: adapterOptions.settings,
-      homePath,
-      customHome,
-      cwd,
-      fileSystem,
-      path,
-      resolveSettings,
-    });
+    homePathFor(cwd).pipe(
+      Effect.flatMap((resolvedHome) =>
+        resolveClaudeModeAvailability({
+          settings: adapterOptions.settings,
+          homePath: resolvedHome,
+          customHome,
+          cwd,
+          fileSystem,
+          path,
+          resolveSettings,
+        }),
+      ),
+    );
   const routeModelCatalog = adapterOptions.routeModelCatalog ?? Effect.succeed;
 
   // Claude Code's own subagent TTL setting, in its precedence order. Unset or unreadable means
@@ -6604,10 +6624,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         catch: (cause) => queryRunnerError(cause, "resolveSettings"),
       }).pipe(Effect.orElseSucceed(() => undefined));
       const home = customHome
-        ? yield* fileSystem.readFileString(path.join(homePath, "settings.json")).pipe(
-            Effect.flatMap(decodeClaudeSubagentCacheSettings),
-            Effect.orElseSucceed(() => ({ subagentPromptCacheTtl: undefined })),
-          )
+        ? yield* fileSystem
+            .readFileString(path.join(yield* homePathFor(cwd), "settings.json"))
+            .pipe(
+              Effect.flatMap(decodeClaudeSubagentCacheSettings),
+              Effect.orElseSucceed(() => ({ subagentPromptCacheTtl: undefined })),
+            )
         : undefined;
       return resolved?.effective.subagentPromptCacheTtl ?? home?.subagentPromptCacheTtl;
     },
@@ -6631,7 +6653,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(localDirectory === cwd ? [] : [path.join(cwd, ".claude", "settings.local.json")]),
             path.join(cwd, ".claude", "settings.json"),
           ]),
-      path.join(homePath, "settings.json"),
+      path.join(yield* homePathFor(cwd), "settings.json"),
     ];
   });
   // Read a fresh snapshot per turn; settings can change while the SDK process stays alive.
@@ -9474,6 +9496,16 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           readonly processExited?: true;
           readonly onlyIfRunningInRun?: RunId | null;
         }) {
+          // Claude reports `completed` when a subagent pauses to wait on its own background
+          // work, then resumes it under the same task id once that work ends.
+          if (
+            input.nativeOutcome?.status === "completed" &&
+            [...(yield* Ref.get(pendingBackgroundTasksByNativeThread)).values()].some((roster) =>
+              [...roster.values()].some((task) => task.parentTaskId === input.taskId),
+            )
+          ) {
+            return;
+          }
           const registeredSubagent = (yield* Ref.get(sessionSubagentsByTaskId)).get(input.taskId);
           const existingSubagent =
             input.onlyIfRunningInRun !== undefined
@@ -13918,6 +13950,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               );
             }
           }
+          if (isClaudeApiErrorNotice(message)) return;
           const assistantText = assistantTextFromSdkMessage(message);
           if (message.type === "assistant" && assistantParentToolUseId === null) {
             context.assistant.lastReply = streamedSnapshotReply;
@@ -14158,13 +14191,20 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const resultResetAt =
               resultFailure?.class === "usage_limit" ? resultFailure.resetAt : null;
             // An untyped rejection without a reset is the gateway's own 429; its text names the reset.
+            const isGatewayEcho = (type: string, time: string | null | undefined) =>
+              type === "unknown" && time === null && resultResetAt != null;
             const limits = Array.from(context.rateLimitResetTimes).filter(
-              ([type, time]) => !(type === "unknown" && time === null && resultResetAt != null),
+              ([type, time]) => !isGatewayEcho(type, time),
             );
             const assistantLimit = context.latestAssistantRateLimit;
             if (
               assistantLimit?.type != null &&
-              !context.rateLimitResetTimes.has(assistantLimit.type)
+              !isGatewayEcho(assistantLimit.type, assistantLimit.resetAt) &&
+              (!context.rateLimitResetTimes.has(assistantLimit.type) ||
+                isGatewayEcho(
+                  assistantLimit.type,
+                  context.rateLimitResetTimes.get(assistantLimit.type),
+                ))
             ) {
               limits.push([assistantLimit.type, assistantLimit.resetAt]);
             }
@@ -14514,7 +14554,16 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           callbackOptions: Parameters<CanUseTool>[2],
           options?: { readonly startToolCall?: boolean },
         ) {
-          const context = yield* Ref.get(activeTurn);
+          const liveQuery = yield* Ref.get(queryContext);
+          const runningSubagent =
+            callbackOptions.agentID === undefined
+              ? undefined
+              : (yield* Ref.get(sessionSubagentsByTaskId)).get(callbackOptions.agentID);
+          const context =
+            (yield* Ref.get(activeTurn)) ??
+            (runningSubagent?.task.status === "running" && liveQuery !== null
+              ? (settledTurnByNativeThread.get(liveQuery.nativeThreadId) ?? null)
+              : null);
           if (context === null) {
             return {
               behavior: "deny",

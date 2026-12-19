@@ -773,6 +773,21 @@ export function ThreadRelationshipsPanel(props: {
     [...remoteByChild.values()].map((remote) => ({ remote })),
     ({ remote }) => (isFinishedAgentStatus(remote.status) ? "remotePrevious" : "remoteActive"),
   );
+  const finishedAtMs = (row: LineageRow) => {
+    const agent = "remote" in row ? row.remote : subagentsByThreadId.get(row.threadId);
+    const at = agent?.completedAt ?? agent?.startedAt ?? null;
+    if (at === null) return 0;
+    return typeof at === "string" ? Date.parse(at) : DateTime.toEpochMillis(at);
+  };
+  const finishedRows = [...previous, ...remotePrevious];
+  const latestFinishedAt = finishedRows.reduce(
+    (latest, row) => Math.max(latest, finishedAtMs(row)),
+    0,
+  );
+  const latestFinished = finishedRows.filter(
+    (row) => latestFinishedAt > 0 && latestFinishedAt - finishedAtMs(row) <= 60_000,
+  );
+  const earlierFinished = finishedRows.filter((row) => !latestFinished.includes(row));
   const groups: ReadonlyArray<{
     id: string;
     label: string | null;
@@ -780,11 +795,16 @@ export function ThreadRelationshipsPanel(props: {
     expanded: boolean;
   }> = [
     { id: "related", label: null, rows: related, expanded: true },
-    { id: "active", label: null, rows: [...active, ...remoteActive], expanded: true },
+    {
+      id: "active",
+      label: null,
+      rows: [...active, ...remoteActive, ...latestFinished],
+      expanded: true,
+    },
     {
       id: "previous",
       label: gt`Previous agents`,
-      rows: [...previous, ...remotePrevious],
+      rows: earlierFinished,
       expanded: previousExpanded,
     },
   ];

@@ -334,6 +334,21 @@ export const make = Effect.gen(function* () {
         ),
       );
 
+  // stat succeeds on a folder macOS privacy settings block; opening it is what fails.
+  const rejectUnreadableWorkspace = Effect.fn("ProjectService.rejectUnreadableWorkspace")(
+    function* (projectId: ProjectId, workspaceRoot: string) {
+      const denied = yield* fileSystem.readDirectory(workspaceRoot).pipe(
+        Effect.as(false),
+        Effect.catch((error) => Effect.succeed(error.reason._tag === "PermissionDenied")),
+      );
+      if (!denied) return;
+      return yield* new ProjectInvalidError({
+        projectId,
+        detail: `T3 Code cannot read ${workspaceRoot}. Check the folder's permissions, or on macOS allow T3 Code to access it in System Settings > Privacy & Security.`,
+      });
+    },
+  );
+
   const rejectWorktreeContainer = Effect.fn("ProjectService.rejectWorktreeContainer")(function* (
     projectId: ProjectId,
     workspaceRoot: string,
@@ -652,6 +667,7 @@ export const make = Effect.gen(function* () {
         workspaceRoot: input.workspaceRoot,
         createIfMissing: input.createWorkspaceRootIfMissing ?? false,
       });
+      yield* rejectUnreadableWorkspace(input.projectId, workspaceRoot);
       yield* rejectWorktreeContainer(input.projectId, workspaceRoot);
       const trackedFolders = yield* normalizeTrackedFolders(
         input.projectId,
@@ -700,6 +716,7 @@ export const make = Effect.gen(function* () {
               workspaceRoot: input.workspaceRoot,
             });
       if (workspaceRoot !== previousRoot) {
+        yield* rejectUnreadableWorkspace(input.projectId, workspaceRoot);
         yield* rejectWorktreeContainer(input.projectId, workspaceRoot);
       }
       const command = {

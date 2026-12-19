@@ -61,6 +61,7 @@ import { OtlpTracer, OtlpSerialization } from "effect/observability";
 
 import * as ServerConfig from "./config.ts";
 import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
+import * as PreviewManager from "./preview/Manager.ts";
 import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.ts";
 import { statMediaFile, streamMediaFile, type OpenMediaFile } from "./assets/MediaFile.ts";
 import {
@@ -872,9 +873,12 @@ export const layerAssetRoute = HttpRouter.add(
       return HttpServerResponse.text("Not Found", { status: 404 });
     }
 
+    const relativePath = suffix.slice(separatorIndex + 1);
+    const preview = yield* Effect.serviceOption(PreviewManager.PreviewManager);
     const asset = yield* resolveAsset(
       suffix.slice(0, separatorIndex),
-      suffix.slice(separatorIndex + 1),
+      relativePath,
+      Option.isNone(preview) ? undefined : () => preview.value.showsAssetPath(relativePath),
     );
     if (!asset) {
       return HttpServerResponse.text("Not Found", { status: 404 });

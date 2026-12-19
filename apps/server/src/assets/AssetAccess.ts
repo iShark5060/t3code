@@ -209,7 +209,7 @@ const AssetClaimsSchema = Schema.Union([
     expiresAt: Schema.Number,
   }),
 ]);
-type AssetClaims = typeof AssetClaimsSchema.Type;
+export type AssetClaims = typeof AssetClaimsSchema.Type;
 
 const AssetClaimsJson = Schema.fromJsonString(AssetClaimsSchema);
 const decodeAssetClaims = Schema.decodeUnknownOption(AssetClaimsJson);
@@ -1010,6 +1010,7 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
 export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   token: string,
   relativePath: string,
+  stillInUse?: (claims: AssetClaims) => Effect.Effect<boolean>,
 ) {
   const [encodedPayload, signature] = token.split(".");
   if (!encodedPayload || !signature) return null;
@@ -1022,7 +1023,13 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   if (!verified) return null;
 
   const claims = decodeClaims(encodedPayload);
-  if (!claims || claims.expiresAt <= (yield* Clock.currentTimeMillis)) return null;
+  if (!claims) return null;
+  if (
+    claims.expiresAt <= (yield* Clock.currentTimeMillis) &&
+    (stillInUse === undefined || !(yield* stillInUse(claims)))
+  ) {
+    return null;
+  }
 
   if (claims.kind === "attachment") {
     const config = yield* ServerConfig.ServerConfig;

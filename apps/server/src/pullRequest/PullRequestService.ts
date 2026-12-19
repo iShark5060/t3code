@@ -1002,7 +1002,8 @@ const make = Effect.gen(function* () {
               : { ...recognized, kind: identity.provider },
           remoteName,
           remoteUrl,
-          ...(filter.host !== undefined && isSshRemoteUrl(remoteUrl)
+          ...(filter.host !== undefined &&
+          (isSshRemoteUrl(remoteUrl) || httpRemoteHost(remoteUrl) !== filter.host.toLowerCase())
             ? { requestedHost: filter.host }
             : {}),
         },

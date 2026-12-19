@@ -101,6 +101,7 @@ export interface McpAppHostOptions {
   readonly downloadFile: (files: ReadonlyArray<McpAppDownload>) => Promise<void>;
   readonly onRequestTeardown: () => void;
   readonly onSizeChanged: (size: { readonly width?: number; readonly height?: number }) => void;
+  readonly onInitialized?: () => void;
 }
 
 export interface McpAppHost {
@@ -385,6 +386,7 @@ export function makeMcpAppHost(options: McpAppHostOptions): McpAppHost {
       case "ui/notifications/initialized": {
         if (initialized) return;
         initialized = true;
+        options.onInitialized?.();
         sendToolCall();
         hostHandle.updateHostContext();
         return;

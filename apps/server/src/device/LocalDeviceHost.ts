@@ -659,7 +659,15 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       const alive = yield* daemonAnswersHealth(existing.value.httpPort);
       const samePin =
         existing.value.version === undefined || existing.value.version === AGENT_DEVICE_VERSION;
-      if (alive && samePin) return toEndpoint(existing.value);
+      const owned = (yield* Ref.get(runningRef))?.agentDevice;
+      if (alive && samePin && owned?.baseUrl === `http://127.0.0.1:${existing.value.httpPort}`) {
+        return toEndpoint(existing.value);
+      }
+      // A daemon left by an earlier server cannot restore in-memory device sessions.
+      if (alive && samePin) {
+        yield* stopAgentDeviceDaemon;
+        yield* fs.remove(daemonFilePath(), { force: true }).pipe(Effect.ignore);
+      }
       // A live daemon from another pin may speak another RPC protocol. Keep its registration so
       // the pinned CLI retires it, which that CLI does only while the daemon holds no work.
       if (!alive) yield* fs.remove(daemonFilePath(), { force: true }).pipe(Effect.ignore);

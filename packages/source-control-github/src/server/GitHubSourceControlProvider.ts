@@ -1270,6 +1270,9 @@ export const make = Effect.gen(function* () {
               body: {
                 base: input.baseRefName,
                 head: input.headSelector,
+                ...(input.source?.repository === undefined
+                  ? {}
+                  : { head_repo: input.source.repository }),
                 title: input.title,
                 body,
                 maintainer_can_modify: true,

@@ -1067,17 +1067,19 @@ export const WINDOWS_SERVER_ASAR_IGNORE_GLOBS = [
   "**/*.map",
 ] as const;
 
-export function resolveWindowsServerAsarIgnoreGlobs(arch: typeof BuildArch.Type) {
+export function resolveWindowsUnusedNativeGlobs(arch: typeof BuildArch.Type) {
   const unusedArch = arch === "arm64" ? "x64" : "arm64";
-  const unusedPrebuild = `**/node_modules/node-pty/prebuilds/win32-${unusedArch}`;
-  const unusedConpty = `**/node_modules/node-pty/third_party/conpty/*/win10-${unusedArch}`;
+  return [
+    `**/node_modules/node-pty/prebuilds/win32-${unusedArch}`,
+    `**/node_modules/node-pty/third_party/conpty/*/win10-${unusedArch}`,
+    `**/node_modules/**/prebuilds/win32-${unusedArch}`,
+  ];
+}
 
+export function resolveWindowsServerAsarIgnoreGlobs(arch: typeof BuildArch.Type) {
   return [
     ...WINDOWS_SERVER_ASAR_IGNORE_GLOBS,
-    unusedPrebuild,
-    `${unusedPrebuild}/**`,
-    unusedConpty,
-    `${unusedConpty}/**`,
+    ...resolveWindowsUnusedNativeGlobs(arch).flatMap((glob) => [glob, `${glob}/**`]),
   ];
 }
 
@@ -2945,7 +2947,12 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         ? resolveMacFileExclusions(arch)
         : platform === "linux"
           ? LINUX_FILE_EXCLUSIONS
-          : []),
+          : arch === undefined
+            ? []
+            : resolveWindowsUnusedNativeGlobs(arch).flatMap((glob) => [
+                `!${glob}`,
+                `!${glob}/**/*`,
+              ])),
     ],
     directories: {
       buildResources: "apps/desktop/resources",

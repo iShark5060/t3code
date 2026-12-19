@@ -8986,7 +8986,27 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     if (bytes.includes(0)) {
       return yield* fileError("fs.readFile", `Cannot expand binary file '${input.newPath}'.`);
     }
-    const contents = decodeGitText(bytes);
+    const encoding = yield* runGitStdout(
+      "GitVcsDriver.getReviewDiffFileContents.workingTree.encoding",
+      repositoryRoot,
+      ["check-attr", "-z", "working-tree-encoding", "--", input.newPath],
+    ).pipe(Effect.orElseSucceed(() => ""));
+    const encodingName = encoding.split("\0")[2];
+    const contents =
+      encodingName !== undefined &&
+      encodingName !== "unspecified" &&
+      encodingName !== "unset" &&
+      encodingName !== "set"
+        ? yield* executeGit(
+            "GitVcsDriver.getReviewDiffFileContents.workingTree.filters",
+            repositoryRoot,
+            ["cat-file", "--filters", `--path=${input.newPath}`, `:${input.newPath}`],
+            { maxOutputBytes: REVIEW_DIFF_FILE_MAX_OUTPUT_BYTES },
+          ).pipe(
+            Effect.map((result) => result.stdout),
+            Effect.orElseSucceed(() => decodeGitText(bytes)),
+          )
+        : decodeGitText(bytes);
     if (!contents.includes("$Id:")) return contents;
     const collapsed = contents.replace(GIT_IDENT_KEYWORD, () => "$Id$");
     if (collapsed === contents) return contents;

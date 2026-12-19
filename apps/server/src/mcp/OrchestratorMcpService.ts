@@ -1201,8 +1201,18 @@ function threadDetail(
     createdBy: projection.thread.createdBy,
     creationSource: projection.thread.creationSource,
     status: threadStatus(shell),
-    latestRunId: shell.latestRunId,
+    latestRunId:
+      projection.runs
+        .filter((run) => !(run.status === "queued" && run.queueHeld === true))
+        .toSorted((left, right) => right.ordinal - left.ordinal)[0]?.id ?? shell.latestRunId,
     activeRunId: detailActiveRunId(shell, projection),
+    ...(projection.runs.some((run) => run.status === "queued" && run.queueHeld === true)
+      ? { queueHeld: true }
+      : {}),
+    ...(shell.lastErrorClass === undefined ? {} : { lastErrorClass: shell.lastErrorClass }),
+    ...(shell.usageLimitResetAt === undefined
+      ? {}
+      : { usageLimitResetAt: shell.usageLimitResetAt }),
     providerInstanceId: projection.thread.modelSelection.instanceId,
     model: projection.thread.modelSelection.model,
     runtimeMode: projection.thread.runtimeMode,
@@ -1498,6 +1508,14 @@ function timelineItem(input: {
     textTruncated,
     ...(textTruncated ? { nextTextOffset: end } : {}),
     updatedAt: DateTime.formatIso(input.row.item.updatedAt),
+    ...(input.row.item.type === "error" && "failure" in input.row.item
+      ? {
+          failureClass: input.row.item.failure.class,
+          ...(input.row.item.failure.resetAt === undefined
+            ? {}
+            : { failureResetAt: input.row.item.failure.resetAt }),
+        }
+      : {}),
   };
 }
 
