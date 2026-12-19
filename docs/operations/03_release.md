@@ -12,3 +12,5 @@ Leave `draft` on if you want to look at the assets before they are public. `prer
 Clerk, T3 Connect, signing, npm, and the hosted sites are not part of this release. A missing signing secret leaves the installer unsigned on purpose.
 
 The Linux archive is smoke-tested on the runner. The Windows installer is not launched there. There is no Windows runner.
+
+`apps/server/src/policy/fixtures/v*.json` are frozen policy snapshots from shipped releases. Do not edit or delete their keys on schema changes. On each stable release, copy `apps/server/src/policy/fixtures/current.json` to `vX.Y.Z.json` and freeze any new Windows Group Policy names in `apps/server/src/policy/policyTemplates.test.ts`.
