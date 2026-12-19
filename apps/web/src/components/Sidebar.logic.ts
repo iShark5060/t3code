@@ -771,6 +771,7 @@ export function applySidebarThreadDrop<
     | "settledAt"
     | "settledOverride"
     | "unsettledAt"
+    | "group"
   >,
 >(thread: T, section: "pinned" | "active" | "settled", now: string, orderKey?: string): T {
   const wasSettled = thread.settledOverride === "settled";
@@ -780,14 +781,20 @@ export function applySidebarThreadDrop<
       ...awake,
       pinnedAt: null,
       pinOrderKey: null,
-      activeOrderKey: null,
+      ...(thread.group == null ? { activeOrderKey: null } : {}),
       settledOverride: "settled",
       settledAt: wasSettled ? (thread.settledAt ?? now) : now,
       unsettledAt: thread.activeOrderKey == null ? thread.unsettledAt : null,
     };
   }
   const resumed = wasSettled
-    ? { ...awake, settledOverride: "active" as const, settledAt: null, unsettledAt: now }
+    ? {
+        ...awake,
+        settledOverride: "active" as const,
+        settledAt: null,
+        unsettledAt: now,
+        activeOrderKey: null,
+      }
     : awake;
   return {
     ...resumed,

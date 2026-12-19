@@ -2808,7 +2808,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       // Stored keys, not sort keys: an unpinned row gaining its implied key is not a foreign write.
       keysAtDrop:
         target.section === "active"
-          ? new Map([...threadByKey].map(([key, thread]) => [key, thread.activeOrderKey ?? null]))
+          ? new Map(
+              [...threadByKey].map(([key, thread]) => [
+                key,
+                plan.kind === "move-active" && plan.unsettle && key === activeKey
+                  ? null
+                  : (thread.activeOrderKey ?? null),
+              ]),
+            )
           : pinnedKeysById,
       assignedKeys: new Map(assignments.map(({ id, orderKey }) => [id, orderKey])),
       ...(group ? { group } : {}),
