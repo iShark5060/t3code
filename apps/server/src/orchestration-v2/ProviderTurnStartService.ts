@@ -1848,7 +1848,7 @@ export const layer: Layer.Layer<
       const userText =
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
           ? promptText
-          : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
+          : `${promptText}\n\n${outputInstructions(run.outputSchema, run.ordinal)}`;
       // A scheduled side session can leave the last visible answer outside the conversation we resume.
       // An undelivered send stays in the retry handoff until a prompt reaches the provider.
       const earlierRuns = projection.runs.filter((source) => source.ordinal < followUp.ordinal);

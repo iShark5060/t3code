@@ -553,6 +553,8 @@ export interface ThreadManagementServiceShape {
   readonly submitRunOutput: (input: {
     readonly threadId: ThreadId;
     readonly commandId: CommandId;
+    /** The ordinal of the run whose instructions the agent answers. */
+    readonly turn?: number;
     readonly json: string;
   }) => Effect.Effect<{ readonly runId: RunId }, ThreadManagementFailure>;
   readonly assertProviderInstanceEnabled: (input: {
@@ -1243,6 +1245,39 @@ const make = Effect.gen(function* () {
       return yield* new ThreadManagementRunOutputRejectedError({
         threadId: input.threadId,
         problem: "This turn was not asked for a result. Reply in your message instead.",
+      });
+    }
+    const continuedRunId = (candidate: OrchestrationV2Run) =>
+      candidate.restartContinuationOfRunId ??
+      candidate.usageLimitContinuationOfRunId ??
+      candidate.manualContinuationOfRunId;
+    const answersFor = new Set([run.id]);
+    for (let continued = continuedRunId(run); continued !== undefined;) {
+      if (answersFor.has(continued)) break;
+      answersFor.add(continued);
+      const earlier = records.runs.find((candidate) => candidate.id === continued);
+      continued = earlier === undefined ? undefined : continuedRunId(earlier);
+    }
+    const stale =
+      input.turn === undefined
+        ? records.runs.some(
+            (candidate) =>
+              !answersFor.has(candidate.id) &&
+              candidate.outputSchema !== undefined &&
+              candidate.ordinal < run.ordinal &&
+              candidate.status !== "queued" &&
+              !cancelledBeforeStart(candidate),
+          )
+        : !records.runs.some(
+            (candidate) => candidate.ordinal === input.turn && answersFor.has(candidate.id),
+          );
+    if (stale) {
+      return yield* new ThreadManagementRunOutputRejectedError({
+        threadId: input.threadId,
+        problem:
+          input.turn === undefined
+            ? "Set `turn` to the number given by the message that asked for this result."
+            : "This result is for a turn that takes none now. Submit only for the turn you are in, with the `turn` number its message gave.",
       });
     }
     const checked = yield* checkOutput(run.outputSchema, input.json);

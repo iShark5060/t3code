@@ -4862,10 +4862,14 @@ it.layer(layerSharedApplicationDataPlaneTest)("run output after a stop", (it) =>
         });
       });
       const submit = (key: string, json = '{"head":"abc"}') =>
-        threadManagement.submitRunOutput({
-          threadId,
-          commandId: CommandId.make(`runtime-layer-owed-output-submit-${key}`),
-          json,
+        Effect.gen(function* () {
+          const run = yield* runOf(key);
+          return yield* threadManagement.submitRunOutput({
+            threadId,
+            commandId: CommandId.make(`runtime-layer-owed-output-submit-${key}`),
+            turn: run.ordinal,
+            json,
+          });
         });
       const refused = Effect.fn(function* (key: string) {
         const rejected = yield* submit(key).pipe(Effect.flip);
