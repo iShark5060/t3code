@@ -1,4 +1,3 @@
-// oxlint-disable effecttsgo/node-builtin-import -- a long provider item id is hashed so the history cursor fits in a request.
 import {
   isProviderNativeSubagentThread,
   NonNegativeInt,
@@ -15,6 +14,7 @@ import {
   turnItemFoldReplyEntry,
   type TurnFoldReplyEntry,
 } from "@t3tools/shared/turnFoldReplies";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- a long provider item id is hashed so the history cursor fits in a request.
 import * as NodeCrypto from "node:crypto";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
