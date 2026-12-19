@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, SourceControlProviderKind } from "@t3tools/contracts";
 
 import {
   findExistingAddProject,
@@ -8,6 +8,7 @@ import {
   getCloneDirectoryLeafName,
   getCloneDirectoryName,
   getCloneDirectoryPath,
+  getDefaultCloneUrl,
   normalizePastedCloneUrl,
   resolveAddProjectEnvironment,
 } from "./projects.ts";
@@ -20,6 +21,23 @@ describe("add project shared logic", () => {
     );
     expect(normalizePastedCloneUrl("  pingdotgg/t3code  ")).toBe(
       "https://github.com/pingdotgg/t3code.git",
+    );
+  });
+
+  it("keeps a clone URL the user pasted into a provider lookup", () => {
+    const repository = {
+      provider: SourceControlProviderKind.make("forgejo"),
+      url: "https://forgejo.example.test/owner/repo.git",
+      sshUrl: "ssh://git@forgejo.example.test/owner/repo.git",
+    };
+    expect(
+      getDefaultCloneUrl(repository, " ssh://forgejo@forgejo.example.test:2222/owner/repo.git "),
+    ).toBe("ssh://forgejo@forgejo.example.test:2222/owner/repo.git");
+    expect(getDefaultCloneUrl(repository, "forgejo@forgejo.example.test:owner/repo.git")).toBe(
+      "forgejo@forgejo.example.test:owner/repo.git",
+    );
+    expect(getDefaultCloneUrl(repository, "owner/repo")).toBe(
+      "https://forgejo.example.test/owner/repo.git",
     );
   });
 

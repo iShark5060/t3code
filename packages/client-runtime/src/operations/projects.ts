@@ -193,7 +193,11 @@ export function normalizePastedCloneUrl(input: string): string {
 
 export function getDefaultCloneUrl(
   repository: Pick<SourceControlRepositoryInfo, "provider" | "url" | "sshUrl">,
+  input?: string,
 ): string {
+  // A pasted SSH URL carries a user and port the lookup result does not report.
+  const pasted = input?.trim();
+  if (pasted && cloneUrlProtocol(pasted) === "ssh") return pasted;
   return sourceControlClients.get(repository.provider).defaultCloneTransport === "https"
     ? repository.url
     : repository.sshUrl;

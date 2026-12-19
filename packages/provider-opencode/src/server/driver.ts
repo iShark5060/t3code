@@ -319,6 +319,12 @@ export const OpenCodeDriver: ProviderDriver<
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
     const digest = yield* Digest.Digest;
     const host = yield* ProviderHost.ProviderHost;
+    // OpenCode loads the directory it serves; the server cwd is $HOME on packaged desktop.
+    const machineDirectoryPath = pathService.join(
+      host.paths.providerStatusCacheDir,
+      "opencode-machine",
+    );
+    yield* fileSystem.makeDirectory(machineDirectoryPath, { recursive: true }).pipe(Effect.ignore);
     const processEnv = yield* mergeProviderInstanceEnvironment(environment);
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
@@ -422,7 +428,7 @@ export const OpenCodeDriver: ProviderDriver<
       binaryPath: effectiveConfig.binaryPath,
       serverUrl: effectiveConfig.serverUrl,
       serverPassword: effectiveConfig.serverPassword,
-      directory: host.paths.cwd,
+      directory: machineDirectoryPath,
       environment: processEnv,
       // Read at spawn, including after idle expiry. A shared server keeps its
       // setting until it exits so a toggle cannot interrupt another thread.
@@ -462,7 +468,7 @@ export const OpenCodeDriver: ProviderDriver<
     const catalogWatch = yield* makeOpenCode2CatalogWatch(processEnv);
     // An external server may not have the host's cwd; without a location it uses its own default.
     const machineDirectory = (connection: OpenCode2Server.OpenCode2Connection) =>
-      connection.external ? undefined : host.paths.cwd;
+      connection.external ? undefined : machineDirectoryPath;
     const followMachineCatalog = (connection: OpenCode2Server.OpenCode2Connection) =>
       catalogWatch.follow(
         connection.url,
@@ -599,7 +605,7 @@ export const OpenCodeDriver: ProviderDriver<
       );
     const serverOwner = yield* OpenCodeServerOwner.make({
       binaryPath: effectiveConfig.binaryPath,
-      directory: host.paths.cwd,
+      directory: machineDirectoryPath,
       ...(effectiveConfig.serverPassword ? { serverPassword: effectiveConfig.serverPassword } : {}),
       environment: processEnv,
     });
@@ -688,7 +694,7 @@ export const OpenCodeDriver: ProviderDriver<
             : Effect.void,
         provider: checkOpenCodeProviderStatus(
           effectiveConfig,
-          host.paths.cwd,
+          machineDirectoryPath,
           runtimeProbe.refresh,
           loadOpenCode2Models,
           processEnv,
