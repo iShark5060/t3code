@@ -3,6 +3,7 @@ import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
 import { attachSidebarTree } from "../lib/sidebarTree";
 import { type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
+import { projectKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
   dropThreadContext,
@@ -159,6 +160,7 @@ import {
   readThreadShell,
   useAllEnvironmentProjectSnapshotsReady,
   useDelegatedUnderParent,
+  useDelegatedUnderParentProjectKeys,
   useProjects,
   useServerConfigs,
   useQuietThreadShells,
@@ -1028,6 +1030,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectIconFallbacksByKey,
   } = useSidebarLookups(excludedEnvironmentIds);
   const delegatedUnderParent = useDelegatedUnderParent();
+  const delegatedUnderParentProjectKeys = useDelegatedUnderParentProjectKeys();
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const composerRef = useComposerHandleContext();
@@ -4015,13 +4018,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               ) : scopedProjectGroups.length > 0 ? (
                 <>
                   <span>
-                    {settledCount > 0
-                      ? scopedProjectGroups.length > 1
-                        ? gt`No active threads in these projects`
-                        : gt`No active threads in ${{ project: scopedProjectGroups[0]!.displayName }}`
-                      : scopedProjectGroups.length > 1
-                        ? gt`No threads in these projects yet`
-                        : gt`No threads in ${{ project: scopedProjectGroups[0]!.displayName }} yet`}
+                    {settledCount === 0 &&
+                    scopedProjectRefs.some((ref) =>
+                      delegatedUnderParentProjectKeys.has(projectKey(ref)),
+                    )
+                      ? gt`Threads in ${{ project: scopedProjectGroups[0]!.displayName }} show under the threads that delegated them`
+                      : settledCount > 0
+                        ? scopedProjectGroups.length > 1
+                          ? gt`No active threads in these projects`
+                          : gt`No active threads in ${{ project: scopedProjectGroups[0]!.displayName }}`
+                        : scopedProjectGroups.length > 1
+                          ? gt`No threads in these projects yet`
+                          : gt`No threads in ${{ project: scopedProjectGroups[0]!.displayName }} yet`}
                   </span>
                   <button
                     type="button"

@@ -180,6 +180,11 @@ export function useDelegatedUnderParent(): ReadonlySet<string> {
   return useAtomValue(environmentThreadShells.delegatedUnderParentAtom);
 }
 
+/** Projects holding tasks that show under a delegating parent, by `projectKey`. */
+export function useDelegatedUnderParentProjectKeys(): ReadonlySet<string> {
+  return useAtomValue(environmentThreadShells.delegatedUnderParentProjectKeysAtom);
+}
+
 export function useProject(ref: ScopedProjectRef | null): EnvironmentProject | null {
   return useAtomValue(ref === null ? EMPTY_PROJECT_ATOM : environmentProjects.projectAtom(ref));
 }

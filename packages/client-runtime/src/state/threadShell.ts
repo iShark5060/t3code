@@ -38,6 +38,7 @@ import {
   arrayElementsEqual,
   parseProjectRefCollectionKey,
   parseThreadKey,
+  projectKey,
   projectRefCollectionKey,
   threadKey,
   threadRefsEqual,
@@ -1293,6 +1294,31 @@ export function createEnvironmentThreadShellAtoms(input: {
     return next;
   }).pipe(Atom.withLabel("environment-delegated-under-parent"));
 
+  let previousDelegatedUnderParentProjects: ReadonlySet<string> = new Set();
+  const delegatedUnderParentProjectKeysAtom = Atom.make((get) => {
+    const environmentIds = new Set(enabledEnvironmentIds(get(input.catalogValueAtom)));
+    const underParent = get(delegatedUnderParentAtom);
+    const next = new Set<string>();
+    for (const environmentId of environmentIds) {
+      for (const thread of get(environmentThreadsAtom(environmentId))) {
+        if (
+          underParent.has(threadKey({ environmentId, threadId: thread.id })) &&
+          thread.projectId !== null
+        ) {
+          next.add(projectKey({ environmentId, projectId: thread.projectId }));
+        }
+      }
+    }
+    if (
+      next.size === previousDelegatedUnderParentProjects.size &&
+      [...next].every((key) => previousDelegatedUnderParentProjects.has(key))
+    ) {
+      return previousDelegatedUnderParentProjects;
+    }
+    previousDelegatedUnderParentProjects = next;
+    return next;
+  }).pipe(Atom.withLabel("environment-delegated-under-parent-projects"));
+
   // Lists that arrange threads read navigationThreadShellsAtom; search paths read
   // liveNavigationThreadShellsAtom so open recency stays current while searching.
   const liveNavigationThreadShellsAtom = Atom.make((get): ReadonlyArray<EnvironmentThreadShell> => {
@@ -1413,6 +1439,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     navigationThreadShellsAtom,
     listedThreadGroupsAtom,
     delegatedUnderParentAtom,
+    delegatedUnderParentProjectKeysAtom,
     pendingSubagentRequestsAtom,
     threadShellsForProjectRefsAtom: (refs: ReadonlyArray<ScopedProjectRef>) =>
       threadShellsForProjectRefsAtomFamily(projectRefCollectionKey(refs)),

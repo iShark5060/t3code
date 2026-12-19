@@ -700,6 +700,15 @@ describe("evaluatePullRequestWatch", () => {
     ]);
   });
 
+  it("never reports a gate of only skipped and neutral checks as passed", () => {
+    const inert = detail({ checks: [check("deploy", "skipped"), check("docs", "neutral")] });
+    const first = evaluatePullRequestWatch(watch(), inert, noRemarks);
+    assert.deepEqual(first.changes, [{ kind: "checks-skipped", count: 2, required: false }]);
+    assert.isFalse(first.next.passed);
+    const later = evaluatePullRequestWatch(first.next, inert, noRemarks);
+    assert.deepEqual(later.changes, []);
+  });
+
   it("reports edits after the watermark once and counts them toward the wake limit", () => {
     const old = remark("greptile[bot]", "2026-10-02T11:00:00Z");
     const watching = watch({

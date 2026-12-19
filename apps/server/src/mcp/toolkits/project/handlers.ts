@@ -51,6 +51,7 @@ import {
   providerOptionDescriptors,
   refuseAgentModePick,
   resolveRuntimeMode,
+  withoutAgentModePicks,
 } from "../../delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -505,6 +506,16 @@ const launchesThread = McpToolAccess.startsThreads(
       } else {
         workspaceStrategy = input.workspaceStrategy;
       }
+      const projectSettings =
+        replaying || project === undefined
+          ? undefined
+          : yield* ServerSettings.ServerSettingsService.pipe(
+              Effect.flatMap((settings) => settings.getSettings),
+              Effect.mapError(unavailable),
+              Effect.map(
+                (settings) => resolveProjectSettings(settings, projectId, project).settings,
+              ),
+            );
       let validatedModelSelection = input.modelSelection;
       if (!replaying && input.modelSelection !== undefined) {
         const requestedSelection = input.modelSelection;
@@ -531,11 +542,28 @@ const launchesThread = McpToolAccess.startsThreads(
                 ? caller.modelSelection.options
                 : undefined,
           });
-          if (provider === undefined) return requestedSelection;
+          // A model named without options runs as the user's default does when it is that model.
+          const defaultSelection = projectSettings?.defaultModelSelection;
+          const defaultOptions =
+            requestedSelection.options === undefined &&
+            defaultSelection?.instanceId === instanceId &&
+            defaultSelection.model === model
+              ? context.limits.runtimeMode === "full-access"
+                ? defaultSelection.options
+                : withoutAgentModePicks(
+                    defaultSelection.options,
+                    providerOptionDescriptors(provider),
+                  )
+              : undefined;
+          const selection =
+            defaultOptions === undefined
+              ? requestedSelection
+              : { ...requestedSelection, options: defaultOptions };
+          if (provider === undefined) return selection;
           const optionCatalogModel = OrchestrationMcp.modelCatalogSwitchedByOptions(
             provider,
             model,
-            requestedSelection.options,
+            selection.options,
           );
           if (optionCatalogModel === undefined) {
             yield* OrchestrationMcp.requireAdvertisedModel(provider, model);
@@ -543,12 +571,12 @@ const launchesThread = McpToolAccess.startsThreads(
           const options = yield* OrchestrationMcp.validateModelOptions(
             provider,
             model,
-            requestedSelection.options,
+            selection.options,
             optionCatalogModel,
           );
-          return options === undefined || options === requestedSelection.options
-            ? requestedSelection
-            : { ...requestedSelection, options };
+          return options === undefined || options === selection.options
+            ? selection
+            : { ...selection, options };
         });
         const checked = validateSelection(yield* registry.getProviders);
         validatedModelSelection = yield* cwd === undefined
@@ -567,16 +595,6 @@ const launchesThread = McpToolAccess.startsThreads(
               ),
             );
       }
-      const projectSettings =
-        replaying || project === undefined
-          ? undefined
-          : yield* ServerSettings.ServerSettingsService.pipe(
-              Effect.flatMap((settings) => settings.getSettings),
-              Effect.mapError(unavailable),
-              Effect.map(
-                (settings) => resolveProjectSettings(settings, projectId, project).settings,
-              ),
-            );
       // An outside caller that names no workspace follows the new-threads-in-a-worktree
       // default, as the composer does.
       const requestedStrategy =
