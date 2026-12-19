@@ -30,6 +30,7 @@ import {
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -964,6 +965,8 @@ export const AntigravityDriver: ProviderDriver<
       };
     });
 
+    let modelsReadAtMs = Number.NEGATIVE_INFINITY;
+    const MODEL_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1_000;
     const publishCatalog = Effect.fn("AntigravityDriver.publishCatalog")(function* (
       started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
       runtime: Pick<
@@ -971,6 +974,7 @@ export const AntigravityDriver: ProviderDriver<
         "getEvents" | "drainEvents" | "setModel"
       >,
     ) {
+      modelsReadAtMs = yield* Clock.currentTimeMillis;
       yield* provider.onSessionStarted(started, undefined, { fromCatalogProbe: true });
       yield* authFlow.onSignedInElsewhere;
       yield* Stream.runForEach(runtime.getEvents(), (event) => {
@@ -1012,9 +1016,20 @@ export const AntigravityDriver: ProviderDriver<
       codeLogin,
     });
 
+    const canReadModels =
+      authConfigIssue !== null
+        ? Effect.succeed(false)
+        : !antigravityAuthUsesBrowser(auth.authMethod)
+          ? Effect.succeed(true)
+          : fileSystem
+              .exists(path.join(profileDirectory, "antigravity-acp", "acp_token.json"))
+              .pipe(Effect.orElseSucceed(() => false));
+    let refreshStaleModels: Effect.Effect<void> = Effect.void;
+
     // Health checks must not open an ACP session; PATH agy only runs a cached --version / acp --help probe.
     const probe = Effect.gen(function* () {
       yield* modelCatalog.refreshInBackground;
+      yield* refreshStaleModels;
       if (authConfigIssue !== null) {
         return yield* new ProviderSetupError({
           instanceId,
@@ -1350,6 +1365,16 @@ export const AntigravityDriver: ProviderDriver<
             }),
       ),
     );
+
+    refreshStaleModels = Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      if (now - modelsReadAtMs < MODEL_REFRESH_INTERVAL_MS || !(yield* canReadModels)) return;
+      modelsReadAtMs = now;
+      yield* refreshModels().pipe(
+        Effect.catch(() => Effect.logWarning("Antigravity could not refresh its model list.")),
+        Effect.forkIn(driverScope),
+      );
+    });
 
     const instance = {
       instanceId,

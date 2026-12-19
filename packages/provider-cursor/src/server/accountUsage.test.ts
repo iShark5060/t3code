@@ -28,6 +28,7 @@ interface DashboardRequest {
 const dashboard = (
   answer: (request: DashboardRequest) => Response | Promise<Response>,
   membership = { userId: 1, teamIds: [] as number[] },
+  periodUsage: unknown = {},
 ) =>
   HttpClient.make((request, url, signal, fiber) =>
     Effect.tryPromise({
@@ -53,6 +54,9 @@ const dashboard = (
             Response.json({ teams: membership.teamIds.map((id) => ({ id })) }),
           );
         }
+        if (url.pathname.endsWith("/GetCurrentPeriodUsage")) {
+          return HttpClientResponse.fromWeb(request, Response.json(periodUsage));
+        }
         const response = await answer({
           url: url.toString(),
           init: { ...init, signal, body },
@@ -74,10 +78,11 @@ const readAccountUsage = (
   endDate: number,
   answer: (request: DashboardRequest) => Response | Promise<Response>,
   membership?: { userId: number; teamIds: number[] },
+  periodUsage?: unknown,
 ) =>
   makeCursorAccountUsageReader.pipe(
     Effect.flatMap((read) => read(credentialSource, sinceMs, endDate)),
-    Effect.provideService(HttpClient.HttpClient, dashboard(answer, membership)),
+    Effect.provideService(HttpClient.HttpClient, dashboard(answer, membership, periodUsage)),
   );
 
 describe("Cursor account history", () => {
@@ -204,7 +209,11 @@ describe("Cursor account history", () => {
           assert.isNull((yield* reader.read(credential, 0, 1781000000000)).error);
           requests.length = 0;
           assert.isNull((yield* reader.read(credential, 0, 1781000000000)).error);
-          assert.deepStrictEqual(requests, ["GetFilteredUsageEvents", "GetFilteredUsageEvents"]);
+          assert.deepStrictEqual(requests.toSorted(), [
+            "GetCurrentPeriodUsage",
+            "GetFilteredUsageEvents",
+            "GetFilteredUsageEvents",
+          ]);
           rejected = true;
           assert.isNotNull((yield* reader.read(credential, 0, 1781000000000)).error);
           rejected = false;
@@ -243,7 +252,20 @@ describe("Cursor account history", () => {
         assert.isNull(result.error);
         assert.deepStrictEqual(result.records, []);
         assert.isFalse(result.missing);
+        assert.isUndefined(result.usageSinceMs);
       }
+      const withUsage = yield* readAccountUsage(
+        credential,
+        0,
+        1781000000000,
+        async () => Response.json({}),
+        undefined,
+        { billingCycleStart: "1780000000000", planUsage: { totalPercentUsed: 2.9 } },
+      );
+      assert.strictEqual(
+        "usageSinceMs" in withUsage ? withUsage.usageSinceMs : undefined,
+        1780000000000,
+      );
       for (const body of [
         { error: "upstream error" },
         { detail: "unknown error envelope" },

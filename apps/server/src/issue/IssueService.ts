@@ -55,6 +55,7 @@ import {
   type TrackerIssueLink,
 } from "@t3tools/source-control-core/server/IssueTracker";
 import { asIssueTrackerAccount } from "@t3tools/source-control-core/server/IssueTrackerHost";
+import { isIssueScopeAlias } from "@t3tools/source-control-core/shared/definition";
 import { parseUrl } from "@t3tools/shared/url";
 
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
@@ -990,6 +991,14 @@ const make = Effect.gen(function* () {
       if (standalone === null) {
         const found = serve(onTracker);
         if (found !== null) return found.resolved;
+        if (gitHost !== null) {
+          const aliased = (yield* listProjects({})).supported.filter(
+            (project) =>
+              project.tracker === tracker && isIssueScopeAlias(gitHost.definition, link, project),
+          );
+          const aliasFound = serve(aliased);
+          if (aliasFound !== null) return aliasFound.resolved;
+        }
         // A binding's host is the one its remote names, which a server may use for git alone and
         // which stays the login its reads are made with. Each such host is asked only where its
         // own project's pages are, so the link's repository and key reach no server but its own.
