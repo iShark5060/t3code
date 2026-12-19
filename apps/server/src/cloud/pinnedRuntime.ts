@@ -565,6 +565,37 @@ export const isUnpublishedRelease = (error: unknown): error is PinnedRuntimeInst
       HttpClientError.isHttpClientError(error.cause) &&
       error.cause.response?.status === 404));
 
+// Windows flushes only handles opened for writing and cannot open directories; NTFS journals
+// the rename itself.
+const syncPath = (fs: FileSystem.FileSystem, platform: NodeJS.Platform, target: string) =>
+  fs.open(target, { flag: platform === "win32" ? "r+" : "r" }).pipe(
+    Effect.flatMap((file) => file.sync),
+    Effect.scoped,
+  );
+
+/** Flushes a tree tar left in the page cache, so a crash after publishing cannot leave it truncated. */
+const syncTree = (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  platform: NodeJS.Platform,
+  directory: string,
+): Effect.Effect<void, import("effect/PlatformError").PlatformError> =>
+  fs.readDirectoryEntries(directory).pipe(
+    Effect.flatMap((entries) =>
+      Effect.forEach(
+        entries,
+        (entry) => {
+          const target = path.join(directory, entry.name);
+          if (entry.type === "Directory") return syncTree(fs, path, platform, target);
+          if (entry.type === "File") return syncPath(fs, platform, target);
+          return Effect.void;
+        },
+        { concurrency: 16, discard: true },
+      ),
+    ),
+    Effect.andThen(platform === "win32" ? Effect.void : syncPath(fs, platform, directory)),
+  );
+
 const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(function* (
   input: PinnedRuntimeInstallInput,
 ) {
@@ -663,6 +694,11 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
             new PinnedRuntimeInstallError({ step: "recording the completed install", cause }),
         ),
       );
+    yield* syncTree(fs, input.path, input.platform, stagingDir).pipe(
+      Effect.mapError(
+        (cause) => new PinnedRuntimeInstallError({ step: "flushing the staged runtime", cause }),
+      ),
+    );
     const published = yield* fs.rename(stagingDir, paths.versionDir).pipe(
       Effect.as(true),
       Effect.catch((cause) =>

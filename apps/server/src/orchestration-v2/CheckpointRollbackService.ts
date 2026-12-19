@@ -622,6 +622,25 @@ export const layer: Layer.Layer<
               }),
             );
           }
+          for (const request of freshContext.pendingRuntimeRequests) {
+            events.push(
+              yield* makeEvent({
+                type: "runtime-request.updated",
+                threadId: input.threadId,
+                nodeId: request.nodeId,
+                occurredAt: now,
+                payload: {
+                  ...request,
+                  status: "cancelled",
+                  responseCapability: {
+                    type: "not_resumable",
+                    reason: "The run was rolled back.",
+                  },
+                  resolvedAt: now,
+                },
+              }),
+            );
+          }
           const rootNodesById = new Map(freshContext.rootNodes.map((node) => [node.id, node]));
           for (const run of freshContext.runsToRollback) {
             const rootNode =

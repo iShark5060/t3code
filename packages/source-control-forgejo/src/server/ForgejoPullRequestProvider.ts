@@ -11,6 +11,7 @@ import type {
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import * as ForgejoCli from "./ForgejoCli.ts";
 import { parseDiffFileRevisions } from "@t3tools/source-control-core/server/diffFileRevisions";
+import { rollupCheckStatuses } from "@t3tools/source-control-core/server/pullRequestChecks";
 import {
   PullRequestProviderError,
   type ProviderChangeRequestDetail,
@@ -300,6 +301,19 @@ export const make = Effect.gen(function* () {
     );
     return markRequiredForgejoChecks(forgejoChecks(statuses.items, pr.html_url), policy);
   });
+  // Undefined keeps the last known state; null would claim no checks exist.
+  const readChecksState = (input: ProviderRepositoryRef, pr: typeof ForgejoPullRequest.Type) =>
+    readChecks(input, pr).pipe(
+      Effect.map((checks) => rollupCheckStatuses(checks.map((check) => check.status))),
+      Effect.orElseSucceed(() => undefined),
+    );
+  const withChecksState = (input: ProviderRepositoryRef, pr: typeof ForgejoPullRequest.Type) =>
+    readChecksState(input, pr).pipe(
+      Effect.map((checksState) => ({
+        ...forgejoChangeRequest(pr),
+        ...(checksState === undefined ? {} : { checksState }),
+      })),
+    );
   /** Undefined when the timeline is too long to reach its end, or the server has none to read. */
   const readAutoMerge = Effect.fn("ForgejoPullRequestProvider.readAutoMerge")(
     function* (input: ProviderRepositoryRef & { readonly number: number }) {
@@ -450,8 +464,10 @@ export const make = Effect.gen(function* () {
         return { items, truncated: more, continues: true, cursorAdvance: consumed };
       },
     ),
-    getChangeRequestPreview: (input) => getPull(input).pipe(Effect.map(forgejoChangeRequest)),
-    getChangeRequestSummary: (input) => getPull(input).pipe(Effect.map(forgejoChangeRequest)),
+    getChangeRequestPreview: (input) =>
+      getPull(input).pipe(Effect.flatMap((pr) => withChecksState(input, pr))),
+    getChangeRequestSummary: (input) =>
+      getPull(input).pipe(Effect.flatMap((pr) => withChecksState(input, pr))),
     getChangeRequestChecks: Effect.fn("ForgejoPullRequestProvider.getChangeRequestChecks")(
       function* (input) {
         const pr = yield* getPull(input);

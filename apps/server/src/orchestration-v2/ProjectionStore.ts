@@ -490,6 +490,8 @@ export interface ProjectionCheckpointRollbackContext {
   readonly rolledBackAttemptIds: ReadonlyArray<RunAttemptId>;
   readonly runsToRollback: ReadonlyArray<OrchestrationV2Run>;
   readonly rootNodes: ReadonlyArray<OrchestrationV2ExecutionNode>;
+  /** Requests still pending on nodes of the runs being rolled back. */
+  readonly pendingRuntimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>;
   /** Task lists and proposed plans of the runs being rolled back that are not yet superseded. */
   readonly discardedPlans?: ReadonlyArray<OrchestrationV2PlanArtifact>;
   /** Ready checkpoints of the target scope and of repository scopes that the rollback discards. */
@@ -8645,6 +8647,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               rolledBackAttemptIds: [],
               runsToRollback: [],
               rootNodes: [],
+              pendingRuntimeRequests: [],
               staleCheckpoints: [],
             };
             if (
@@ -8731,7 +8734,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             const targetAttempt = (yield* decodeRollbackTargetAttempts(attemptRows))[0];
             const runsToRollback = yield* decodeRows(decodeRunPayload, threadId)(runRows);
             const rolledBackRunIds = runsToRollback.map((run) => run.id);
-            const [nodeRows, turnRows, discardedInlineHandoffRows, discardedPlanRows] =
+            const [nodeRows, requestRows, turnRows, discardedInlineHandoffRows, discardedPlanRows] =
               yield* Effect.all([
                 sql<PayloadRow>`SELECT payload_json FROM orchestration_v2_projection_nodes
             WHERE thread_id = ${threadId} AND ${sql.in(
@@ -8739,6 +8742,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               runsToRollback.map((run) => run.rootNodeId),
             )}
             ORDER BY node_id ASC`,
+                runsToRollback.length === 0
+                  ? Effect.succeed<ReadonlyArray<PayloadRow>>([])
+                  : sql<PayloadRow>`SELECT request.payload_json
+            FROM orchestration_v2_projection_runtime_requests AS request
+            JOIN orchestration_v2_projection_nodes AS node ON node.node_id = request.node_id
+            WHERE request.thread_id = ${threadId} AND request.status = 'pending'
+              AND node.thread_id = ${threadId} AND ${sql.in(
+                "node.run_id",
+                runsToRollback.map((run) => run.id),
+              )}
+            ORDER BY request.runtime_request_id ASC`,
                 sql<PayloadRow>`SELECT payload_json FROM orchestration_v2_projection_provider_turns
             WHERE thread_id = ${threadId} AND (
               provider_thread_id = ${providerThread.id}
@@ -8783,6 +8797,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   : yield* decodeProviderSessionPayload(sessionRows[0].payload_json),
               rolledBackAttemptIds: rolledBackAttempts.map(({ id }) => id),
               rootNodes: yield* decodeRows(decodeNodePayload, threadId)(nodeRows),
+              pendingRuntimeRequests: yield* decodeRows(
+                decodeRuntimeRequestPayload,
+                threadId,
+              )(requestRows),
               providerTurns: yield* decodeRows(decodeProviderTurnPayload, threadId)(turnRows),
               staleCheckpoints: yield* decodeRows(decodeCheckpointPayload, threadId)(staleRows),
             };
