@@ -517,6 +517,19 @@ describe("IssueService", () => {
             writable: true,
           });
         }
+        // Preferring the unreadable project still finds the host through the next one.
+        expect(
+          yield* service.resolveUrl(
+            "https://gitlab.example.com/group/subgroup/project/-/issues/320",
+            "revoked" as ProjectId,
+          ),
+        ).toMatchObject({
+          projectId: "gitlab",
+          host: "ssh.gitlab.example.com",
+          scope: "group/subgroup/project",
+          key: "320",
+          writable: true,
+        });
         // Another repository on that server is read through the project, read-only.
         expect(
           yield* service.resolveUrl(
