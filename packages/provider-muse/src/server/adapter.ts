@@ -265,6 +265,8 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       // Only idle host failures can be retried on this runtime.
       let relaunchable = false;
       let nativeSessionId: string | undefined;
+      let sessionEffort: string | undefined;
+      let sessionEffortUnsupported = false;
       let thread: OrchestrationV2ProviderThread | undefined;
       let hasT3Mcp = false;
       let hasBrowserTools = false;
@@ -1980,6 +1982,8 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             ...session,
             model: result.session.modelId ?? args.modelSelection.model,
           };
+          sessionEffort = undefined;
+          sessionEffortUnsupported = false;
           yield* emit({
             type: "provider_thread.updated",
             driver: MUSE_PROVIDER,
@@ -2150,6 +2154,21 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               turnInput.runtimePolicy.workspace?.extraRoots ?? [],
               (root) => museCanonicalPath(root).pipe(Effect.flatMap(museWorkspaceRoot)),
             );
+            if (effort && effort !== sessionEffort && !sessionEffortUnsupported) {
+              yield* request("session/setReasoningEffort", { reasoningEffort: effort }).pipe(
+                Effect.catch((error) => {
+                  if (
+                    error.payload instanceof MspError &&
+                    (error.payload.code === -32601 || error.payload.kind === "methodNotFound")
+                  ) {
+                    sessionEffortUnsupported = true;
+                    return Effect.void;
+                  }
+                  return Effect.fail(error);
+                }),
+              );
+              sessionEffort = effort;
+            }
             const result = yield* request(
               "turn/start",
               {

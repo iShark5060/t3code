@@ -445,7 +445,7 @@ type MarkdownComponents = {
 };
 
 // react-markdown's defaultUrlTransform: relative URLs, and absolute ones with a safe protocol.
-const SAFE_PROTOCOL = /^(?:https?|ircs?|mailto|xmpp)$/i;
+const SAFE_PROTOCOL = /^(?:https?|ircs?|mailto|tel|xmpp)$/i;
 function safeUrl(value: string): string {
   const colon = value.indexOf(":");
   const before = (character: string) => {
@@ -1835,7 +1835,8 @@ const CHAT_MARKDOWN_COMPONENTS = {
               // Editor links also go over IPC: the desktop popup handler only passes web links.
               // Localhost links too, on every client: the environment's loopback may be another machine's.
               if (
-                (isElectron && (event.altKey || isLocalEditorFileHref(href))) ||
+                (isElectron &&
+                  (event.altKey || isLocalEditorFileHref(href) || /^tel:/i.test(href))) ||
                 loopbackWebPort(href) !== null
               ) {
                 event.preventDefault();
@@ -1861,7 +1862,10 @@ const CHAT_MARKDOWN_COMPONENTS = {
             if (
               event.button !== 1 ||
               !href ||
-              !((isElectron && isLocalEditorFileHref(href)) || loopbackWebPort(href) !== null)
+              !(
+                (isElectron && (isLocalEditorFileHref(href) || /^tel:/i.test(href))) ||
+                loopbackWebPort(href) !== null
+              )
             )
               return;
             event.preventDefault();
