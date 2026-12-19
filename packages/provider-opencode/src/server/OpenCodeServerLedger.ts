@@ -184,6 +184,18 @@ export const make = Effect.fn("OpenCodeServerLedger.make")(function* (input: {
       ),
     );
 
+  // kill(-pgid, 0) still succeeds when the group is only unreaped zombies.
+  const groupStillRunning = (pgid: number) =>
+    !groupExists(pgid)
+      ? Effect.succeed(false)
+      : observeGroup(pgid).pipe(
+          Effect.map(
+            (members) =>
+              members.some((member) => !member.zombie) ||
+              (members.length === 0 && groupExists(pgid)),
+          ),
+        );
+
   const ownerPid = input.ownerPid ?? process.pid;
   const ownerProcess = yield* observe(ownerPid);
   const owner =
@@ -201,7 +213,7 @@ export const make = Effect.fn("OpenCodeServerLedger.make")(function* (input: {
           : (yield* observeGroup(pgid)).filter((candidate) => !candidate.zombie);
       const member = members.find((candidate) => runsServe(candidate, server.args)) ?? members[0];
       if (owner === undefined || member === undefined) {
-        if (groupExists(pgid)) {
+        if (yield* groupStillRunning(pgid)) {
           yield* Effect.logWarning(
             "Could not record an OpenCode server; it will keep running if this server crashes",
             { pid: pgid, port: server.port },
@@ -265,11 +277,12 @@ export const make = Effect.fn("OpenCodeServerLedger.make")(function* (input: {
       port: entry.port,
     });
     signalGroup(entry.pgid, "SIGTERM");
-    for (let attempt = 0; attempt < STOP_POLL_ATTEMPTS && groupExists(entry.pgid); attempt++) {
+    for (let attempt = 0; attempt < STOP_POLL_ATTEMPTS; attempt++) {
+      if (!(yield* groupStillRunning(entry.pgid))) break;
       yield* Effect.sleep(STOP_POLL_INTERVAL);
     }
     // The group never emptied, so its pgid cannot have been reused.
-    if (groupExists(entry.pgid)) signalGroup(entry.pgid, "SIGKILL");
+    if (yield* groupStillRunning(entry.pgid)) signalGroup(entry.pgid, "SIGKILL");
   });
 
   const reapEntry = Effect.fn("OpenCodeServerLedger.reapEntry")(

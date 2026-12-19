@@ -1190,6 +1190,9 @@ it.live("removes a task folder's clean worktrees and keeps the one with uncommit
       expect(yield* fs.readFileString(`${checkout}/notes.txt`)).toBe("untracked\n");
       yield* command(api.path, ["worktree", "unlock", checkout]);
 
+      // Root can still delete a mode-0555 directory, so this stuck-metadata case does not exist there.
+      if (process.getuid?.() === 0) return;
+
       // Git deletes the checkout, then fails on metadata it cannot delete.
       const adminDir = (yield* command(checkout, [
         "rev-parse",

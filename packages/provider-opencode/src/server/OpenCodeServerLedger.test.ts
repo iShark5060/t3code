@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-// oxlint-disable effecttsgo/node-builtin-import -- spawns a real shell process group and reads its stdout lines with readline
+// oxlint-disable effecttsgo/node-builtin-import -- spawns a real shell process group, reads its stdout, and inspects /proc for unreaped zombies
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeReadline from "node:readline";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -22,9 +23,28 @@ const SERVE_ARGS = ["serve", "--hostname=127.0.0.1", "--port=4096"];
 const groupExists = (pgid: number) => {
   try {
     process.kill(-pgid, 0);
-    return true;
   } catch {
     return false;
+  }
+  // kill(-pgid, 0) still succeeds when the group is only unreaped zombies.
+  if (HostProcess.Platform.defaultValue() !== "linux") return true;
+  try {
+    for (const name of NodeFS.readdirSync("/proc")) {
+      if (!/^\d+$/.test(name)) continue;
+      try {
+        const stat = NodeFS.readFileSync(`/proc/${name}/stat`, "utf8");
+        const fields = stat
+          .slice(stat.lastIndexOf(")") + 2)
+          .trim()
+          .split(/\s+/);
+        if (Number(fields[2]) === pgid && fields[0] !== "Z") return true;
+      } catch {
+        // Process exited between readdir and stat.
+      }
+    }
+    return false;
+  } catch {
+    return true;
   }
 };
 

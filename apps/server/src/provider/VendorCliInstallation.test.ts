@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- kill(0) cannot tell a zombie from a live process.
+import * as NodeFS from "node:fs";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -22,6 +24,27 @@ const testLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 
 const isTerminal = (state: ProviderInstallState) =>
   state.phase === "succeeded" || state.phase === "failed" || state.phase === "cancelled";
+
+// kill(0) still succeeds for a zombie until the parent reaps it.
+const processStopped = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return true;
+  }
+  if (HostProcess.Platform.defaultValue() !== "linux") return false;
+  try {
+    const stat = NodeFS.readFileSync(`/proc/${pid}/stat`, "utf8");
+    return (
+      stat
+        .slice(stat.lastIndexOf(")") + 2)
+        .trim()
+        .split(/\s+/)[0] === "Z"
+    );
+  } catch {
+    return true;
+  }
+};
 
 const claudeCli = `#!/bin/sh\nprintf '%s\\n' '2.1.400 (Claude Code)'\n`;
 
@@ -127,7 +150,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("VendorCliInsta
       const cancelled = yield* service.cancel("antigravity", started.operationId!);
       assert.strictEqual(cancelled.phase, "cancelled");
       assert.strictEqual((yield* finished("antigravity", started.operationId)).phase, "cancelled");
-      assert.throws(() => process.kill(pid, 0));
+      assert.isTrue(processStopped(pid));
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 

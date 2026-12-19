@@ -221,9 +221,18 @@ http.createServer((_request, response) => response.end("ok")).listen(Number(args
         expect(run("start").stderr).toBe("");
         pid = JSON.parse(await NodeFSP.readFile(NodePath.join(state, "hub.json"), "utf8")).pid;
         expect(run("stop").status).toBe(0);
+        // kill(0) still succeeds for a zombie until the parent reaps it.
         let running = true;
         try {
           process.kill(pid!, 0);
+          if (HostProcess.Platform.defaultValue() === "linux") {
+            const stat = await NodeFSP.readFile(`/proc/${pid}/stat`, "utf8");
+            running =
+              stat
+                .slice(stat.lastIndexOf(")") + 2)
+                .trim()
+                .split(/\s+/)[0] !== "Z";
+          }
         } catch {
           running = false;
         }

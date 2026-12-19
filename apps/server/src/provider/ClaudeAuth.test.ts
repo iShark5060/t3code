@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- kill(0) cannot tell a zombie from a live process.
+import * as NodeFS from "node:fs";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -19,6 +21,27 @@ import {
 } from "./ClaudeAuth.ts";
 
 const testLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+
+// kill(0) still succeeds for a zombie until the parent reaps it.
+const processStopped = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return true;
+  }
+  if (HostProcess.Platform.defaultValue() !== "linux") return false;
+  try {
+    const stat = NodeFS.readFileSync(`/proc/${pid}/stat`, "utf8");
+    return (
+      stat
+        .slice(stat.lastIndexOf(")") + 2)
+        .trim()
+        .split(/\s+/)[0] === "Z"
+    );
+  } catch {
+    return true;
+  }
+};
 const owner = "session-1";
 const PRINTED_URL = "https://claude.ai/oauth/authorize?abc123";
 const OPENED_URL =
@@ -206,7 +229,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude Code si
       const prompt = yield* waiting;
       const pid = Number((yield* fs.readFileString(`${dir}/pid`)).trim());
       assert.strictEqual((yield* controller.cancel(owner, prompt.flowId!)).phase, "cancelled");
-      assert.throws(() => process.kill(pid, 0));
+      assert.isTrue(processStopped(pid));
       // The stopped CLI may have saved an account, so the provider re-probes.
       assert.strictEqual(changes(), 1);
     }).pipe(Effect.scoped, Effect.provide(testLayer)),

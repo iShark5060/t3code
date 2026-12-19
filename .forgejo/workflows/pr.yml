@@ -48,7 +48,15 @@ jobs:
           node apps/web/node_modules/playwright/cli.js install-deps chromium
 
       - name: Test server
-        run: vp run --filter t3 test
+        env:
+          # Default cache is node_modules/.vite/task-cache, which the next checkout deletes.
+          # /root is the volume build-t3 keeps between jobs.
+          VITE_CACHE_PATH: /root/.cache/t3-vite-task
+        run: |
+          set -euo pipefail
+          mkdir -p "$VITE_CACHE_PATH"
+          # fileParallelism stays off in apps/server. Four processes keep about 6 cores busy.
+          vp run test:cached -- --concurrency 4 apps/server
 
       - name: Test web, desktop, and packages
         run: >-

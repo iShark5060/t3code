@@ -8716,6 +8716,10 @@
   "95f022c48452dc26": "Okänt borttagningsfel i IndexedDB",
   "209af684ae725118": "Okänt markörfel i IndexedDB",
   "3d972ff4e82a7a4a": "Skrivbordsappens säkra lagring är inte tillgänglig i den här systemkontexten.",
+  "f436016603de5782": [["count"], " commit · ", ["weeks"], " weeks"],
+  "c363acb00ce2d559": [["count"], " commits · ", ["weeks"], " weeks"],
+  "2005a3582ac8a45d": ["Offline · ", ["weeks"], " weeks"],
+  "f33d106b5fb83dac": ["Loading · ", ["weeks"], " weeks"],
   "fc37d0dc21caa8aa": [
     "Markerade ",
     [
@@ -11055,6 +11059,12 @@
   "91aadfc843c600de": "Verifiera Google-konto",
   "a2aaca7ff8310186": "Öppna chatt",
   "3a02a2fef4bc8115": "Aktivitet",
+  "0438e13b334d9ae7": "GitHub",
+  "e13c0bdc50ab6cfa": "Forgejo",
+  "432886307e6cbd69": "https://git.example.com",
+  "8bb24f4de28c55f9": "Forgejo address",
+  "d5ee6282b10b639f": "username",
+  "3ec5fb24a1d31358": "Clear",
   "2e3883e61e916493": "bild",
   "ba2e438fdf4bed98": "Verktygsanrop",
   "63765670d612e2c0": [
@@ -22264,6 +22274,7 @@
   "bb73dd0d9c91a45a": "Uppdatera servern för att mappa modeller",
   "00933e00ea3ba26b": "Kunde inte spara. Försök igen.",
   "99a4c3e88fad5453": "Gränser",
+  "110609dba48c3ced": "Limits have not loaded yet.",
   "d62deebbf56a21aa": "Senaste 24 h",
   "31d67745f32ff01e": "7 dagar",
   "034099202926ab1d": "30 dagar",
