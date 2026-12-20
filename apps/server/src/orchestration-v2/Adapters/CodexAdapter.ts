@@ -166,7 +166,10 @@ import {
   shouldPersistProviderEvent,
 } from "../../provider/EventNdjsonLogger.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
-import { resolveCodexLaunchArgs } from "../../provider/codexLaunchArgs.ts";
+import {
+  consumeCodexLaunchArgsOverride,
+  resolveCodexLaunchArgs,
+} from "../../provider/codexLaunchArgs.ts";
 import {
   mergeProviderInstanceEnvironment,
   withVendorCliInstallPath,
@@ -661,6 +664,15 @@ function codexMcpToolOutput(
 const MCP_APP_CAPTURE_TIMEOUT = "20 seconds";
 // Session setup and turn start requests answer promptly; silence this long means a wedged app-server.
 const CODEX_APP_SERVER_REQUEST_DEADLINE = "2 minutes";
+
+class CodexAppServerInitializeTimeoutError extends Schema.TaggedError<CodexAppServerInitializeTimeoutError>()(
+  "CodexAppServerInitializeTimeoutError",
+  {},
+) {
+  override get message() {
+    return `Codex app-server did not answer initialize within ${CODEX_INITIALIZE_TIMEOUT}.`;
+  }
+}
 
 class CodexAppServerUnresponsiveError extends Schema.TaggedError<CodexAppServerUnresponsiveError>()(
   "CodexAppServerUnresponsiveError",
@@ -2428,18 +2440,19 @@ export const createCodexAdapter = Effect.fn("CodexAdapter.createCodexAdapter")(f
     ),
   );
 
+  const { launchArgs, environment: consumedEnv } = consumeCodexLaunchArgsOverride(
+    config.launchArgs,
+    yield* mergeProviderInstanceEnvironment(environment, hostEnvironment),
+  );
   const settings = {
     ...config,
     enabled,
     binaryPath: expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory),
     homePath: homeLayout.effectiveHomePath ?? "",
-    launchArgs: codexHomeLaunchArgs(yield* Path.Path, homeLayout, config.launchArgs),
+    launchArgs: codexHomeLaunchArgs(yield* Path.Path, homeLayout, launchArgs),
   } satisfies CodexSettings;
 
-  const mergedEnvironment = withCodexSqliteHome(
-    homeLayout,
-    yield* mergeProviderInstanceEnvironment(environment, hostEnvironment),
-  );
+  const mergedEnvironment = withCodexSqliteHome(homeLayout, consumedEnv);
   return yield* makeCodexAdapter({
     instanceId,
     settings,
@@ -2651,7 +2664,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     const error = new ProviderAdapter.ProviderAdapterEventStreamError({
                       driver: CODEX_PROVIDER,
                       providerSessionId: input.providerSessionId,
-                      cause: `Codex app-server did not answer initialize within ${CODEX_INITIALIZE_TIMEOUT}.`,
+                      cause: new CodexAppServerInitializeTimeoutError(),
                     });
                     return Ref.set(initializeTimeout, error).pipe(
                       Effect.andThen(Queue.fail(events, error)),
@@ -11677,13 +11690,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
       },
       (effect, input) =>
         effect.pipe(
-          Effect.mapError(
-            (cause) =>
-              new ProviderAdapter.ProviderAdapterOpenSessionError({
-                driver: CODEX_PROVIDER,
-                providerSessionId: input.providerSessionId,
-                cause,
-              }),
+          Effect.mapError((cause) =>
+            ProviderAdapter.isProviderAdapterOpenSessionError(cause)
+              ? cause
+              : new ProviderAdapter.ProviderAdapterOpenSessionError({
+                  driver: CODEX_PROVIDER,
+                  providerSessionId: input.providerSessionId,
+                  cause,
+                }),
           ),
         ),
     ),

@@ -2863,6 +2863,11 @@
   "1519e7e4a83d00bb": "Failed to connect. Reconnecting...",
   "279a88b41264b2ee": "Pull request routing preferences are unavailable on this client.",
   "6321741d2a855181": "This environment does not have a saved connection endpoint.",
+  "d6aa71d561ac0bcd": [
+    "That machine reports the same environment ID as ",
+    ["host"],
+    ", so it can't be added. This happens when one machine's T3 data was copied to another."
+  ],
   "d1e6755c9ba29266": [
     "That address claims to be ",
     ["host"],
@@ -3757,7 +3762,9 @@
       }
     ]
   ],
+  "bf01549bbbaa9ae7": "Goal commands must run as a separate turn.",
   "7ac271fd763812bc": "Queued message",
+  "ae885314e551dcba": "Queued message is still loading.",
   "45fefda8ed839d5d": "Could not synchronize the thread.",
   "da591440b6b0d949": "Could not load earlier activity.",
   "716d2957c562c136": "Work history changed. Retry loading it.",
@@ -6416,6 +6423,7 @@
   "d3a1b1f242b3cb78": ["The file was not found on ", ["machine"], " at ", ["path"], "."],
   "fbeef3b406bf39c9": "Media unavailable",
   "4d4e2fa1517a8cca": "This connection cannot reveal files on this environment.",
+  "abbc562488fc69e4": "This connection cannot open files on this environment.",
   "e466d85b01957916": "Unable to open in browser",
   "c00775d498d71156": "Preview access is unavailable for this client.",
   "054ca52ab294553c": "Unable to open link in browser",
@@ -6530,6 +6538,7 @@
       }
     ]
   ],
+  "fb10ea5b37a38b6b": "Triage",
   "e45dcf348dd8213e": "This connection cannot change threads.",
   "4cf9f622f256004d": "Workspace folder missing",
   "4a57287a5c4bd4c6": "Preparing machine",
@@ -7823,6 +7832,7 @@
   "67869bdb794465ef": "Thread search results",
   "234faf7d865dd9e7": "Couldn't search thread messages",
   "783b07af89f80cc1": "No threads found",
+  "0c17d706b53d9339": ["Threads in ", ["project"], " show under the threads that delegated them"],
   "ca631f58b4dc43da": "No active threads in these projects",
   "90ed733a01d81862": ["No active threads in ", ["project"]],
   "88ebc386a522f422": "No threads in these projects yet",
@@ -8269,7 +8279,11 @@
           [
             "term",
             "select",
-            { "cr": "change request", "mr": "merge request", "other": "pull request" }
+            {
+              "cr": "change request",
+              "mr": "merge request",
+              "other": "pull request"
+            }
           ]
         ],
         "other": [
@@ -8278,7 +8292,11 @@
           [
             "term",
             "select",
-            { "cr": "change requests", "mr": "merge requests", "other": "pull requests" }
+            {
+              "cr": "change requests",
+              "mr": "merge requests",
+              "other": "pull requests"
+            }
           ]
         ]
       }
@@ -13439,7 +13457,17 @@
   "ec4bf0bce12d6b9c": "Linking...",
   "3e42814d5a07cf27": "Link",
   "2fa87a620c5db1e0": "Link pull request",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " wants to merge into ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " wants to merge into ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "Could not save maintainer access",
   "0132728080519974": [
     "Failed to copy ",
@@ -15119,7 +15147,14 @@
   "90084d8fffa782d8": "Linked by you",
   "d7ed527e069220cf": "Created from this thread",
   "8f6d43742110dd63": "Linked by the agent",
-  "a3d03da7c8b9912e": ["linked", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "linked",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "Found in the stack",
   "edd5611a96a67013": "Dismissed",
   "3d6039f3e56f6448": "Waiting for host state",
@@ -15151,10 +15186,24 @@
   "5f029a6440de2840": "Linked items unavailable",
   "f4c3f09d10b451b3": "The thread's environment is not available.",
   "d2645d42c8609ac7": [
-    ["count", "plural", { "one": [["count"], " linked"], "other": [["count"], " linked"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " linked"],
+        "other": [["count"], " linked"]
+      }
+    ]
   ],
   "5b244ccb8a5d771e": [
-    ["count", "plural", { "one": [["count"], " open"], "other": [["count"], " open"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " open"],
+        "other": [["count"], " open"]
+      }
+    ]
   ],
   "106c1bf3308a8c33": "Watching: the agent wakes when checks finish, someone comments, or the branch conflicts",
   "15a560968264b0ed": "Open",
@@ -15845,7 +15894,16 @@
   "e05df18a60c4310e": "Shared policy",
   "1a242d5421628927": "Controls whether background work may run after a subscribed interval fires.",
   "77fdf9a4e5c0285d": "Refresh remote branch status in the background.",
-  "f611fca39aa67e8f": [["count", "plural", { "one": "second", "other": "seconds" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "second",
+        "other": "seconds"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "Provider health interval",
   "bae66b38e31db722": "Refresh provider availability, versions, and auth state. Model catalog updates follow Provider update checks.",
   "4105164e21ea3baf": "Host power monitor",
@@ -19609,8 +19667,6 @@
   "63bd95277a1e654f": "Same time as an option above",
   "82d83c6a4bb63a77": ["Snooze option ", ["number"]],
   "278d44d3935722d1": ["Remove snooze option ", ["number"]],
-  "2ac620aaa9462e5e": "Menus offer only Custom…",
-  "ae45aa87831dc0de": ["Menu now: ", ["options"]],
   "ddeef0c04500cfb2": "When",
   "826fef78c75deb51": "at",
   "f2fa64d0e10aef83": "Time",
@@ -21552,6 +21608,22 @@
       }
     ]
   ],
+  "7ee4efd747c4e7d4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          ["count"],
+          " waiting on an approval will not resume: its approval will be cancelled."
+        ],
+        "other": [
+          ["count"],
+          " waiting on approvals will not resume: their approvals will be cancelled."
+        ]
+      }
+    ]
+  ],
   "14eb31f3eb6dda11": "Update",
   "c8bac68c57d8335f": [
     "Servers to",
@@ -23441,8 +23513,23 @@
   "a0a40e4f3b7652dd": [["label"], " entries"],
   "6bfbb7478e35f0f6": "dictionary",
   "08af79b31299d04c": [
-    { "i": 1, "v": "v" },
-    { "t": "span", "i": 2, "c": [" ", "via", " ", { "i": 3, "v": "v" }] }
+    {
+      "i": 1,
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " ",
+        "via",
+        " ",
+        {
+          "i": 3,
+          "v": "v"
+        }
+      ]
+    }
   ],
   "1d39176684bf17b3": "Couldn't insert skill instructions. Choose a complete, readable local skill file.",
   "c626556267b04869": "Dictation wasn’t sent. Secure or remove the keys in the original draft, then send again.",
@@ -23466,11 +23553,21 @@
     " owner in Source control settings."
   ],
   "a21254b9f28477f8": [["label"], " account for ", ["repository"]],
-  "ee6b90e6f14ca6b5": ["Default (", { "t": "RedactedLogin", "i": 1 }, ")"],
+  "ee6b90e6f14ca6b5": [
+    "Default (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
   "affaa9baf4210546": "Default",
   "9074ac3bf0bf490a": [
     "This login is no longer signed in, so ",
-    { "i": 1, "v": "v" },
+    {
+      "i": 1,
+      "v": "v"
+    },
     " uses the default account."
   ],
   "4e1b110c75783939": "Clear override",

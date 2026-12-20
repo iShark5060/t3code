@@ -1,4 +1,7 @@
-import { trimOptionalString as trimmed } from "@t3tools/source-control-core/server/pullRequestUtils";
+import {
+  nonEmptyOptionalString,
+  trimOptionalString as trimmed,
+} from "@t3tools/source-control-core/server/pullRequestUtils";
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
 import * as Result from "effect/Result";
@@ -1571,12 +1574,12 @@ function toReviewThreadEntries(
 ) {
   const threadNodes = nodesOf(threads);
   const entries = threadNodes.flatMap((thread): ReadonlyArray<GitHubReviewThreadEntry> => {
-    const path = thread.path || null;
+    const path = nonEmptyOptionalString(thread.path);
     const id = trimmed(thread.id);
     const loaded = nodesOf(thread.comments);
     // Hidden comments are left out, as in `toComments`; a thread with none left is dropped.
     const comments = loaded.filter((comment) => !comment.isMinimized);
-    if (path === null || id === null || comments.length === 0) return [];
+    if (!path || !id || (!comments.length && !thread.comments.pageInfo.hasNextPage)) return [];
     return [
       {
         thread: {

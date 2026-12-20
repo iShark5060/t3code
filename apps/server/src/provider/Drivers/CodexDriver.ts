@@ -44,7 +44,7 @@ import {
   shouldRefreshCodexProviderOnInterval,
   withCodexAppServerClient,
 } from "../CodexProvider.ts";
-import { resolveCodexLaunchArgs } from "../codexLaunchArgs.ts";
+import { consumeCodexLaunchArgsOverride, resolveCodexLaunchArgs } from "../codexLaunchArgs.ts";
 import {
   watchDirectoryEntry,
   watchDirectoryReplacements,
@@ -231,9 +231,13 @@ export const CodexDriver: ProviderDriver<
     const installation = yield* CodexInstallation.CodexInstallation;
     const modelCatalog = yield* ModelCatalog.ModelCatalog;
     const currentCatalog = modelCatalog.current(DRIVER_KIND);
-    const instanceEnv = yield* withVendorCliInstallPath(
-      yield* mergeProviderInstanceEnvironment(environment, yield* HostProcess.Environment),
+    const { launchArgs, environment: consumedEnv } = consumeCodexLaunchArgsOverride(
+      config.launchArgs,
+      yield* withVendorCliInstallPath(
+        yield* mergeProviderInstanceEnvironment(environment, yield* HostProcess.Environment),
+      ),
     );
+    const instanceEnv = consumedEnv;
     const environmentHome = instanceEnv.CODEX_HOME;
     const homeConfig =
       !config.homePath.trim() && environmentHome?.trim()
@@ -274,7 +278,7 @@ export const CodexDriver: ProviderDriver<
       enabled,
       binaryPath: expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory),
       homePath: homeLayout.effectiveHomePath ?? "",
-      launchArgs: codexHomeLaunchArgs(pathService, homeLayout, config.launchArgs),
+      launchArgs: codexHomeLaunchArgs(pathService, homeLayout, launchArgs),
     } satisfies CodexSettings;
     const resolveInstallation = yield* makeCachedProviderMaintenanceResolution(
       resolveProviderMaintenanceCapabilitiesEffect(

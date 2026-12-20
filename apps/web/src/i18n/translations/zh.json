@@ -2505,6 +2505,11 @@
   "1519e7e4a83d00bb": "连接失败，正在重新连接…",
   "279a88b41264b2ee": "此客户端无法使用 pull request 路由偏好设置。",
   "6321741d2a855181": "此环境没有已保存的连接端点。",
+  "d6aa71d561ac0bcd": [
+    "That machine reports the same environment ID as ",
+    ["host"],
+    ", so it can't be added. This happens when one machine's T3 data was copied to another."
+  ],
   "d1e6755c9ba29266": ["该地址标识为已保存的 ", ["host"], "。请在该环境的设置中将其添加为路由。"],
   "dbd54874f8c4c135": "路由顺序必须包含每条已保存的路由，且不能重复。",
   "35ae3cbd471897be": ["连接配置 ", ["connectionId"], " 不是 Bearer 连接。"],
@@ -3326,7 +3331,9 @@
       }
     ]
   ],
+  "bf01549bbbaa9ae7": "Goal commands must run as a separate turn.",
   "7ac271fd763812bc": "排队消息",
+  "ae885314e551dcba": "Queued message is still loading.",
   "45fefda8ed839d5d": "无法同步会话。",
   "da591440b6b0d949": "无法加载更早的活动。",
   "716d2957c562c136": "工作记录已变化。请重新加载。",
@@ -5418,6 +5425,7 @@
   "b8b564f4038a8c82": [["days"], " 天 ", ["hours"], " 小时"],
   "f721d8b0131c9d36": [["label"], " · 剩余 ", ["count"], " 个 · ", ["expires"], " 后过期"],
   "14ee7ef93475b6cf": [["label"], " · 剩余 ", ["count"], " 次"],
+  "67c807957d43f2a9": "can't be used yet",
   "f9caec72d5132aad": "使用",
   "ba8e8fdf3b1af88d": [["label"], "：", ["description"], " 此操作无法撤销。"],
   "749971a0806cfceb": "没有已累积的重置额度",
@@ -5923,6 +5931,7 @@
   "d3a1b1f242b3cb78": ["在 ", ["machine"], " 的 ", ["path"], " 未找到该文件。"],
   "fbeef3b406bf39c9": "媒体不可用",
   "4d4e2fa1517a8cca": "此连接无法在这个环境中显示文件。",
+  "abbc562488fc69e4": "此连接无法在此环境中打开文件。",
   "e466d85b01957916": "无法在浏览器中打开",
   "c00775d498d71156": "此客户端无法使用预览。",
   "054ca52ab294553c": "无法在浏览器中打开链接",
@@ -6035,6 +6044,7 @@
       }
     ]
   ],
+  "fb10ea5b37a38b6b": "Triage",
   "e45dcf348dd8213e": "此连接无法修改会话。",
   "4cf9f622f256004d": "找不到工作区文件夹",
   "4a57287a5c4bd4c6": "正在准备机器",
@@ -7300,6 +7310,7 @@
   "67869bdb794465ef": "会话搜索结果",
   "234faf7d865dd9e7": "无法搜索会话消息",
   "783b07af89f80cc1": "未找到会话",
+  "0c17d706b53d9339": ["Threads in ", ["project"], " show under the threads that delegated them"],
   "ca631f58b4dc43da": "这些项目中没有活跃会话",
   "90ed733a01d81862": [["project"], " 中没有活跃会话"],
   "88ebc386a522f422": "这些项目中暂无会话",
@@ -7674,7 +7685,11 @@
           [
             "term",
             "select",
-            { "cr": "change request", "mr": "merge request", "other": "pull request" }
+            {
+              "cr": "change request",
+              "mr": "merge request",
+              "other": "pull request"
+            }
           ]
         ]
       }
@@ -7920,6 +7935,7 @@
   "37217296b2d03faf": "移至项目…",
   "73b1134b02efda15": "在另一台机器上继续…",
   "be9c6f9e4e9bd781": "转换为项目",
+  "71d6b85f86f3fc7f": ["Continue on ", ["machine"], "…"],
   "662e3aee2fab6995": "自动标为已搞定",
   "b342eb56e62beedd": "跟随设置",
   "8f769eaef1b7d7e8": "从不",
@@ -9153,6 +9169,7 @@
   "a5d211c810f56b07": "拒绝",
   "481373fbd4042755": "只有在这里拥有访问管理权限的连接才能处理此请求。",
   "474774458cbb272c": "地址",
+  "0476e6727f6abe67": "That address is not an http or https address.",
   "89a68ae66d9266dc": "此应用没有其他机器可访问的本机地址。请输入其 https 或 Tailscale 地址。",
   "890d9af4a3637219": [
     "此应用没有可供其他机器访问的 ",
@@ -9948,6 +9965,7 @@
   "ad21c43bec138cbf": ["无法将会话移至 ", ["machine"]],
   "eb1ec0903b8ed338": "这台机器没有已关联的机器。",
   "36b67972144524cb": "在设置中关联一台",
+  "539eb895fa7e7f0f": [["machine"], " can't take this thread now. Pick another machine."],
   "6984eaf8ef935d1e": "移动会话",
   "66e4b3e778f6dc5b": ["移至 ", ["machine"]],
   "5c22704c8f35eb62": "在另一台机器上继续",
@@ -12639,7 +12657,17 @@
   "ec4bf0bce12d6b9c": "正在关联…",
   "3e42814d5a07cf27": "关联",
   "2fa87a620c5db1e0": "关联 PR",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " 想要合并到 ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 想要合并到 ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "无法保存维护者权限",
   "0132728080519974": [
     "复制 ",
@@ -13992,6 +14020,7 @@
     ]
   ],
   "eba79691ca074ef8": "无",
+  "46391a4ebd801f7a": "Some labels couldn't be loaded",
   "774b2047d6fe4a53": "检查详情已过期。",
   "fa7305d81d40046f": "刷新",
   "406bfbc6b51dda02": "未报告任何检查。",
@@ -14194,7 +14223,14 @@
   "90084d8fffa782d8": "由你关联",
   "d7ed527e069220cf": "从本会话创建",
   "8f6d43742110dd63": "由智能体关联",
-  "a3d03da7c8b9912e": ["关联于", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "关联于",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "在堆叠中发现",
   "edd5611a96a67013": "已忽略",
   "3d6039f3e56f6448": "等待托管平台状态",
@@ -14220,8 +14256,24 @@
   "4b45e056cfaefaf6": "从会话中忽略",
   "5f029a6440de2840": "已关联项不可用",
   "f4c3f09d10b451b3": "此会话的环境不可用。",
-  "d2645d42c8609ac7": [["count", "plural", { "other": ["已关联 ", ["count"], " 个"] }]],
-  "5b244ccb8a5d771e": [["count", "plural", { "other": [["count"], " 个开放"] }]],
+  "d2645d42c8609ac7": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["已关联 ", ["count"], " 个"]
+      }
+    ]
+  ],
+  "5b244ccb8a5d771e": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 个开放"]
+      }
+    ]
+  ],
   "106c1bf3308a8c33": "关注中：检查完成、有人评论或分支出现冲突时，智能体会被唤醒",
   "15a560968264b0ed": "打开",
   "a4e0e1e0bad3dcd8": "没有已关联的 PR",
@@ -14865,7 +14917,15 @@
   "e05df18a60c4310e": "共享策略",
   "1a242d5421628927": "控制后台任务达到设定间隔后是否允许运行。",
   "77fdf9a4e5c0285d": "在后台刷新远程分支状态。",
-  "f611fca39aa67e8f": [["count", "plural", { "other": "秒" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "other": "秒"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "提供方状态检查间隔",
   "bae66b38e31db722": "刷新提供方的可用状态、版本和认证状态。模型目录是否更新取决于“提供方更新检查”设置。",
   "4105164e21ea3baf": "主机电源监测",
@@ -18511,8 +18571,6 @@
   "63bd95277a1e654f": "与上方选项时间相同",
   "82d83c6a4bb63a77": ["稍后处理选项 ", ["number"]],
   "278d44d3935722d1": ["移除稍后处理选项 ", ["number"]],
-  "2ac620aaa9462e5e": "菜单仅提供“自定义…”选项",
-  "ae45aa87831dc0de": ["当前菜单：", ["options"]],
   "ddeef0c04500cfb2": "何时再处理",
   "826fef78c75deb51": "时间",
   "f2fa64d0e10aef83": "时间",
@@ -20376,6 +20434,22 @@
       }
     ]
   ],
+  "7ee4efd747c4e7d4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          ["count"],
+          " waiting on an approval will not resume: its approval will be cancelled."
+        ],
+        "other": [
+          ["count"],
+          " waiting on approvals will not resume: their approvals will be cancelled."
+        ]
+      }
+    ]
+  ],
   "14eb31f3eb6dda11": "更新",
   "c8bac68c57d8335f": [
     "服务器更新至",
@@ -22019,8 +22093,24 @@
   "f98a3eced4876b0c": "娱乐与生活",
   "99787fcc8906b220": "表情",
   "9f218771174cc38d": "字母图标",
-  "d181b3bad4079daa": [["count", "plural", { "other": ["已撰写 ", ["count"], " 份 T3 反馈"] }]],
-  "e7c9da1231bedb7a": [["count", "plural", { "other": ["尝试撰写 ", ["count"], " 份 T3 反馈"] }]],
+  "d181b3bad4079daa": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["已撰写 ", ["count"], " 份 T3 反馈"]
+      }
+    ]
+  ],
+  "e7c9da1231bedb7a": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试撰写 ", ["count"], " 份 T3 反馈"]
+      }
+    ]
+  ],
   "99d5c1ebf7b55fa5": [
     [
       "status",
@@ -22035,8 +22125,24 @@
       }
     ]
   ],
-  "7691b8f075264bbf": [["count", "plural", { "other": ["已搜索 T3 工具 ", ["count"], " 次"] }]],
-  "8da6d26f2524bdc3": [["count", "plural", { "other": ["尝试搜索 T3 工具 ", ["count"], " 次"] }]],
+  "7691b8f075264bbf": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["已搜索 T3 工具 ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "8da6d26f2524bdc3": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试搜索 T3 工具 ", ["count"], " 次"]
+      }
+    ]
+  ],
   "0bbbf11cb77ddc50": [
     [
       "status",
@@ -22110,8 +22216,22 @@
   "a0a40e4f3b7652dd": [["label"], "条目"],
   "6bfbb7478e35f0f6": "词典",
   "08af79b31299d04c": [
-    { "i": 1, "v": "v" },
-    { "t": "span", "i": 2, "c": ["（经由 ", { "i": 3, "v": "v" }, "）"] }
+    {
+      "i": 1,
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        "（经由 ",
+        {
+          "i": 3,
+          "v": "v"
+        },
+        "）"
+      ]
+    }
   ],
   "1d39176684bf17b3": "无法插入技能说明。请选择完整且可读的本地技能文件。",
   "c626556267b04869": "听写内容未发送。请先安全保存或移除原草稿中的密钥，然后重新发送。",
@@ -22135,9 +22255,23 @@
     " 所有者的设置。"
   ],
   "a21254b9f28477f8": [["repository"], " 使用的 ", ["label"], " 账户"],
-  "ee6b90e6f14ca6b5": ["默认（", { "t": "RedactedLogin", "i": 1 }, "）"],
+  "ee6b90e6f14ca6b5": [
+    "默认（",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    "）"
+  ],
   "affaa9baf4210546": "默认",
-  "9074ac3bf0bf490a": ["此登录账户已不再登录，因此 ", { "i": 1, "v": "v" }, " 使用默认账户。"],
+  "9074ac3bf0bf490a": [
+    "此登录账户已不再登录，因此 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 使用默认账户。"
+  ],
   "4e1b110c75783939": "清除覆盖",
   "8c55d525001ecbb6": "仓库所有者",
   "4e15e440ba9dc3f5": "仓库",

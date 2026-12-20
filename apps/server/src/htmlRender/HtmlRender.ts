@@ -125,12 +125,25 @@ export class HtmlRenderViewportHeightError extends Schema.TaggedError<HtmlRender
 }
 
 // Check stylesheets, style attributes, and scripts (which may write either); skip comments whole.
+// End tags are consumed whole so a `<` in their attributes does not open a tag.
 // Consume unclosed comments, tags, or quotes through EOF to keep every pattern linear.
 // A start tag's attributes, where a quoted value may hold `>`, as in `media="(width > 400px)"`.
 const TAG_BODY = String.raw`(?:=[\t\n\f\r ]*(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s>]*)|[^>])*`;
+const TEXT_TAG_BODY = String.raw`(?:=[\t\n\f\r ]*(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s>]*)|/(?!>)|[^>/])*`;
 const HTML_CSS_SOURCE = new RegExp(
-  String.raw`<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<script(?=[\s/>])(${TAG_BODY})(?:>|$)([\s\S]*?)(?:<\/script\s*>|$)|<style(?=[\s/>])${TAG_BODY}(?:>|$)([\s\S]*?)(?:<\/style\s*>|$)|<[a-z](${TAG_BODY})`,
+  String.raw`<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<\?[^>]*(?:>|$)|<!\[(CDATA)\[|<![^>]*(?:>|$)` +
+    String.raw`|<script(?=[\s/>])(${TAG_BODY})(?:>|$)([\s\S]*?)(?:<\/script\s*>|$)` +
+    String.raw`|<style(?=[\s/>])${TAG_BODY}(?:>|$)([\s\S]*?)(?:<\/style\s*>|$)` +
+    String.raw`|</([a-z][^\t\n\f\r />]*)${TAG_BODY}(?:>|$)` +
+    String.raw`|<([a-z][^\t\n\f\r />]*)(${TEXT_TAG_BODY})(\/?)(?:>|$)`,
   "gi",
+);
+// Text-only elements whose body the browser never parses as markup in HTML content.
+const HTML_TEXT_END_PATTERNS = new Map(
+  ["textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript"].map((tag) => [
+    tag,
+    new RegExp(String.raw`</${tag}(?=[\t\n\f\r />])${TAG_BODY}(?:>|$)`, "gi"),
+  ]),
 );
 // Inside a tag, skip other attributes' quoted values, such as a title that mentions style=.
 // A quote opens a value only right after `=`; an unquoted value such as `it's` or `a="b` runs to a space.
@@ -181,15 +194,55 @@ const findInScript = (script: string) => {
   return undefined;
 };
 
+// Inside inline SVG or MathML a textarea or title body is markup, so it is checked like any other.
+// Leaving foreign content only on its own end tag errs towards checking more.
 const rejectViewportHeight = (html: string) => {
-  for (const [, scriptTag, script, sheet, tag] of html.matchAll(HTML_CSS_SOURCE)) {
+  const pattern = new RegExp(HTML_CSS_SOURCE.source, HTML_CSS_SOURCE.flags);
+  const foreign: Array<string> = [];
+  // HTML content nested in SVG ends a `<![CDATA[` at the first `>`, so its body is still checked;
+  // it only stops tags from changing the scanner's state.
+  let cdataEnd = -1;
+  for (let match = pattern.exec(html); match !== null; match = pattern.exec(html)) {
+    const [, cdata, scriptTag, script, sheet, closeTag, tagName, tagAttributes, selfClosing] =
+      match;
+    const inCdata = match.index < cdataEnd;
+    if (cdata !== undefined) {
+      if (inCdata) continue;
+      if (cdata === "CDATA" && foreign.length > 0) {
+        const endIndex = html.indexOf("]]>", pattern.lastIndex);
+        cdataEnd = endIndex === -1 ? html.length : endIndex;
+        continue;
+      }
+      const endIndex = html.indexOf(">", pattern.lastIndex);
+      if (endIndex === -1) break;
+      pattern.lastIndex = endIndex + 1;
+      continue;
+    }
+    if (closeTag !== undefined) {
+      const index = foreign.lastIndexOf(closeTag.toLowerCase());
+      if (index !== -1 && !inCdata) foreign.length = index;
+      continue;
+    }
     const found =
       script !== undefined
         ? (findInStyleAttributes(scriptTag ?? "") ?? findInScript(script))
-        : tag !== undefined
-          ? findInStyleAttributes(tag)
+        : tagAttributes !== undefined
+          ? findInStyleAttributes(tagAttributes)
           : findInCss(sheet ?? "");
     if (found !== undefined) return Effect.fail(new HtmlRenderViewportHeightError({ found }));
+    const tag = tagName?.toLowerCase();
+    if (tag === undefined || inCdata) continue;
+    if (tag === "svg" || tag === "math") {
+      if (!selfClosing) foreign.push(tag);
+      continue;
+    }
+    if (foreign.length > 0) continue;
+    if (tag === "plaintext") break;
+    const endPattern = HTML_TEXT_END_PATTERNS.get(tag);
+    if (endPattern === undefined) continue;
+    endPattern.lastIndex = pattern.lastIndex;
+    if (endPattern.exec(html) === null) break;
+    pattern.lastIndex = endPattern.lastIndex;
   }
   return Effect.void;
 };

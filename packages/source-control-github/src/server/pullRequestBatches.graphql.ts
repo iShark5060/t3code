@@ -479,7 +479,7 @@ export const PullRequestWatchFingerprintRepositoryPullRequestPullRequest = Schem
   mergeStateStatus: GraphQL.enumLiterals(Shared.MergeStateStatus.literals),
   /** Identifies the date and time when the object was last updated. */
   updatedAt: Shared.DateTime,
-  /** The number of comments on this pull request, or null when the host omitted it. */
+  /** Returns a count of how many comments this pull request has received. */
   totalCommentsCount: Schema.NullOr(Shared.Int),
   /** Identifies the oid of the head ref associated with the pull request, even if the ref has been deleted. */
   headRefOid: Shared.GitObjectID,

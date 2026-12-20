@@ -228,7 +228,6 @@ import {
   resolveSidebarReorderableThreadKeys,
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
-  shouldNavigateAfterThreadPark,
   sidebarListItemId,
   sidebarThreadKeyAtY,
   useSnoozeWakeClock,
@@ -1905,6 +1904,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return thread &&
               !settledKeys.has(key) &&
               !snoozedKeys.has(key) &&
+              !settlingThreadKeysRef.current.has(key) &&
+              !snoozingThreadKeysRef.current.has(key) &&
               !coParkingKeys?.has(key)
               ? [scopeThreadRef(thread.environmentId, thread.id)]
               : [];
@@ -1935,11 +1936,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (settlingThreadKeysRef.current.has(threadKey)) return;
       settlingThreadKeysRef.current.add(threadKey);
       const navigateAfterSettle = planForwardNavigation(threadKey, opts.coSettlingKeys);
-      if (navigateAfterSettle) departRouteThread(threadKey);
+      if (navigateAfterSettle) {
+        departRouteThread(threadKey);
+        navigateAfterSettle();
+      }
       const result = await settleThread(threadRef);
       settlingThreadKeysRef.current.delete(threadKey);
       if (result._tag === "Failure") {
         stayOnRouteThread(threadKey);
+        if (navigateAfterSettle) navigateToThread(threadRef);
         if (!isAtomCommandInterrupted(result)) {
           const error = squashAtomCommandFailure(result);
           toastManager.add(
@@ -1952,19 +1957,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
         return;
       }
-      if (
-        shouldNavigateAfterThreadPark({
-          threadKey,
-          currentThreadKey: readRouteThreadKey(router),
-          action: "settle",
-          now: new Date().toISOString(),
-          thread: readThreadShell(threadRef),
-        })
-      ) {
-        navigateAfterSettle?.();
-      } else {
-        stayOnRouteThread(threadKey);
-      }
+      stayOnRouteThread(threadKey);
     })();
   };
   const attemptSettleStable = useStableCallback(attemptSettle);
@@ -2864,22 +2857,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         case "settle": {
           settlingThreadKeysRef.current.add(activeKey);
           const navigateAfterSettle = planForwardNavigation(activeKey);
-          if (navigateAfterSettle) departRouteThread(activeKey);
+          if (navigateAfterSettle) {
+            departRouteThread(activeKey);
+            navigateAfterSettle();
+          }
           const settled = await run(settleThread(threadRef), gt`Failed to settle thread`).finally(
             () => settlingThreadKeysRef.current.delete(activeKey),
           );
-          if (
-            settled &&
-            shouldNavigateAfterThreadPark({
-              threadKey: activeKey,
-              currentThreadKey: readRouteThreadKey(router),
-              action: "settle",
-              now: new Date().toISOString(),
-              thread: readThreadShell(threadRef),
-            })
-          )
-            navigateAfterSettle?.();
-          else stayOnRouteThread(activeKey);
+          if (!settled && navigateAfterSettle) navigateToThread(threadRef);
+          stayOnRouteThread(activeKey);
           return;
         }
         case "move-active":
@@ -2953,28 +2939,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     }
     snoozingThreadKeysRef.current.add(threadKey);
     const navigateAfterSnooze = planForwardNavigation(threadKey, opts.coSnoozingKeys);
-    if (navigateAfterSnooze) departRouteThread(threadKey);
+    if (navigateAfterSnooze) {
+      departRouteThread(threadKey);
+      navigateAfterSnooze();
+    }
     const result = await snoozeThread(threadRef, preset.snoozedUntil);
     snoozingThreadKeysRef.current.delete(threadKey);
     if (result._tag === "Failure") {
       stayOnRouteThread(threadKey);
+      if (navigateAfterSnooze) navigateToThread(threadRef);
       return isAtomCommandInterrupted(result)
         ? ({ status: "interrupted" } as const)
         : ({ status: "failure", error: squashAtomCommandFailure(result) } as const);
     }
-    if (
-      shouldNavigateAfterThreadPark({
-        threadKey,
-        currentThreadKey: readRouteThreadKey(router),
-        action: "snooze",
-        now: new Date().toISOString(),
-        thread: readThreadShell(threadRef),
-      })
-    ) {
-      navigateAfterSnooze?.();
-    } else {
-      stayOnRouteThread(threadKey);
-    }
+    stayOnRouteThread(threadKey);
     return { status: "success" } as const;
   };
   const attemptSnooze = useStableCallback(

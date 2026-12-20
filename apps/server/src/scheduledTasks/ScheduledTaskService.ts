@@ -1480,6 +1480,14 @@ export const layer = Layer.effect(
             );
             return { task: active, threadId: null, dispatchFailed: false };
           }
+          if (
+            yield* waitsForUsageLimitReset(threadId, startedAt).pipe(
+              Effect.orElseSucceed(() => false),
+            )
+          ) {
+            yield* rescheduleMissedRun(active, startedAt, "thread waits for its usage limit reset");
+            return { task: active, threadId: null, dispatchFailed: false };
+          }
         }
         // Run now and webhook deliveries are explicit requests, so only timed runs check first.
         if (trigger === "scheduled" && active.gateScript !== undefined) {
@@ -1765,6 +1773,24 @@ export const layer = Layer.effect(
             : Effect.void,
       );
     });
+
+    // Each send would start a turn that fails on the limit and notifies the user again.
+    // Another account on the thread, or a passed reset, lets the next occurrence send.
+    const waitsForUsageLimitReset = Effect.fn("ScheduledTaskService.waitsForUsageLimitReset")(
+      function* (threadId: ThreadId, now: DateTime.DateTime) {
+        const shell = yield* threadManagement.getThreadShell(threadId);
+        if (
+          shell?.status !== "failed" ||
+          shell.lastErrorClass !== "usage_limit" ||
+          shell.latestRunId === null ||
+          !(Date.parse(shell.usageLimitResetAt ?? "") > DateTime.toEpochMillis(now))
+        )
+          return false;
+        const { runs } = yield* threadManagement.getThreadRecords(threadId, ["runs"]);
+        const limited = runs.find((run) => run.id === shell.latestRunId);
+        return limited?.providerInstanceId === shell.modelSelection.instanceId;
+      },
+    );
 
     const rescheduleMissedRun = Effect.fn("ScheduledTaskService.rescheduleMissedRun")(function* (
       task: ScheduledTask,

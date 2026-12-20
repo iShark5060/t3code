@@ -7,6 +7,10 @@ import {
 } from "./commandLabel.ts";
 
 describe("commandProgramName", () => {
+  it("strips a continuation after a quoted expansion", () => {
+    expect(commandProgramName('x="$(echo \'"\')" \\\ngit status')).toBe("git");
+  });
+
   it.each([
     ['bash -euo pipefail -c "ls -la"', "ls"],
     ["bash -oe pipefail -c 'git status'", "git"],
@@ -37,6 +41,7 @@ describe("commandProgramName", () => {
     ["zsh -O -c 'git status'", "git"],
     // zsh's `--emulate` takes the emulation mode as the next word
     ["zsh --emulate sh -c 'git status'", "git"],
+    ["bash -n +n -c 'printf SHOULD_RUN'", "printf"],
   ])("unwraps shell scripts without executing them: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });
@@ -51,6 +56,8 @@ describe("commandProgramName", () => {
     ["&'C:\\tools\\run.exe' -Release", "run.exe"],
     // a backtick is literal inside PowerShell single quotes
     ["&'C:\\tools\\my`tool.exe' -Release", "my`tool.exe"],
+    ["bash -nc 'printf SHOULD_NOT_RUN'", "bash"],
+    ["zsh +o exec -c 'printf SHOULD_NOT_RUN'", "zsh"],
   ])("preserves ordinary programs and actual shell launches: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });
@@ -183,7 +190,36 @@ describe("commandDisplayText with shell option terminators", () => {
     ],
     ["bash -c `cat script.sh`", "bash -c `cat script.sh`"],
     ["bash -c '$(printf x); `printf y`'", "$(printf x); `printf y`"],
+    ["bash -o noexec -c 'printf SHOULD_NOT_RUN'", "bash -o noexec -c 'printf SHOULD_NOT_RUN'"],
+    ["zsh --no-exec -c 'printf SHOULD_NOT_RUN'", "zsh --no-exec -c 'printf SHOULD_NOT_RUN'"],
+    ["bash -n +n -c 'printf SHOULD_RUN'", "printf SHOULD_RUN"],
+    ["zsh -n -o exec -c 'printf SHOULD_RUN'", "printf SHOULD_RUN"],
+    ["zsh -n -o _EXEC_ -c 'printf SHOULD_RUN'", "printf SHOULD_RUN"],
+    ["zsh -oextendedglob -c 'printf SHOULD_RUN'", "printf SHOULD_RUN"],
+    ["zsh -onoexec -c 'printf SHOULD_NOT_RUN'", "zsh -onoexec -c 'printf SHOULD_NOT_RUN'"],
   ])("shows %j as %j", (input, expected) => {
+    expect(commandDisplayText(input)).toBe(expected);
+  });
+});
+
+describe("commandDisplayText with line continuations", () => {
+  it("preserves a literal continuation inside a quoted expansion", () => {
+    expect(commandDisplayText("bash -c \"echo ${x:-'a\\\nb'}\"")).toBe("echo ${x:-'a\\\nb'}");
+  });
+
+  it("strips a continuation after a quoted expansion", () => {
+    expect(commandDisplayText('bash -c "echo ${HOME} A\\\nB"')).toBe("echo ${HOME} AB");
+  });
+
+  it("strips a continuation after a joined heredoc delimiter", () => {
+    expect(commandDisplayText('bash -c "cat <<EOF\na\nEO\\\nF\n"')).toBe("cat <<EOF\na\nEOF");
+  });
+
+  it.each([
+    ['bash -c "cat <<EO\\\nF\nhel\\\nlo\nEOF\n"', "cat <<EOF\nhello\nEOF"],
+    ['bash -c "cat <<\\\n EOF\nhello\nEOF\n"', "cat << EOF\nhello\nEOF"],
+    ['bash -c "cat <<\\"EO\\\nF\\"\nhello\nEOF\n"', 'cat <<"EOF"\nhello\nEOF'],
+  ])("unwraps a heredoc with a continued delimiter word: %j", (input, expected) => {
     expect(commandDisplayText(input)).toBe(expected);
   });
 });

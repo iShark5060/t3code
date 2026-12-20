@@ -15,6 +15,8 @@ import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
+import { splitServerUrl } from "../serverUrl.ts";
+
 import {
   EXECUTION_ENDS,
   imagePreviewMime,
@@ -203,9 +205,10 @@ export const make: Effect.Effect<OpenCode2Client["Service"], never, HttpClient.H
     const httpClient = yield* HttpClient.HttpClient;
     const paths = yield* Path.Path.pipe(Effect.provide(Path.layer));
     return OpenCode2Client.of({
-      connect: Effect.fn("OpenCode2Client.connect")(function ({ baseUrl, password }) {
+      connect: Effect.fn("OpenCode2Client.connect")(function ({ baseUrl: configured, password }) {
+        const { baseUrl, query } = splitServerUrl(configured);
         const authenticated = HttpClient.mapRequest(
-          httpClient,
+          HttpClient.mapRequest(httpClient, HttpClientRequest.appendUrlParams(query)),
           HttpClientRequest.setHeader("Authorization", basicAuthorization(password)),
         );
         const clientOver = (http: HttpClient.HttpClient) =>

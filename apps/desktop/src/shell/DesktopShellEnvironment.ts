@@ -2,6 +2,7 @@ import { DesktopShellEnvironmentSnapshot, ShellEnvironmentPatch } from "@t3tools
 import {
   applyShellEnvironment,
   buildEnvironmentCaptureCommand,
+  extractEnvironmentValues,
   listExistingPosixCliDirs,
   listLoginShellCandidates,
   mergePathValues,
@@ -259,27 +260,7 @@ const captureWindowsEnvironmentCommand = (names: ReadonlyArray<string>) =>
     }),
   ].join("; ");
 
-const extractEnvironment = (output: string, names: ReadonlyArray<string>): EnvironmentPatch => {
-  const environment: EnvironmentPatch = {};
-
-  for (const name of names) {
-    const start = output.indexOf(startMarker(name));
-    if (start === -1) continue;
-
-    const valueStart = start + startMarker(name).length;
-    const endLine = new RegExp(`\\r?\\n${endMarker(name)}(?=\\r?\\n|$)`, "g");
-    endLine.lastIndex = valueStart;
-    const endMatch = endLine.exec(output);
-    if (endMatch === null) continue;
-
-    const value = output.slice(valueStart, endMatch.index).replace(/^\r?\n/, "");
-    if (value.length > 0) {
-      environment[name] = value;
-    }
-  }
-
-  return environment;
-};
+const extractEnvironment = extractEnvironmentValues;
 
 const runCommandOutput = Effect.fn("desktop.shellEnvironment.runCommandOutput")(function* (input: {
   readonly probe: DesktopShellEnvironmentProbe;
@@ -399,7 +380,13 @@ const readLoginShellEnvironment = (
           DesktopShellEnvironmentCommandError: (error) =>
             logShellEnvironmentCommandError(error).pipe(Effect.as("")),
         }),
-        Effect.map((output) => extractEnvironment(output, names)),
+        Effect.map((output) => {
+          const environment: EnvironmentPatch = {};
+          for (const [name, value] of Object.entries(extractEnvironment(output, names))) {
+            if (value !== undefined) environment[name] = value;
+          }
+          return environment;
+        }),
       );
 
 const readLaunchctlPath = (env: NodeJS.ProcessEnv) =>
@@ -462,7 +449,10 @@ const readWindowsEnvironment = Effect.fn("desktop.shellEnvironment.readWindowsEn
           },
         }),
       );
-      const environment = extractEnvironment(output, names);
+      const environment: EnvironmentPatch = {};
+      for (const [name, value] of Object.entries(extractEnvironment(output, names))) {
+        if (value !== undefined) environment[name] = value;
+      }
       if (Object.keys(environment).length > 0) {
         return { environment, fromFallback };
       }

@@ -103,7 +103,7 @@ import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2M
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import {
   ContextHandoffBackgroundWorkError,
-  knownProviderFailureMessage,
+  curatedProviderFailureMessage,
   makeProviderFailure,
 } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
@@ -421,7 +421,7 @@ const START_GAVE_UP_MESSAGE =
 const startFailureMessage = (error: Error): string => {
   const nestedCause = "cause" in error ? error.cause : undefined;
   return (
-    knownProviderFailureMessage(error) ??
+    curatedProviderFailureMessage(error) ??
     (nestedCause instanceof Error
       ? nestedCause.message
       : typeof nestedCause === "string"
@@ -1566,11 +1566,15 @@ export const layer: Layer.Layer<
             .getThreadRecords(threadId, ["checkpoints"], { checkpointIds: [checkpointId] })
             .pipe(Effect.orElseSucceed(() => ({ checkpoints: [] }))),
       );
+      // The turn runs where the thread is now. The thread's scope follows its latest root run, which
+      // may be queued behind this one or predate a worktree switch; this run's checkpoints stay here.
+      const workspaceCwd = resolvedRuntimePolicy.cwd ?? checkpointScope.cwd;
+      const runCheckpointScope = { ...checkpointScope, cwd: workspaceCwd };
       // Opening a session does not prompt the provider, so the workspace is still unchanged.
       const baseline = yield* runExecution.forkBaseline({
         appThread: projection.thread,
         run,
-        checkpointScope,
+        checkpointScope: runCheckpointScope,
         sourceOrdinalWithinScope,
       });
       const brokenNativeThread = providerThread.status === "error";
@@ -3027,6 +3031,7 @@ export const layer: Layer.Layer<
         ...(rewoundHandoff === undefined ? {} : { contextHandoffId: rewoundHandoff.id }),
         status: "running",
         startedAt: run.startedAt ?? now,
+        workspaceCwd,
       };
       const runningAttempt: OrchestrationV2RunAttempt = {
         ...attempt,
@@ -3522,7 +3527,7 @@ export const layer: Layer.Layer<
         session: deliverySession,
         run: runningRun,
         rootNode: runningRootNode,
-        checkpointScope,
+        checkpointScope: runCheckpointScope,
         providerThread: runningProviderThread,
         attempt: runningAttempt,
         attemptId: attempt.id,

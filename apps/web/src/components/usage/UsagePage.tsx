@@ -23,6 +23,7 @@ import {
   usageEnvironmentSelection,
 } from "@t3tools/client-runtime/state/usage";
 import {
+  emptyUsageReason,
   updatingProvidersLabel,
   usageEnvironmentProgress,
   usageLoadingState,
@@ -577,9 +578,13 @@ export function UsagePage() {
                 hiddenProviders={hiddenProviders}
                 now={limitsNow}
               />
-            ) : shown === null ? (
+            ) : shown === null ||
+              (merged.models.length === 0 &&
+                emptyUsageReason(selectedEnvironments) === "pending") ? (
               <UsageSkeleton />
-            ) : !canReadDiagnostics ? (
+            ) : !canReadDiagnostics ||
+              (merged.models.length === 0 &&
+                emptyUsageReason(selectedEnvironments) === "failed") ? (
               <div className="space-y-2 py-12 text-center text-sm text-muted-foreground">
                 {selectedEnvironments.map((environment) => (
                   <p key={environment.environmentId}>

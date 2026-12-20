@@ -1937,6 +1937,18 @@ it.effect("reads a delegated child's recent, unfinished and task runs without it
       whole.runs.map((run) => run.id),
       (yield* store.getThreadRecords(threadId, ["runs"])).runs.map((run) => run.id),
     );
+    assert.isTrue(
+      yield* store.hasRunForDelegatedTask(
+        threadId,
+        NodeId.make("node:delegated-child-runs:task:2"),
+      ),
+    );
+    assert.isFalse(
+      yield* store.hasRunForDelegatedTask(
+        threadId,
+        NodeId.make("node:delegated-child-runs:missing"),
+      ),
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -9347,6 +9359,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           nextGeneration: 2,
           delivery: null,
         },
+        workspaceCwd: "/repo/worktree-a",
       };
       const task = {
         id: taskId,
@@ -9417,7 +9430,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       });
 
       // Lifecycle writers hold the run as it was when the turn started.
-      const { delegatedCompletion: _delegatedCompletion, ...staleRun } = run;
+      const {
+        delegatedCompletion: _delegatedCompletion,
+        workspaceCwd: _workspaceCwd,
+        ...staleRun
+      } = run;
       const { completionDelivery: _completionDelivery, ...staleTask } = task;
       yield* projectionStore.apply({
         id: EventId.make("event:projection-delegated-completion:stale-run"),
@@ -9455,6 +9472,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const projection = yield* projectionStore.getThreadProjection(threadId);
       assert.deepEqual(projection.runs[0]?.delegatedCompletion, run.delegatedCompletion);
       assert.deepEqual(projection.runs[0]?.output, output);
+      assert.equal(projection.runs[0]?.workspaceCwd, run.workspaceCwd);
       assert.deepEqual(projection.subagents[0]?.completionDelivery, task.completionDelivery);
       assert.deepEqual(
         (yield* projectionStore.getThreadRecords(threadId, ["subagents"], {

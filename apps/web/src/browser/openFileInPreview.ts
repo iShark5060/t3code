@@ -36,6 +36,8 @@ import { markedTextEnglish, type MarkedText } from "@t3tools/client-runtime/erro
 
 export const isBrowserPreviewFile = (path: string): boolean => /\.(?:html?|pdf)$/i.test(path);
 
+export const isHtmlFile = (path: string): boolean => /\.html?$/i.test(path);
+
 export class BrowserPreviewUnavailableError extends Schema.TaggedError<BrowserPreviewUnavailableError>()(
   "BrowserPreviewUnavailableError",
   { message: Schema.String },

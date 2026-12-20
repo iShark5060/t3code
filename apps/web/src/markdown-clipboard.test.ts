@@ -165,6 +165,15 @@ function renderedCodeBlock(lines: ReadonlyArray<string>): FakeElement {
 }
 
 describe("serializeRenderedMarkdownFragment", () => {
+  it("keeps adjacent ordered lists separate when copied", () => {
+    const list = (text: string) =>
+      new FakeElement("OL").append(new FakeElement("LI").append(new FakeText(text)));
+    const container = new FakeElement("DIV").append(list("a"), list("b"));
+    const copied = serializeRenderedMarkdownFragment(asNode(container));
+    const lists = elementsOf(markdownTree(copied, { singleTilde: false }));
+    expect(lists.map((item) => item.tagName)).toEqual(["ol", "ol"]);
+  });
+
   beforeEach(() => {
     vi.stubGlobal("Node", { TEXT_NODE, ELEMENT_NODE });
   });

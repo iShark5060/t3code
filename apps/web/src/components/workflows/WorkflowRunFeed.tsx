@@ -11,6 +11,7 @@ import {
   ThreadId,
   type WorkflowQuestion,
   type WorkflowRun,
+  type WorkflowRunDetail,
   type WorkflowRunReference,
 } from "@t3tools/contracts";
 import { formatModelSlugName } from "@t3tools/shared/model";
@@ -54,7 +55,7 @@ import { cn } from "../../lib/utils";
 import { useQuietThreadShellSelector } from "../../state/entities";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { type MessageResolver } from "../../i18n/messages";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentQuery, type EnvironmentQueryView } from "../../state/query";
 import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
 import { useEnvironmentSessionId } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -240,6 +241,7 @@ const AnswerDrafts = createContext<{
 export function WorkflowRunFeed({
   environmentId,
   node,
+  detail,
   parent: listedParent,
   shownTab,
   onSelect,
@@ -252,7 +254,8 @@ export function WorkflowRunFeed({
 }: {
   readonly environmentId: EnvironmentId;
   readonly node: WorkflowRunNode;
-  readonly parent: WorkflowRun | null;
+  readonly detail: Pick<EnvironmentQueryView<WorkflowRunDetail>, "data" | "error">;
+  readonly parent: Pick<WorkflowRun, "runId" | "title"> | null;
   /** What shows beside the run, so the card or chip that opened it can say so. */
   readonly shownTab: WorkflowPaneTab | null;
   readonly onSelect: (runId: string | null) => void;
@@ -280,16 +283,22 @@ export function WorkflowRunFeed({
   const [picked, setPicked] = useState<string | null>(null);
   // Steps already there when the run opens are simply shown; only later ones arrive with motion.
   const [openedAtMs] = useState(() => Date.now());
-  const detail = useEnvironmentQuery(
-    serverEnvironment.workflowRun({ environmentId, input: { runId: run.runId } }),
-  );
-  const parentId = listedParent === null ? run.parentRunId : null;
+  const parentId =
+    listedParent === null &&
+    detail.data?.parent === undefined &&
+    (detail.data !== null || detail.error !== null)
+      ? run.parentRunId
+      : null;
+  // Share the detail key that the inbox uses when opening this unlisted parent.
   const parentDetail = useEnvironmentQuery(
     parentId === null
       ? null
-      : serverEnvironment.workflowRun({ environmentId, input: { runId: parentId } }),
+      : serverEnvironment.workflowRun({
+          environmentId,
+          input: { runId: parentId, includeParent: true },
+        }),
   );
-  const parent = listedParent ?? parentDetail.data?.run ?? null;
+  const parent = listedParent ?? detail.data?.parent ?? parentDetail.data?.run ?? null;
   const canResume = useAtomValue(serverEnvironment.resumeWorkflowRun.permissionAtom(environmentId));
   const canCancel = useAtomValue(serverEnvironment.cancelWorkflowRun.permissionAtom(environmentId));
   const resume = useAtomCommand(serverEnvironment.resumeWorkflowRun, { label: "workflow resume" });

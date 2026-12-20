@@ -7374,6 +7374,11 @@
   "1519e7e4a83d00bb": "Det gick inte att ansluta. Återansluter...",
   "279a88b41264b2ee": "Inställningar för routning av pull requests är inte tillgängliga i den här klienten.",
   "6321741d2a855181": "Den här miljön har ingen sparad anslutningsslutpunkt.",
+  "d6aa71d561ac0bcd": [
+    "That machine reports the same environment ID as ",
+    ["host"],
+    ", so it can't be added. This happens when one machine's T3 data was copied to another."
+  ],
   "d1e6755c9ba29266": [
     "Den adressen påstår sig vara ",
     ["host"],
@@ -8254,6 +8259,8 @@
       }
     ]
   ],
+  "bf01549bbbaa9ae7": "Goal commands must run as a separate turn.",
+  "ae885314e551dcba": "Queued message is still loading.",
   "45fefda8ed839d5d": "Kunde inte synkronisera tråden.",
   "da591440b6b0d949": "Kunde inte läsa in tidigare aktivitet.",
   "716d2957c562c136": "Arbetshistoriken ändrades. Försök läsa in den igen.",
@@ -8349,6 +8356,7 @@
   "f1a5c9265c6696b0": "Avböjt kommando",
   "0e2fac3a29f00795": "Stoppat kommando",
   "88a050751d858e0e": "Körde kommando",
+  "0cfbaaa7b9cc0a58": "Changed files",
   "07376fb60aafbb40": ["Nekad · ", ["path"]],
   "fab434b13ad60559": ["Stoppad · ", ["path"]],
   "ab679a5ba95bf9b2": ["Kunde inte skapa ", ["label"]],
@@ -8408,6 +8416,13 @@
     ]
   ],
   "87c10abe82b4aaef": "Sökte i filer",
+  "bb83060b761c8f25": "Always allow",
+  "53ba69bbc26f9ad6": "Allow for this thread",
+  "bf587ec07350b1ba": "Always allow this session",
+  "a33947f17a81a235": "Approve",
+  "b4707ca271ed6492": "Decline",
+  "9b21cb7d12ee73d7": "Deny",
+  "c4a614427d045f96": "Cancel",
   "7701f3e9568afec7": [
     [
       "count",
@@ -10431,6 +10446,7 @@
   "b8b564f4038a8c82": [["days"], " d ", ["hours"], " h"],
   "f721d8b0131c9d36": [["label"], " · ", ["count"], " kvar · går ut om ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], " kvar"],
+  "67c807957d43f2a9": "can't be used yet",
   "f9caec72d5132aad": "Använd",
   "ba8e8fdf3b1af88d": [["label"], ": ", ["description"], " Det går inte att ångra."],
   "749971a0806cfceb": "Inga sparade återställningskrediter",

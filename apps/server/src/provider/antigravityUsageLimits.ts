@@ -300,7 +300,20 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
           /server_oauth\.go:\d+\] applyAuthResult: email=([^,\s@]+@[^,\s@]+), authMethod=/u,
         )?.[1] ?? stored.email;
       lastRead = { token, fingerprint: stored.fingerprint, email };
-      return { ...limits, cliEmail: email };
+      const account = email?.trim().toLowerCase();
+      const credentialFingerprint = account
+        ? Hex.encode(
+            yield* digest.digest(
+              Digest.sha256,
+              new TextEncoder().encode(`antigravity\0${input.authMethod}\0${account}`),
+            ),
+          )
+        : undefined;
+      return {
+        ...limits,
+        cliEmail: email,
+        ...(credentialFingerprint ? { credentialFingerprint } : {}),
+      };
     }
     if (/please sign in/i.test(stderr.text)) {
       lastRead = undefined;

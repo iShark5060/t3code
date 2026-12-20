@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { toHtml } from "hast-util-to-html";
 import remarkGfm from "remark-gfm";
@@ -15,6 +15,7 @@ import {
   splitMarkdown,
   withMarkdownDefinitions,
 } from "./markdownChunks.ts";
+import * as markdownMath from "./markdownMath.ts";
 import { taskListMarkerOffset } from "./markdownTaskEdits.ts";
 
 const splitLargeMarkdown = (text: string, targetChars?: number) =>
@@ -388,26 +389,123 @@ describe("withMarkdownDefinitions", () => {
 
 describe("chunked Markdown footnotes", () => {
   it.each([
+    ["a quote", "> [guide]: /guide\n> [^note]: Read [the guide][guide]."],
+    ["a list", "- [^note]: Read [the guide][guide].\n- [guide]: /guide"],
+  ])("parses %s once to share both link and footnote definitions", (_, block) => {
+    const intro = `[Guide][guide] and note[^note].\n\n${"x".repeat(4100)}\n`;
+    const source = `${intro}\n# Sources\n\n${block}`;
+    using parse = vi.spyOn(markdownMath, "parseMarkdownWithMath");
+    const { chunks, definitions, footnotes } = splitMarkdown(source);
+
+    expect(chunks.map((chunk) => chunk.text)).toEqual([intro, `# Sources\n\n${block}`]);
+    expect(footnotes?.chunkRefs).toEqual([["note"], []]);
+    const parser = unified().use(remarkParse).use(remarkGfm).use(remarkMath).use(remarkRehype);
+    const render = (text: string) => toHtml(parser.runSync(parser.parse(text)));
+    const rendered = render(prepareMarkdownChunk(chunks[0]!.text, 0, definitions, footnotes).text);
+    expect(rendered).toContain('<a href="/guide">Guide</a>');
+    const section = buildMarkdownFootnotesSection(definitions, footnotes)!;
+    const footnotesHtml = (text: string) =>
+      /<section data-footnotes[\s\S]*/.exec(render(text))?.[0];
+    const renderedFootnotes = footnotesHtml(section.text);
+    expect(renderedFootnotes).toContain('<a href="/guide">the guide</a>');
+    expect(renderedFootnotes).toBe(footnotesHtml(source));
+    expect(parse.mock.calls).toEqual([[block]]);
+  });
+
+  it.each([
     ["> [^1]: Footnote one\n> $$x = 1$$ continues the note.", false],
     ["> [^1]: Footnote one\n> $$x = 1$$ continues the note.", true],
     ["> [^1]: Footnote one\n$$x = 1$$ continues the note.", false],
     ["> [^1]: Footnote one\n$$x = 1$$ continues the note.", true],
   ] as const)(
-    "keeps a quoted footnote line that starts with inline double-dollar math: %j, math %s",
+    "keeps a quoted footnote line with inline double-dollar math after a link definition: %j, math %s",
     (note, math) => {
       const filler = "Filler words here. ".repeat(300);
       const { chunks, definitions, footnotes } = splitMarkdown(
-        `Body ref[^1].\n\n${filler}\n\n${note}\n`,
+        `[Guide][guide] and body ref[^1].\n\n${filler}\n\n> [guide]: /guide\n${note}\n`,
         undefined,
         { math },
       );
       expect(chunks.length).toBeGreaterThan(1);
+      expect(definitions).toBe("[guide]: </guide>");
       expect(footnotes!.definitions).toBe(note);
       expect(buildMarkdownFootnotesSection(definitions, footnotes)?.text).toContain(
         "$$x = 1$$ continues the note.",
       );
     },
   );
+
+  it("keeps footnote look-alikes in quoted fenced code literal", () => {
+    const text = [
+      "> ~~~",
+      "> [^fake]",
+      "> ~~~",
+      "",
+      "lead ".repeat(900).trimEnd(),
+      "",
+      "# Real[^real]",
+      "",
+      "[^fake]: Fake note",
+      "[^real]: Real note",
+    ].join("\n");
+
+    expect(splitMarkdown(text).footnotes?.chunkRefs).toEqual([[], ["real"]]);
+  });
+
+  it("keeps footnote look-alikes literal until the nested fence or quote ends", () => {
+    const text = [
+      "> > ~~~~",
+      "> > > ~~~~",
+      "> > [^fake]",
+      "> > ~~~~",
+      "> > Quoted prose[^real]",
+      "> > ~~~",
+      "> > [^fake]",
+      "> Outer prose[^real]",
+      "",
+      "lead ".repeat(900).trimEnd(),
+      "",
+      "# Real[^real]",
+      "",
+      "[^fake]: Fake note",
+      "[^real]: Real note",
+    ].join("\n");
+
+    expect(splitMarkdown(text).footnotes?.chunkRefs).toEqual([["real", "real"], ["real"]]);
+  });
+
+  it.each([
+    ["a list item ends", ["> - item", ">", ">   ~~~", ">   [^fake]", "> Outside[^real]"]],
+    [
+      "a fence after nested list markers closes",
+      ["> - - ~~~", ">     [^fake]", ">     ~~~", "> Outside[^real]"],
+    ],
+    [
+      "an ordered sibling item opens a fence",
+      ["> 1. item", "> 2. ~~~", ">    [^fake]", ">    ~~~", "> After[^real]"],
+    ],
+    [
+      "a setext heading precedes an ordered item with a fence",
+      ["> Heading", "> ===", "> 2. ~~~", ">    [^fake]", ">    ~~~", "> After[^real]"],
+    ],
+    [
+      "an HTML comment ends",
+      ["> <!--", "> ~~~", "> -->", "> Quoted prose[^real]", "> ~~~", "> [^fake]", "> ~~~"],
+    ],
+  ])("keeps a real quoted reference when %s", (_name, quote) => {
+    const text = [
+      ...quote,
+      "",
+      "lead ".repeat(900).trimEnd(),
+      "",
+      "# Real[^real]",
+      "",
+      "[^fake]: Fake note",
+      "[^real]: Real note",
+    ].join("\n");
+
+    expect(splitMarkdown(text).footnotes?.chunkRefs).toEqual([["real"], ["real"]]);
+  });
 
   it("collects footnote definitions and per-chunk references across pieces", () => {
     const paragraphs = Array.from(

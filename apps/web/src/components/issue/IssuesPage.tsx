@@ -703,6 +703,7 @@ export function IssuesPage() {
                   {index > 0 ? <Separator /> : null}
                   <IssueRow
                     entry={row}
+                    deferDecorations={group.rows.length > 100}
                     selected={row === panelListEntry}
                     showScope={showScope}
                     showTracker={showTracker}

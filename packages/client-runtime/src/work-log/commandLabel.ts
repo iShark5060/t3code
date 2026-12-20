@@ -245,17 +245,33 @@ const TERMINAL_SHELL_PROGRAMS = new Set([
   "while",
 ]);
 
+function applyShellOptionNameNoexec(
+  shell: string,
+  optionName: string | undefined,
+  enabling: boolean,
+  current: boolean,
+): boolean {
+  if (!optionName) return current;
+  const normalized = shell === "zsh" ? optionName.toLowerCase().replaceAll("_", "") : optionName;
+  if (normalized === "noexec" || normalized === "no_exec") return enabling;
+  if (shell === "zsh" && normalized === "exec") return !enabling;
+  return current;
+}
+
 function shellCommandArgument(
   shell: string,
   tokens: ReadonlyArray<string>,
   start: number,
 ): number | readonly [index: number, script: string] | null {
   // Bash reads every option before taking the script, so `-c` only marks command mode.
+  // `-n` / `noexec` only parses the script, so there is no inner command to label.
   let commandMode = false;
+  let noexec = false;
+  const scriptIndex = (index: number) => (commandMode && !noexec ? index : null);
   for (let index = start; index < tokens.length; index += 1) {
     const option = tokens[index]!;
-    if (option === "--" || option === "-") return commandMode ? index + 1 : null;
-    if (!/^[-+]/.test(option)) return commandMode ? index : null;
+    if (option === "--" || option === "-") return scriptIndex(index + 1);
+    if (!/^[-+]/.test(option)) return scriptIndex(index);
     if (shell === "fish") {
       // fish takes the next token as the script even when it is `--`.
       if (option === "--command") return index + 1;
@@ -264,6 +280,14 @@ function shellCommandArgument(
       const [, letter, attached] = /^-[hilnNPv]*([cCdDopf])(.*)$/s.exec(option) ?? [];
       if (letter === "c") return attached ? [index, attached] : index + 1;
       if ((letter && !attached) || FISH_LONG_OPTION_WITH_VALUE.test(option)) index += 1;
+      continue;
+    }
+    if (option === "--noexec" || option === "--no-exec" || option === "--no-execute") {
+      noexec = true;
+      continue;
+    }
+    if (option === "--exec") {
+      noexec = false;
       continue;
     }
     // zsh and ksh attach `-o` names (`-onoclobber`), which end the bundle.
@@ -278,12 +302,27 @@ function shellCommandArgument(
           ? Number(/[oO]$/.test(option))
           : (option.match(/[oO]/g)?.length ?? 0);
     const flags = attachesName ? option.split("o", 1)[0]! : option;
+    if (attachesName) {
+      const attachedOption = /^([-+])([a-zA-Z]*?)o(.+)$/.exec(option);
+      if (attachedOption) {
+        const [, prefix, leadingFlags, optionName] = attachedOption;
+        if (leadingFlags!.includes("n")) noexec = prefix === "-";
+        noexec = applyShellOptionNameNoexec(shell, optionName, prefix === "-", noexec);
+        if (leadingFlags!.includes("c") || (shell === "zsh" && leadingFlags!.includes("b"))) {
+          commandMode = true;
+        }
+        continue;
+      }
+    }
+    if (isShortBundle && flags.split(/[oO]/, 1)[0]!.includes("n")) {
+      noexec = option.startsWith("-");
+    }
     // zsh honors `c` in `+` bundles too (`zsh +bc 'git status'`).
     const hasShortCommand = (
       shell === "zsh" ? /^[-+][a-zA-Z]*c[a-zA-Z]*$/ : /^-[a-zA-Z]*c[a-zA-Z]*$/
     ).test(flags);
     if (shell === "zsh" && /^[-+][a-zA-Z]*b[a-zA-Z]*$/.test(flags)) {
-      return commandMode || hasShortCommand ? index + 1 + optionValueCount : null;
+      return noexec ? null : commandMode || hasShortCommand ? index + 1 + optionValueCount : null;
     }
     if (hasShortCommand) {
       index += optionValueCount;
@@ -296,14 +335,20 @@ function shellCommandArgument(
       continue;
     }
     if (optionValueCount > 0 && !(shell === "zsh" && option === "-O")) {
+      if (/[oO]/u.test(option) && !SHELL_OPTIONS_WITH_VALUE.has(option)) {
+        const enabling = option.startsWith("-");
+        for (let valueOffset = 1; valueOffset <= optionValueCount; valueOffset += 1) {
+          noexec = applyShellOptionNameNoexec(shell, tokens[index + valueOffset], enabling, noexec);
+        }
+      }
       index += optionValueCount;
       continue;
     }
     if (option === "--command") {
-      return index + (tokens[index + 1] === "--" ? 2 : 1);
+      return noexec ? null : index + (tokens[index + 1] === "--" ? 2 : 1);
     }
   }
-  return commandMode ? tokens.length : null;
+  return scriptIndex(tokens.length);
 }
 
 const COMMAND_WRAPPER_OPTIONS_WITH_VALUE: Record<CommandWrapper, ReadonlySet<string>> = {
@@ -429,6 +474,7 @@ function quotedExpansionEnd(
   start: number,
   quote: ShellQuote | null,
   syntax?: ShellSyntax,
+  joins?: Set<number>,
 ) {
   const open = quote === '"' && text[start] === "$" ? text[start + 1] : undefined;
   if (open !== "(" && open !== "{") return open === "$" ? start + 1 : start;
@@ -455,11 +501,12 @@ function quotedExpansionEnd(
     const top = stack.at(-1)!;
     const inCommand = top === "$)" || top === ")" || top === "w)";
     const inArithmetic = top === "a)" || top === "A)";
-    const allowSingle = inCommand || top === "}" || inArithmetic;
+    const allowSingle = inCommand || top === "}" || top === '"}' || inArithmetic;
     const pair = ch === "$" && top !== "'" && top !== "$'" ? text[i + 1] : undefined;
     if (inArithmetic && (ch === "#" || (ch === "<" && text[i + 1] === "<"))) {
       arithmetic.at(-1)!.dirty = true;
     }
+    if (ch === "\\" && top !== "'" && top !== "$'" && text[i + 1] === "\n") joins?.add(i);
     if ((ch === "\\" && top !== "'") || pair === "$") i += 1;
     else if (ch === top.at(-1)) {
       stack.pop();
@@ -515,7 +562,7 @@ function quotedExpansionEnd(
       if (text[i + 2] === "<") i += 2;
       else {
         const stripTabs = text[i + 2] === "-";
-        const delimiter = readHeredocDelimiter(text, i + (stripTabs ? 3 : 2), stripTabs);
+        const delimiter = readHeredocDelimiter(text, i + (stripTabs ? 3 : 2), stripTabs, joins);
         if (delimiter !== null) {
           heredocFrames.at(-1)!.push(delimiter.heredoc);
           i = delimiter.end - 1;
@@ -525,7 +572,7 @@ function quotedExpansionEnd(
       }
     } else if (ch === "\n" && inCommand && heredocFrames.at(-1)!.length > 0) {
       const heredocs = heredocFrames.at(-1)!;
-      const end = heredocBodyEnd(text, i + 1, heredocs);
+      const end = heredocBodyEnd(text, i + 1, heredocs, joins);
       if (end === null) return text.length;
       heredocs.length = 0;
       i = end - 1;
@@ -815,11 +862,15 @@ function readHeredocDelimiter(
   command: string,
   start: number,
   stripTabs: boolean,
+  joins?: Set<number>,
 ): { readonly heredoc: Heredoc; readonly end: number } | null {
   let index = start;
-  while (command[index] === " " || command[index] === "\t") index += 1;
+  if (!joins) {
+    while (command[index] === " " || command[index] === "\t") index += 1;
+  }
 
   const wordStart = index;
+  let wordStarted = false;
   let delimiter = "";
   let quote: '"' | "'" | null = null;
   let escaping = false;
@@ -832,6 +883,13 @@ function readHeredocDelimiter(
       escaping = false;
       continue;
     }
+    if (joins && character === "\\" && quote !== "'" && command[index + 1] === "\n") {
+      joins.add(index);
+      index += 1;
+      continue;
+    }
+    if (joins && !wordStarted && (character === " " || character === "\t")) continue;
+    if (joins) wordStarted = true;
     if (character === "\\" && quote !== "'") {
       escaping = true;
       quoted = true;
@@ -865,7 +923,7 @@ function readHeredocDelimiter(
     delimiter += character;
   }
 
-  if (index === wordStart || quote !== null || escaping) return null;
+  if ((joins ? !wordStarted : index === wordStart) || quote !== null || escaping) return null;
   return { heredoc: { delimiter, stripTabs, quoted }, end: index };
 }
 
@@ -873,6 +931,7 @@ function heredocBodyEnd(
   command: string,
   start: number,
   heredocs: ReadonlyArray<Heredoc>,
+  continuations?: Set<number>,
 ): number | null {
   let cursor = start;
   for (const heredoc of heredocs) {
@@ -889,11 +948,13 @@ function heredocBodyEnd(
       const comparableLine = heredoc.stripTabs ? line.replace(/^\t+/u, "") : line;
       cursor = newlineIndex === -1 ? command.length : newlineIndex + 1;
       if (comparableLine === heredoc.delimiter) {
-        if (continued !== "") return null;
+        if (continued !== "" && !continuations) return null;
         foundDelimiter = true;
         break;
       }
-      continued = !heredoc.quoted && /(?<!\\)(?:\\\\)*\\$/u.test(rawLine) ? line.slice(0, -1) : "";
+      const join = !heredoc.quoted && /(?<!\\)(?:\\\\)*\\$/u.test(rawLine);
+      if (join && newlineIndex !== -1) continuations?.add(newlineIndex - 1);
+      continued = join ? line.slice(0, -1) : "";
       if (newlineIndex === -1) break;
     }
     if (!foundDelimiter) return null;
@@ -1120,6 +1181,7 @@ function commandWithoutLeadingShellComments(command: string): string | null {
 // Bash keeps a backslash before CR, so only labels, not the displayed script,
 // treat backslash-CRLF as a continuation.
 function withoutShellLineContinuations(command: string, joinCrlf = true): string {
+  if (!command.includes("\\\n") && !(joinCrlf && command.includes("\\\r\n"))) return command;
   let normalizedCommand = "";
   let quote: ShellQuote | null = null;
   let escaping = false;
@@ -1151,6 +1213,17 @@ function withoutShellLineContinuations(command: string, joinCrlf = true): string
     }
     if (quote !== null) {
       if (character === (quote === "$'" ? "'" : quote)) quote = null;
+      else if (quote === '"' && character === "$") {
+        const continuations = new Set<number>();
+        const end = quotedExpansionEnd(command, index, quote, undefined, continuations);
+        normalizedCommand += command
+          .slice(index, end + 1)
+          .replaceAll(/\\\n/gu, (match, offset: number) =>
+            continuations.has(index + offset) ? "" : match,
+          );
+        index = end;
+        continue;
+      }
     } else if (character === "$" && (command[index + 1] === "$" || command[index + 1] === "'")) {
       if (command[index + 1] === "'") quote = "$'";
       normalizedCommand += command.slice(index, index + 2);

@@ -536,6 +536,87 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
     }),
   );
 
+  // A stopped run is captured after it ends; the next root run may have re-created the thread's one
+  // root scope in another worktree by then.
+  it.effect("captures a stopped run in its own workspace after the next run re-scoped", () =>
+    Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const requestedAt = yield* DateTime.now;
+      const stoppedAt = DateTime.add(requestedAt, { seconds: 1 });
+      const rescopedAt = DateTime.add(requestedAt, { seconds: 2 });
+      const threadId = ThreadId.make("thread:checkpoint-capture-own-workspace");
+      const runId = RunId.make("run:checkpoint-capture-own-workspace");
+      const rootNodeId = NodeId.make("node:checkpoint-capture-own-workspace-root");
+      const scopeId = CheckpointScopeId.make("scope:checkpoint-capture-own-workspace");
+      const providerThreadId = ProviderThreadId.make(
+        "provider-thread:checkpoint-capture-own-workspace",
+      );
+      const workspaces = new Set<string>();
+      const inWorkspace = (cwd: string) => Effect.sync(() => workspaces.add(cwd));
+
+      yield* seedCaptureContext({
+        key: "own-workspace",
+        threadId,
+        run: makeRun(threadId, runId, requestedAt, {
+          ordinal: 2,
+          providerThreadId,
+          rootNodeId,
+          status: "interrupted",
+          completedAt: stoppedAt,
+          workspaceCwd: "/repo",
+        }),
+        rootNodeId,
+        scopeId,
+        providerThreadId,
+        now: requestedAt,
+        nodeStatus: "interrupted",
+        nodeCompletedAt: stoppedAt,
+      });
+      yield* projectionStore.apply(
+        checkpointScopeCreatedEvent(
+          "event:own-workspace:scope-of-next-run",
+          makeCheckpointScope(threadId, scopeId, rescopedAt, {
+            runId: RunId.make("run:checkpoint-capture-own-workspace-next"),
+            nodeId: NodeId.make("node:checkpoint-capture-own-workspace-next-root"),
+            providerThreadId,
+            cwd: "/repo-next",
+          }),
+          rescopedAt,
+        ),
+      );
+
+      const layerCapture = Layer.fresh(CheckpointCaptureService.layer).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            Layer.fresh(CheckpointService.layer).pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  IdAllocator.layer,
+                  layerNoTrackedFolders,
+                  checkpointStoreTestLayer({
+                    isGitRepository: (cwd) => inWorkspace(cwd).pipe(Effect.as(true)),
+                    hasCheckpointRef: ({ cwd }) => inWorkspace(cwd).pipe(Effect.as(true)),
+                    resolveCleanHead: (cwd) => inWorkspace(cwd).pipe(Effect.as(null)),
+                    captureCheckpoint: ({ cwd }) => inWorkspace(cwd).pipe(Effect.as(null)),
+                    diffCheckpoints: ({ cwd }) => inWorkspace(cwd).pipe(Effect.as("")),
+                    listAuthoredPaths: ({ cwd }) => inWorkspace(cwd).pipe(Effect.as(null)),
+                  }),
+                ),
+              ),
+            ),
+            observeEventSink(yield* EventSink.EventSinkV2),
+          ),
+        ),
+      );
+      yield* CheckpointCaptureService.CheckpointCaptureServiceV2.use((service) =>
+        service.execute({ threadId, runId, scopeId }),
+      ).pipe(Effect.provide(layerCapture));
+
+      assert.deepEqual([...workspaces], ["/repo"]);
+    }),
+  );
+
   it.effect("records the checkpoint and keeps a run cancelled when cancelled during capture", () =>
     Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;

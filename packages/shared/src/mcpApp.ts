@@ -191,14 +191,28 @@ export function mcpAppContentSecurityPolicy(csp: McpAppCsp | undefined): string 
 const escapeAttribute = (value: string) =>
   value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 
+const WS = "[\\t\\n\\f\\r ]";
+const ATTRIBUTE = `${WS}+[^\\t\\n\\f\\r "'>/=]+(?:${WS}*=${WS}*(?:"[^"]*"|'[^']*'|[^\\t\\n\\f\\r "'>][^\\t\\n\\f\\r >]*))?`;
+const openTag = (name: string) => `<${name}(?:${ATTRIBUTE})*${WS}*\\/?>`;
+// A meta ahead of the app's <head> opens an implicit head that drops its attributes. Only HTML
+// whitespace may follow the doctype: any other text already opens one.
+const LEADING_HEAD = new RegExp(
+  `^\\s*<!doctype[^>]*>${WS}*(?:${openTag("html")}${WS}*)?(?:${openTag("head")})?`,
+  "i",
+);
+const AFTER_CSP = new RegExp(
+  `${LEADING_HEAD.source}(?:<meta http-equiv="Content-Security-Policy" content="[^"]*">)?`,
+  "i",
+);
+
 /** The route's sandbox header keeps origins opaque; the document CSP can only tighten it. */
 export function injectMcpAppCsp(html: string, csp: McpAppCsp | undefined): string {
   const source = html.startsWith("\uFEFF") ? html.slice(1) : html;
   const meta = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(
     mcpAppContentSecurityPolicy(csp),
   )}">`;
-  // Insert after the doctype to preserve standards mode; the parser moves it into the head.
-  const doctype = /^\s*<!doctype[^>]*>/i.exec(source);
+  // Keep the doctype first to preserve standards mode.
+  const doctype = LEADING_HEAD.exec(source);
   return doctype
     ? `${doctype[0]}${meta}${source.slice(doctype[0].length)}`
     : `<!doctype html>${meta}${source}`;
@@ -233,10 +247,7 @@ export function injectMcpAppThemeBootstrap(html: string): string {
   });
 })();
 </script>`;
-  const prefix =
-    /^\uFEFF?\s*<!doctype[^>]*>\s*(?:<meta\s+http-equiv="Content-Security-Policy"[^>]*>)?/i.exec(
-      html,
-    );
+  const prefix = AFTER_CSP.exec(html);
   return prefix
     ? `${prefix[0]}${script}${html.slice(prefix[0].length)}`
     : `<!doctype html>${script}${html}`;
@@ -246,10 +257,7 @@ export function injectMcpAppThemeBootstrap(html: string): string {
 export function injectMcpAppCookieBootstrap(html: string): string {
   const bootstrap = `<script>(function(){try{void document.cookie;}catch(error){if(error&&error.name==="SecurityError"){Object.defineProperty(document,"cookie",{configurable:true,get:function(){return "";},set:function(){}});}}})();</script>`;
   // Preserve captured CSP ahead of executable code, including this bootstrap.
-  const prefix =
-    /^(?:\uFEFF?\s*<!doctype[^>]*>\s*)?(?:<meta http-equiv="Content-Security-Policy" content="[^"]*">)?/i.exec(
-      html,
-    )![0];
+  const prefix = AFTER_CSP.exec(html)?.[0] ?? "";
   return `${prefix}${bootstrap}${html.slice(prefix.length)}`;
 }
 
@@ -296,10 +304,7 @@ port.onmessage=function(event){
 host.postMessage({t3:${JSON.stringify(MCP_APP_DOCUMENT_MESSAGE)},proof:${JSON.stringify(proof ?? null).replace(/</g, "\\u003c")}},"*",[channel.port2]);
 })();</script>`;
   // Preserve captured CSP ahead of executable code, including this bootstrap.
-  const prefix =
-    /^(?:\uFEFF?\s*<!doctype[^>]*>\s*)?(?:<meta http-equiv="Content-Security-Policy" content="[^"]*">)?/i.exec(
-      html,
-    )![0];
+  const prefix = AFTER_CSP.exec(html)?.[0] ?? "";
   return `${prefix || "<!doctype html>"}${bootstrap}${html.slice(prefix.length)}`;
 }
 

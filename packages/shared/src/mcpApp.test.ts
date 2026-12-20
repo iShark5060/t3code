@@ -5,6 +5,8 @@ import {
   injectMcpAppCsp,
   injectMcpAppCookieBootstrap,
   injectMcpAppDocumentBootstrap,
+  injectMcpAppThemeBootstrap,
+  MCP_APP_DOCUMENT_MESSAGE,
   mcpAppContentSecurityPolicy,
   mcpAppToolCallableByApp,
   mcpAppToolResourceUri,
@@ -44,11 +46,31 @@ describe("injectMcpAppCsp", () => {
   it("puts the policy after the doctype and ahead of every script", () => {
     const html = "<!DOCTYPE html><html><head><script>x()</script></head></html>";
     const injected = injectMcpAppCsp(html, undefined);
-    expect(injected.startsWith('<!DOCTYPE html><meta http-equiv="Content-Security-Policy"')).toBe(
-      true,
-    );
+    expect(
+      injected.startsWith('<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy"'),
+    ).toBe(true);
     expect(injected.indexOf("connect-src 'none'")).toBeLessThan(injected.indexOf("<script>"));
     expect(injectMcpAppCsp("<p>hi</p>", undefined).startsWith("<!doctype html><meta")).toBe(true);
+  });
+
+  it("keeps the app's head opener and its attributes ahead of T3's injected tags", () => {
+    const head = `<head data-widget-mode="chart" data-note='a > b'>`;
+    const served = injectMcpAppDocumentBootstrap(
+      injectMcpAppCookieBootstrap(
+        injectMcpAppThemeBootstrap(
+          injectMcpAppCsp(
+            `<!doctype html>\n<html lang="en">\n${head}<title>Demo</title><script>vendor()</script></head></html>`,
+            undefined,
+          ),
+        ),
+      ),
+    );
+    const prefix = `<!doctype html>\n<html lang="en">\n${head}`;
+    expect(served.startsWith(prefix)).toBe(true);
+    expect(served.indexOf("Content-Security-Policy")).toBe(
+      prefix.length + '<meta http-equiv="'.length,
+    );
+    expect(served.indexOf(MCP_APP_DOCUMENT_MESSAGE)).toBeLessThan(served.indexOf("vendor()"));
   });
 
   it("drops a leading BOM so it does not land after the injected doctype", () => {
@@ -71,7 +93,9 @@ describe("injectMcpAppDocumentBootstrap", () => {
         injectMcpAppCookieBootstrap(saved),
         "document-proof",
       );
-      expect(served.startsWith(`${doctype}<meta http-equiv="Content-Security-Policy"`)).toBe(true);
+      expect(served.startsWith(`${doctype}<html><meta http-equiv="Content-Security-Policy"`)).toBe(
+        true,
+      );
       expect(served.indexOf("Content-Security-Policy")).toBeLessThan(served.indexOf("<script>"));
     }
   });

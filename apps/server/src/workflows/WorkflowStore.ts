@@ -499,6 +499,9 @@ export class WorkflowStore extends Context.Service<
     readonly mailDelete: (signalId: string) => Effect.Effect<void>;
     readonly mailExpire: Effect.Effect<void>;
     readonly run: (runId: string) => Effect.Effect<RunRow | undefined>;
+    readonly finishedRunLink: (
+      runId: string,
+    ) => Effect.Effect<Pick<WorkflowRun, "runId" | "title"> | null | undefined>;
     readonly runExists: (runId: string) => Effect.Effect<boolean>;
     /** The run a workflow was started as under `key`, of whichever version. */
     readonly runByKey: (workflow: string, key: string) => Effect.Effect<RunRow | undefined>;
@@ -1767,6 +1770,14 @@ export const make = Effect.gen(function* () {
         Effect.orDie,
       );
       return rows[0];
+    }),
+    finishedRunLink: Effect.fn("WorkflowStore.finishedRunLink")(function* (runId) {
+      const [run] = yield* sql<Pick<RunSummaryRow, "title" | "ended_at">>`
+        SELECT title, ended_at FROM workflow_runs WHERE run_id = ${runId}
+      `.pipe(Effect.orDie);
+      if (run === undefined) return null;
+      if (run.ended_at === null) return undefined;
+      return { runId, title: run.title };
     }),
     runExists: Effect.fn("WorkflowStore.runExists")(function* (runId) {
       const rows = yield* sql`SELECT 1 FROM workflow_runs WHERE run_id = ${runId}`.pipe(
