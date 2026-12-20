@@ -383,15 +383,20 @@ export function formatSubagentEffort(input: {
   readonly modelSlug: string | null;
   readonly modelSelection: ModelSelection | undefined;
   readonly provider: Pick<ServerProvider, "driver" | "models"> | undefined;
+  readonly reportedSelection?: ModelSelection | null;
 }): string | null {
-  const { modelSlug, modelSelection: selection, provider } = input;
+  const { modelSlug, modelSelection: selection, provider, reportedSelection } = input;
   if (!provider || !selection || !modelSlug) return null;
   const selectionSlug =
     resolveSelectableModel(provider.driver, selection.model, provider.models) ??
     selection.model.trim();
   if (selectionSlug !== modelSlug) return null;
   if (provider.models.some((model) => model.slug === modelSlug)) {
-    return formatModelSelectionEffort({ ...selection, model: modelSlug }, provider.models);
+    return formatModelSelectionEffort(
+      { ...selection, model: modelSlug },
+      provider.models,
+      reportedSelection,
+    );
   }
   return formatSelectedEffort(selection);
 }

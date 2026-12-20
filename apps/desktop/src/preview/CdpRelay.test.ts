@@ -17,6 +17,7 @@ const makeTarget = (
   title: () => "Fixture",
   userAgent: () => "Electron",
   setDownloadDirectory,
+  isBacklogged: () => false,
   receivesScreencast: () => true,
   ackScreencastFrame,
 });
@@ -115,6 +116,24 @@ describe("CDP relay", () => {
     expect(written.slice(-2)).toEqual([
       { method: "Page.loadEventFired", params: { timestamp: 1 }, sessionId: "t3-preview-page" },
       { method: "Runtime.consoleAPICalled", params: {}, sessionId: "iframe-session" },
+    ]);
+  });
+
+  it("bounds large diagnostics even when there are few of them", async () => {
+    using _now = vi.spyOn(performance, "now").mockReturnValue(0);
+    const written: Array<Record<string, unknown>> = [];
+    const relay = makeRelay(makeTarget(vi.fn()), (raw) => written.push(JSON.parse(raw)));
+    relay.receive(JSON.stringify({ id: 1, method: "Target.setAutoAttach" }));
+    await settle();
+    written.length = 0;
+
+    const params = { args: [{ value: "x".repeat(600 * 1024) }] };
+    relay.event("Runtime.consoleAPICalled", params, "");
+    relay.event("Runtime.consoleAPICalled", params, "");
+    relay.event("Page.loadEventFired", {}, "");
+    expect(written.map((message) => message["method"])).toEqual([
+      "Runtime.consoleAPICalled",
+      "Page.loadEventFired",
     ]);
   });
 

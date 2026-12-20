@@ -7785,7 +7785,7 @@
       "v": "v"
     }
   ],
-  "cdf3e0b86fa4f6c9": ["Maintenez ", ["shortcut"], " ou appuyez deux fois pour quitter"],
+  "7dcca68a8b6b27b5": ["Maintenez ", ["shortcut"], " pour quitter"],
   "d71dae2d1974f886": ["Appuyez à nouveau sur ", ["shortcut"], " pour quitter"],
   "95edd468c7119d8f": "Impossible de rouvrir la vue",
   "158a785cabe10dda": "Panneau de l’espace de travail",
@@ -10284,6 +10284,7 @@
   "d0caab10e0d663f5": ["Modèle ", ["label"]],
   "fb5da2e7b41533ea": ["Configurer ", ["provider"]],
   "b89a621d9a9fe022": "Ouvrir la configuration du fournisseur",
+  "aff588f544649c09": [["instances"], ": ", ["notice"]],
   "d410bd202b803e05": "Favoris",
   "d7ed4bbe19b84933": ["Modèle : ", ["name"]],
   "2ca3de6595dfc9f1": [
@@ -19508,7 +19509,7 @@
   "41210f99adeeba78": "Exige un second clic sur le bouton d’archivage du fil avant de l’archiver.",
   "84f3d2cefc8d2a74": "Demande confirmation avant de supprimer un fil et son historique de discussion.",
   "ca169211b232a6c4": "Demander avant de fermer des terminaux et d’arrêter leurs processus en cours.",
-  "3fc130f1e8170073": "En mode Appui long, un double appui rapide quitte aussi l’app.",
+  "ccfee7e58c16ddb7": "Choisissez si l’app de bureau quitte immédiatement, après un appui long ou après deux appuis rapides.",
   "72c7fda6ae301e6d": "L’option Système suit la langue de votre navigateur ou de votre OS.",
   "b9ebecdb8db71466": "L’option Système suit le format de l’heure de votre navigateur ou de votre OS.",
   "62f8a7774dc1ffb7": "File d’attente",

@@ -8508,7 +8508,7 @@
       "v": "v"
     }
   ],
-  "cdf3e0b86fa4f6c9": ["Przytrzymaj ", ["shortcut"], " albo naciśnij dwukrotnie, aby wyjść"],
+  "7dcca68a8b6b27b5": ["Przytrzymaj ", ["shortcut"], ", aby wyjść"],
   "d71dae2d1974f886": ["Naciśnij ", ["shortcut"], " ponownie, aby wyjść"],
   "95edd468c7119d8f": "Nie udało się ponownie otworzyć widoku",
   "158a785cabe10dda": "Panel obszaru roboczego",
@@ -11227,6 +11227,7 @@
   "d0caab10e0d663f5": ["Model ", ["label"]],
   "fb5da2e7b41533ea": ["Skonfiguruj ", ["provider"]],
   "b89a621d9a9fe022": "Otwórz konfigurację dostawcy",
+  "aff588f544649c09": [["instances"], ": ", ["notice"]],
   "d410bd202b803e05": "Ulubione",
   "d7ed4bbe19b84933": ["Model: ", ["name"]],
   "2ca3de6595dfc9f1": [
@@ -20887,7 +20888,7 @@
   "41210f99adeeba78": "Wymagaj drugiego kliknięcia akcji archiwizacji w wierszu, zanim wątek zostanie zarchiwizowany.",
   "84f3d2cefc8d2a74": "Pytaj przed usunięciem wątku i jego historii czatu.",
   "ca169211b232a6c4": "Pytaj przed zamknięciem terminali i zatrzymaniem ich działających procesów.",
-  "3fc130f1e8170073": "Tryb przytrzymania także wyłącza przy dwóch szybkich naciśnięciach.",
+  "ccfee7e58c16ddb7": "Wybierz, czy aplikacja desktopowa ma się zamykać od razu, po przytrzymaniu, czy po dwóch szybkich naciśnięciach.",
   "72c7fda6ae301e6d": "Domyślne ustawienie systemowe podąża za językiem przeglądarki lub systemu.",
   "b9ebecdb8db71466": "Domyślne ustawienie systemowe podąża za preferencją zegara przeglądarki lub systemu.",
   "62f8a7774dc1ffb7": "Kolejkuj",

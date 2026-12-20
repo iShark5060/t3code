@@ -867,6 +867,26 @@ describe("evaluatePullRequestWatch", () => {
 
   it.each([
     [
+      "a literal inline comment and hidden bookkeeping",
+      "Use `<!-- keep -->`, <!-- internal --> then retry.",
+      "Use `<!-- keep -->`, then retry.",
+    ],
+    [
+      "fenced and indented code beside a multiline hidden comment",
+      "~~~html\n<!-- keep -->\n~~~\n\n    <!-- keep too -->\n\n<!-- hidden\n\n```html\nsecret\n```\n-->\nDone.",
+      "~~~html <!-- keep --> ~~~ <!-- keep too --> Done.",
+    ],
+    [
+      "an unclosed backtick before a hidden comment block",
+      "Run `make\n<!-- bot: `internal` -->\nDone.",
+      "Run `make Done.",
+    ],
+    [
+      "escaped backticks around an inline hidden comment",
+      "Use \\` <!-- internal --> or \\`.",
+      "Use \\` or \\`.",
+    ],
+    [
       "a bot's leading badge",
       '<a href="https://app.coderabbit.ai/change-stack/o/r/pull/1?cs_source=review_comment"><picture><source media="(prefers-color-scheme: dark)" srcset="https://coderabbit.ai/badge-dark.svg"><img alt="Severity > `Minor`" src="https://coderabbit.ai/badge.svg"></picture></a>\r\n\r\n_⚠️ Potential issue_ | _🟠 Major_\r\n\r\n**Guard the empty list.**',
       "_⚠️ Potential issue_ | _🟠 Major_ **Guard the empty list.**",
@@ -883,6 +903,21 @@ describe("evaluatePullRequestWatch", () => {
       report,
     });
     assert.include(text, `: "${quoted}" `);
+  });
+
+  it("quotes a deeply nested remark without recursing over it", () => {
+    const body = `Please fix the failing test.\n\n${"> ".repeat(6000)}<!-- \`internal\` -->`;
+    const report = evaluatePullRequestWatch(watch(), detail(), [
+      remark("reviewer", "2026-10-02T12:06:00Z", body),
+    ]);
+    const { text } = pullRequestWatchMessage({
+      number: 1,
+      url: "https://github.com/o/r/pull/1",
+      baseBranch: "main",
+      headSha: null,
+      report,
+    });
+    assert.include(text, ': "Please fix the failing test. > > ');
   });
 
   it("reports a conflict once, until the branch is clean again", () => {

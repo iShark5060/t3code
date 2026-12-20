@@ -502,7 +502,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           Stream.filter((snapshot) => snapshot.models.length === 3),
         ),
       );
-      yield* harness.provider.onConfigOptionsUpdated(configOptions, { fromCatalogProbe: true });
+      yield* harness.provider.onConfigOptionsUpdated(configOptions, { reportsDefaults: true });
       expect((yield* nextSnapshot)[0]).toMatchObject({
         models: buildAntigravityModelsFromSession({ configOptions }).map((model) => ({
           ...model,
@@ -512,14 +512,14 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         workspaceSnapshots: before.workspaceSnapshots,
         slashCommands: expectedCommands,
       });
-      yield* harness.provider.onConfigOptionsUpdated([], { fromCatalogProbe: true });
+      yield* harness.provider.onConfigOptionsUpdated([], { reportsDefaults: true });
       expect((yield* harness.provider.snapshot.getSnapshot).models).toEqual([]);
       yield* harness.provider.onSessionStarted({
         ...started,
         initializeResult: { ...initializeResult, agentCapabilities: {} },
       });
       const nextRefresh = yield* harness.nextPublish((snapshot) => snapshot.models.length === 3);
-      yield* harness.provider.onConfigOptionsUpdated(configOptions, { fromCatalogProbe: true });
+      yield* harness.provider.onConfigOptionsUpdated(configOptions, { reportsDefaults: true });
       const refreshed = yield* nextRefresh;
       expect(refreshed.models.some((model) => model.supportsAudioInput)).toBe(false);
     }),
@@ -636,7 +636,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         // A catalog probe records each model's default level and keeps the default model intact.
         yield* harness.provider.onConfigOptionsUpdated(
           [switchedToCarbon, thinking("medium", ["low", "medium", "high"])],
-          { fromCatalogProbe: true },
+          { reportsDefaults: true },
         );
         const probed = yield* harness.provider.snapshot.getSnapshot;
         expect(probed.models.find((model) => model.slug === "neon")?.isDefault).toBe(true);

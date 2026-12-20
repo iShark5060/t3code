@@ -987,7 +987,7 @@ export const AntigravityDriver: ProviderDriver<
           return Deferred.succeed(event.acknowledge, undefined).pipe(Effect.asVoid);
         }
         if (event._tag === "ConfigOptionsUpdated") {
-          return provider.onConfigOptionsUpdated(event.configOptions, { fromCatalogProbe: true });
+          return provider.onConfigOptionsUpdated(event.configOptions, { reportsDefaults: true });
         }
         return event._tag === "AvailableCommandsUpdated"
           ? provider.onAvailableCommands(event.availableCommands)
@@ -1286,6 +1286,8 @@ export const AntigravityDriver: ProviderDriver<
               ? provider.onAvailableCommands(event.availableCommands, cwd)
               : Effect.void;
           },
+          onModelDefaults: (configOptions) =>
+            provider.onConfigOptionsUpdated(configOptions, { reportsDefaults: true }),
           continuationRequests,
           nativeLogging: (threadId) =>
             makeNativeLogger({

@@ -366,6 +366,7 @@ export const IssueListProjectError = Schema.Struct({
   projectId: ProjectId,
   projectTitle: TrimmedNonEmptyString,
   message: TrimmedNonEmptyString,
+  reason: Schema.optional(Schema.Literal("unauthenticated")),
 });
 export type IssueListProjectError = typeof IssueListProjectError.Type;
 

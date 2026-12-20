@@ -25,6 +25,7 @@ import {
   deriveThreadActivityRun,
   deriveThreadRuntime,
   formatSelectedEffort,
+  formatSubagentEffort,
   isBackgroundWorkStopPending,
   presentRunStop,
   threadRuntimeHasInterruptibleRun,
@@ -407,6 +408,48 @@ describe("thread execution presentation", () => {
       deriveThreadActivityRun(projection, [{ instanceId, driver, displayName: undefined }])
         ?.providerStartingLabel,
     ).toBe("Starting ACP Registry");
+  });
+});
+
+describe("formatSubagentEffort", () => {
+  const claudeProvider = {
+    driver: ProviderDriverKind.make("claudeAgent"),
+    models: [
+      {
+        slug: "claude-opus-4-6",
+        name: "Claude Opus 4.6",
+        aliases: ["claude-opus-4-6-20260301"],
+        isCustom: false,
+        capabilities: {
+          optionDescriptors: [
+            {
+              id: "effort",
+              label: "Effort",
+              type: "select" as const,
+              role: "reasoning" as const,
+              options: [
+                { id: "medium", label: "Medium" },
+                { id: "high", label: "High" },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+  };
+
+  it("formats catalog effort labels when the selection uses an alias or dated model id", () => {
+    expect(
+      formatSubagentEffort({
+        modelSlug: "claude-opus-4-6",
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus-4-6-20260301",
+          options: [{ id: "effort", value: "high" }],
+        },
+        provider: claudeProvider,
+      }),
+    ).toBe("High");
   });
 });
 

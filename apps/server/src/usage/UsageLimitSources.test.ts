@@ -489,12 +489,15 @@ it.effect("the reset fallback refreshes its hub, and a stalled hub cannot hold t
       })),
     };
     let current: ReadonlyArray<UsageLimitSourceSnapshot> = [cached];
-    let refresh: Effect.Effect<void> = Effect.sync(() => {
+    let refresh: UsageLimitSources.UsageLimitSources["Service"]["refresh"] = Effect.sync(() => {
       current = [roomLeft];
+      return current;
     });
     const lookup = UsageLimitSources.UsageLimitResetFallback.pipe(
       Effect.flatMap((fallback) =>
-        fallback.resetAt(ProviderDriverKind.make("claudeAgent"), "http://hub.test", null),
+        fallback.resetAt(ProviderDriverKind.make("claudeAgent"), "http://hub.test", null, {
+          freshOnly: false,
+        }),
       ),
       Effect.provide(
         UsageLimitSources.layerResetFallback.pipe(

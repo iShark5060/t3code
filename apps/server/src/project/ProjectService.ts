@@ -9,6 +9,7 @@ import {
   type ProjectTrackedFolder,
   type ProjectUpdatePayload,
   type ProjectSnapshot,
+  type RepositoryIdentity,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -41,10 +42,12 @@ import {
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import { planThreadDeletion } from "../orchestration-v2/ThreadDeletion.ts";
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { deletedProjectOverridePatch } from "../provider/ProjectSettingsOverrideSweep.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { isScratchFolderRoot } from "./ManagedProjectFolders.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import { makeIsWorktreeContainer, makeLinkedWorktreeMain } from "./worktreeContainer.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
@@ -205,6 +208,13 @@ export class ProjectService extends Context.Service<
     readonly listShells: (options?: {
       readonly projectIds?: ReadonlyArray<ProjectId>;
     }) => Effect.Effect<ReadonlyArray<OrchestrationProjectShell>, ProjectOperationError>;
+    /**
+     * Repository identities of `paths` that are registered tracked folders. Unregistered paths and
+     * folders without a resolvable remote are skipped.
+     */
+    readonly listTrackedRepositories: (
+      paths: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<RepositoryIdentity>>;
     /** Monotonic counter bumped whenever projects or their workspace/tracked folders change. */
     readonly topologyRevision: Effect.Effect<number>;
   }
@@ -221,6 +231,7 @@ export const make = Effect.gen(function* () {
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+  const serverConfig = yield* ServerConfig.ServerConfig;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -273,9 +284,20 @@ export const make = Effect.gen(function* () {
       return;
     scanningRoots.add(row.workspaceRoot);
     folderSyncDue.set(row.projectId, now + FOLDER_SYNC_INTERVAL_MS);
-    const discovered = yield* discoverFolders(row.workspaceRoot).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
+    const discovered = yield* isScratchFolderRoot(
+      row.workspaceRoot,
+      serverConfig.baseDir,
+      fileSystem,
+      path,
+    ).pipe(
+      Effect.flatMap((isScratch) =>
+        isScratch
+          ? Effect.succeed<ReadonlyArray<ProjectTrackedFolder>>([])
+          : discoverFolders(row.workspaceRoot).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            ),
+      ),
       folderScans.withPermits(1),
       Effect.ensuring(Effect.sync(() => scanningRoots.delete(row.workspaceRoot))),
     );
@@ -368,9 +390,15 @@ export const make = Effect.gen(function* () {
   });
   // A folder may be missing from disk: it shows as missing until it is restored or removed.
   const withDiscovered = (workspaceRoot: string, added: ReadonlyArray<ProjectTrackedFolder>) =>
-    projectFolders({ workspaceRoot, trackedFolders: added }).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
+    isScratchFolderRoot(workspaceRoot, serverConfig.baseDir, fileSystem, path).pipe(
+      Effect.flatMap((isScratch) =>
+        isScratch
+          ? Effect.succeed(mergeProjectFolders([], added))
+          : projectFolders({ workspaceRoot, trackedFolders: added }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            ),
+      ),
     );
 
   const normalizeTrackedFolders = Effect.fn("ProjectService.normalizeTrackedFolders")(function* (
@@ -1082,6 +1110,25 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const listTrackedRepositories: ProjectService["Service"]["listTrackedRepositories"] = Effect.fn(
+    "ProjectService.listTrackedRepositories",
+  )(function* (paths) {
+    const shells = yield* Effect.result(projects.listShells());
+    if (Result.isFailure(shells)) {
+      yield* Effect.logWarning("Could not list projects for tracked repositories", shells.failure);
+      return [];
+    }
+    const tracked = new Set(
+      shells.success.flatMap(({ trackedFolders }) => trackedFolders?.map((f) => f.path) ?? []),
+    );
+    const identities = yield* Effect.forEach(
+      new Set(paths.filter((path) => tracked.has(path))),
+      projectEnrichment.readRepositoryIdentity,
+      { concurrency: 4 },
+    );
+    return identities.filter((identity) => identity !== null);
+  });
+
   return ProjectService.of({
     create,
     bootstrap,
@@ -1096,6 +1143,7 @@ export const make = Effect.gen(function* () {
     listPage,
     getShell,
     listShells,
+    listTrackedRepositories,
     topologyRevision: Effect.sync(() => topologyRevision),
   });
 });

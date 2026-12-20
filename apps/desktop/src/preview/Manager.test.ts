@@ -307,6 +307,7 @@ const makeTestPreviewWebContents = (
     on: vi.fn(),
     once: vi.fn(),
     off: vi.fn(),
+    removeAllListeners: vi.fn(),
     listeners: () => [],
     ipc: { on: vi.fn(), off: vi.fn() },
     send: webviewSend,

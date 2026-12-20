@@ -125,7 +125,7 @@ import {
   deriveProviderExtensionStatuses,
   deriveReportedModelSelection,
   deriveResumableRunId,
-  formatModelSelectionEffort,
+  formatSubagentEffort,
   deriveRunlessWorkStartedAt,
   deriveThreadActivityRun,
   deriveLatestThreadRun,
@@ -2240,13 +2240,17 @@ export default function ChatView(props: ChatViewProps) {
     ? getTriggerDisplayModelName(providerSubagentCatalogModel, selectedProviderEntry?.driverKind)
     : formatModelSlugName(activeThread?.modelSelection.model ?? "");
   const providerSubagentEffortLabel =
-    activeThread === undefined
+    activeThread === undefined || selectedProviderEntry === undefined
       ? null
-      : formatModelSelectionEffort(
-          activeThread.modelSelection,
-          providerSubagentModels,
-          reportedModelSelection,
-        );
+      : formatSubagentEffort({
+          modelSlug: providerSubagentModelSlug ?? activeThread.modelSelection.model.trim(),
+          modelSelection: activeThread.modelSelection,
+          provider: {
+            driver: selectedProviderEntry.driverKind,
+            models: providerSubagentModels,
+          },
+          reportedSelection: reportedModelSelection,
+        });
   const showComposerContextStrip =
     !embedded &&
     shouldShowComposerContextStrip({
