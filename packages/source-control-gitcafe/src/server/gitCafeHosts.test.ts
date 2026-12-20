@@ -23,10 +23,23 @@ describe("gitCafeHosts", () => {
     });
   });
 
-  it.each(["https://evil.git.cafe/team/project.git", "https://git.cafe/team/nested/project.git"])(
-    "is not a GitCafe repository: %s",
-    (url) => {
-      assert.isNull(GitCafeHosts.parseGitCafeRemote(url));
-    },
-  );
+  it.each([
+    "https://evil.git.cafe/team/project.git",
+    "https://git.cafe/team/nested/project.git",
+    "https://git.cafe/acme/..",
+    "https://git.cafe/acme/..git",
+    "ssh@git.cafe:../admin.git",
+  ])("is not a GitCafe repository: %s", (url) => {
+    assert.isNull(GitCafeHosts.parseGitCafeRemote(url));
+  });
+
+  it("rejects dot-segment owner and repository names in repository paths", () => {
+    for (const path of ["acme/.", "./project", "../admin"]) {
+      assert.isNull(GitCafeHosts.gitCafeRepositoryPath(path), path);
+    }
+    assert.strictEqual(
+      GitCafeHosts.gitCafeRepositoryPath("team/project.git.git"),
+      "team/project.git",
+    );
+  });
 });

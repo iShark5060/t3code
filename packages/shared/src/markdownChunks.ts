@@ -1603,10 +1603,10 @@ function splitMarkdownBlocks(
             : indent >= fenceIndent
               ? continued.slice(fenceIndent)
               : "";
+          const isListSpanningHtml =
+            Boolean(fenceIndent) && TEXT_SPANNING_BLOCKS.some(([open]) => open.test(fenceContent));
           const listCloser =
-            fenceIndent &&
-            (FENCE_OPEN.test(fenceContent) ||
-              TEXT_SPANNING_BLOCKS.some(([open]) => open.test(fenceContent)))
+            fenceIndent && (FENCE_OPEN.test(fenceContent) || isListSpanningHtml)
               ? blockCloser(fenceContent, math)
               : null;
           const indentedCode: boolean =
@@ -1826,7 +1826,8 @@ function splitMarkdownBlocks(
             !skippedContainedFootnote &&
             !BLANK_LINE.test(line) &&
             !QUOTED_BLANK_LINE.test(line) &&
-            (!isSpanningBlockOpen(line, math) || INLINE_MATH_LINE.test(line))
+            (!isSpanningBlockOpen(line, math) || INLINE_MATH_LINE.test(line)) &&
+            !isListSpanningHtml
           ) {
             isBodyLine[lineIndex] =
               ATX_HEADING.test(line) || thematicBreak || setextHeading

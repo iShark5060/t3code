@@ -2082,6 +2082,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
     const codex = ProviderDriverKind.make("codex");
     const cursor = ProviderDriverKind.make("cursor");
     const bedrock = { name: "CLAUDE_CODE_USE_BEDROCK", value: "1", sensitive: false };
+    const codexGateway = {
+      name: "OPENAI_BASE_URL",
+      value: "https://gateway.example",
+      sensitive: false,
+    };
     const policy: ManagedPolicyDocument = {
       schemaVersion: 1,
       organization: "Example Corp",
@@ -2094,7 +2099,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
               environment: [{ name: bedrock.name, value: bedrock.value }],
               binaryPath: "/opt/claude/bin/claude",
             },
-            [codex]: { locked: false, launchArgs: "-c model_provider=gateway" },
+            [codex]: {
+              locked: false,
+              launchArgs: "-c model_provider=gateway",
+              environment: [{ name: codexGateway.name, value: codexGateway.value }],
+            },
           },
         },
       },
@@ -2115,10 +2124,65 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
               codex: { driver: cursor, enabled: true },
             },
             textGenerationModelSelection: { instanceId: cursorId, model: "auto" },
+            projectSettingsOverrides: {
+              "project-cursor": {
+                textGenerationModelSelection: { instanceId: cursorId, model: "auto" },
+                sourceControlWriterModelSelection: { instanceId: cursorId, model: "auto" },
+                reviewGuideModelSelection: { instanceId: "claudeAgent", model: "claude-haiku-5-5" },
+                defaultAutoPull: true,
+              },
+              "project-cleared": { reviewGuideModelSelection: null },
+              "project-review": {
+                reviewGuideModelSelection: { instanceId: cursorId, model: "auto" },
+              },
+            },
           }),
         );
 
         const settings = yield* service.getSettings;
+        // Project overrides fall back to the filtered global selections instead of a disallowed one.
+        assert.deepEqual(settings.projectSettingsOverrides[ProjectId.make("project-cursor")], {
+          reviewGuideModelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-haiku-5-5",
+          },
+          defaultAutoPull: true,
+        });
+        assert.deepEqual(settings.projectSettingsOverrides[ProjectId.make("project-cleared")], {
+          reviewGuideModelSelection: null,
+        });
+        const stored = JSON.parse(yield* fs.readFileString(config.settingsPath));
+        assert.deepEqual(
+          stored.projectSettingsOverrides["project-cursor"].sourceControlWriterModelSelection,
+          {
+            instanceId: cursorId,
+            model: "auto",
+          },
+        );
+        // Editing another project setting echoes the filtered entry; the hidden selections stay.
+        yield* service.updateSettings({
+          projectSettingsOverrides: {
+            [ProjectId.make("project-cursor")]: {
+              ...settings.projectSettingsOverrides[ProjectId.make("project-cursor")],
+              sourceControlWriterModelSelection: null,
+              defaultAutoPull: false,
+            },
+            [ProjectId.make("project-cleared")]: {},
+            [ProjectId.make("project-review")]: { defaultAutoPull: true },
+          },
+        });
+        const edited = JSON.parse(yield* fs.readFileString(config.settingsPath));
+        assert.deepEqual(edited.projectSettingsOverrides["project-cursor"], {
+          textGenerationModelSelection: { instanceId: cursorId, model: "auto" },
+          sourceControlWriterModelSelection: null,
+          reviewGuideModelSelection: { instanceId: "claudeAgent", model: "claude-haiku-5-5" },
+          defaultAutoPull: false,
+        });
+        assert.isUndefined(edited.projectSettingsOverrides["project-cleared"]);
+        assert.deepEqual(edited.projectSettingsOverrides["project-review"], {
+          reviewGuideModelSelection: { instanceId: cursorId, model: "auto" },
+          defaultAutoPull: true,
+        });
         // Never deleted: the instance stays for its threads, and the registry shows it unavailable.
         assert.equal(settings.providerInstances[cursorId]?.driver, cursor);
         // Built-in text generation does not fall back onto a disallowed driver either.
@@ -2286,15 +2350,40 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         });
         assert.isUndefined(stored.providerInstances[codexId]);
 
-        // Unlocked fields are the user's to override.
+        // Unlocked fields are the user's to override, including setting them back to policy defaults.
+        const customCodexEnv = { ...codexGateway, value: "https://personal.example" };
         yield* service.updateProviderInstance({
           operation: "upsert",
           instanceId: codexId,
-          instance: { driver: codex, config: { launchArgs: "--mine" } },
+          instance: {
+            driver: codex,
+            config: { launchArgs: "--mine" },
+            environment: [customCodexEnv],
+          },
         });
         assert.deepEqual((yield* service.getSettings).providerInstances[codexId]?.config, {
           launchArgs: "--mine",
         });
+        assert.deepEqual((yield* service.getSettings).providerInstances[codexId]?.environment, [
+          customCodexEnv,
+        ]);
+        yield* service.updateProviderInstance({
+          operation: "upsert",
+          instanceId: codexId,
+          instance: {
+            driver: codex,
+            config: { launchArgs: "-c model_provider=gateway" },
+            environment: [codexGateway],
+          },
+        });
+        const updatedCodex = (yield* service.getSettings).providerInstances[codexId];
+        assert.deepEqual(updatedCodex?.config, { launchArgs: "-c model_provider=gateway" });
+        assert.deepEqual(updatedCodex?.environment, [codexGateway]);
+        const updatedStored = JSON.parse(yield* fs.readFileString(config.settingsPath));
+        assert.deepEqual(updatedStored.providerInstances[codexId]?.config, {
+          launchArgs: "-c model_provider=gateway",
+        });
+        assert.deepEqual(updatedStored.providerInstances[codexId]?.environment, [codexGateway]);
       }).pipe(Effect.provide(layerServerSettings(policy))),
     );
   },

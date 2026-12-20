@@ -35,6 +35,12 @@ it.each([
 ![](</tmp/C.png>)`,
   },
   {
+    name: "an over-indented list item still needs a preview on mobile",
+    text: "-       ![a](/tmp/a.png)",
+    saved: ["/tmp/a.png"],
+    expected: "-       ![a](/tmp/a.png)\n\n![](</tmp/a.png>)",
+  },
+  {
     name: "a leading byte-order mark keeps an unclosed fence closable",
     text: "\uFEFF```\nunfinished",
     saved: ["/tmp/a.png"],
@@ -45,6 +51,19 @@ it.each([
     text: "\uFEFF<pre>\nunfinished",
     saved: ["/tmp/a.png"],
     expected: "\uFEFF<pre>\nunfinished\n</pre>\n\n![](</tmp/a.png>)",
+  },
+  {
+    name: "an embed spelled with a dot segment counts as shown",
+    text: "![](/tmp/./demo.png) ![](/tmp/x/../b.png)",
+    saved: ["/tmp/demo.png", "/tmp/b.png"],
+    expected: "![](/tmp/./demo.png) ![](/tmp/x/../b.png)\n\n![](</tmp/b.png>)",
+  },
+  {
+    name: "dot segments never merge a different or network path",
+    text: "![](/tmp/./demo.png%20) ![](//tmp/demo.png)",
+    saved: ["/tmp/demo.png", "/.//tmp/demo.png"],
+    expected:
+      "![](/tmp/./demo.png%20) ![](//tmp/demo.png)\n\n![](</tmp/demo.png>)\n\n![](</.//tmp/demo.png>)",
   },
   {
     name: "Windows, UNC and reserved characters keep their path",

@@ -293,6 +293,16 @@ const isStartTag = (source: string) => /^<(?!plaintext(?=[\s/>]))[a-z]/i.test(so
 const HTML_TAG_ATTR = /([^\s"'<>/=]+)(?:\s*=\s*("[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s>]*))?/g;
 const PLAIN_TEXT_ATTR = /^(?:title|alt|placeholder|aria-label|aria-description)$/i;
 const blank = (source: string) => source.replace(/[^\r\n]+/g, (run) => " ".repeat(run.length));
+const CSS_COMMENT_CONTEXT = new RegExp(
+  String.raw`\\[\s\S]|(?<![\w-])url\((?!\s*["'])\s*(?:\\[\s\S]|[^)\\\r\n\f])*\)?|"(?:\\(?:\r\n|[\s\S])|[^"\\\r\n\f])*"?|'(?:\\(?:\r\n|[\s\S])|[^'\\\r\n\f])*'?|(\/\*[\s\S]*?(?:\*\/|$))`,
+  "gi",
+);
+const blankCssComments = (css: string) =>
+  css.includes("/*")
+    ? css.replace(CSS_COMMENT_CONTEXT, (source, comment?: string) =>
+        comment === undefined ? source : blank(comment),
+      )
+    : css;
 const blankPlainTextAttrs = (tag: string) =>
   tag.replace(HTML_TAG_ATTR, (attr, name: string, value: string | undefined) =>
     value && PLAIN_TEXT_ATTR.test(name) ? attr.slice(0, -value.length) + blank(value) : attr,
@@ -309,7 +319,10 @@ const findLocalImages = (html: string) => {
         source.startsWith("<!--")
           ? blank(source)
           : openTag
-            ? blankPlainTextAttrs(openTag) + source.slice(openTag.length)
+            ? blankPlainTextAttrs(openTag) +
+              (/^<style(?=[\s/>])/i.test(openTag)
+                ? blankCssComments(source.slice(openTag.length))
+                : source.slice(openTag.length))
             : isStartTag(source)
               ? blankPlainTextAttrs(source)
               : source,

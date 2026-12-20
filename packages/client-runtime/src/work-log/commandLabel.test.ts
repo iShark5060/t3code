@@ -9,6 +9,9 @@ import {
 describe("commandProgramName", () => {
   it.each([
     ['bash -euo pipefail -c "ls -la"', "ls"],
+    ["bash -oe pipefail -c 'git status'", "git"],
+    ["bash -oO pipefail globstar -c 'git status'", "git"],
+    ["bash -c -oe pipefail 'git status'", "git"],
     ["zsh -lc 'CI=1 env -u DEBUG sudo -u root vp test run'", "vp"],
     // regression: #9371 a multiline script whose later line re-quotes must still label its first program
     ["/bin/zsh -lc 'git status\nsed -n '\"'1,20p' apps/web/src/components/DiffPanel.tsx\"", "git"],
@@ -74,6 +77,14 @@ describe("commandProgramName", () => {
     ["source ~/.nvm/nvm.sh && nvm use", "nvm"],
     ['DIR="$(python3 -c "import sys; print(sys.version)")" && pnpm test', null],
   ])("skips shell setup unless an assignment runs a command: %s", (command, program) => {
+    expect(commandProgramName(command)).toBe(program);
+  });
+
+  it.each([
+    ["arr[0]=1 git status", "git"],
+    ["map[a[1]]+=x vp test", "vp"],
+    ["bash -c 'arr[0]=1 git status'", "git"],
+  ])("skips indexed array assignments before the program: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });
 
@@ -145,6 +156,14 @@ describe("commandProgramName", () => {
   });
 
   it.each([
+    [String.raw`cd x\ #tag; git --version`, "git"],
+    [String.raw`cd x\;#tag; git --version`, "git"],
+    [String.raw`cd x\\ #tag; git --version`, null],
+  ])("respects shell comment boundaries: %j", (command, program) => {
+    expect(commandProgramName(command)).toBe(program);
+  });
+
+  it.each([
     // bash decodes an ANSI-C quoted delimiter, so the body ends at `EOF`
     ["cd repo <<$'E\\x4fF'\nbody\nEOF\ngit status", "git"],
     // `$$` is literal, so the quote after it is an ordinary one: the delimiter is `$$x`
@@ -158,6 +177,12 @@ describe("commandDisplayText with shell option terminators", () => {
   it.each([
     ['bash -eo pipefail -c "printf ok"', "printf ok"],
     ["zsh --emulate sh -c 'printf ok'", "printf ok"],
+    [
+      `bash -c "$(printf '%s' 'printf x; printf y')"`,
+      `bash -c "$(printf '%s' 'printf x; printf y')"`,
+    ],
+    ["bash -c `cat script.sh`", "bash -c `cat script.sh`"],
+    ["bash -c '$(printf x); `printf y`'", "$(printf x); `printf y`"],
   ])("shows %j as %j", (input, expected) => {
     expect(commandDisplayText(input)).toBe(expected);
   });

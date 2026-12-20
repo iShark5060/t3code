@@ -95,7 +95,8 @@ function startThreadVisitTracker(hooks: ThreadVisitTrackerHooks) {
   // the shell only decides when the server hears about it.
   // Recorded even when the server cannot take opens, so recents follow
   // it. A palette pick already sent the open with its query.
-  let openPending = hooks.threadOpens.claim(ref.environmentId, ref.threadId, hooks.now());
+  let openClaimed = false;
+  let openPending = false;
   // Dedupe per watermark: the shell updates again before the command's echo
   // lands. It also keeps a mark-unread on the open thread sticky, since the
   // rewind leaves updatedAt untouched.
@@ -221,8 +222,15 @@ function startThreadVisitTracker(hooks: ThreadVisitTrackerHooks) {
 
   const onShell = (shell: VisitedShell | null) => {
     clearTimer();
-    if (shell === null) return;
     if (!hooks.viewing()) return;
+    if (!openClaimed) {
+      // Seeing the thread is the open, whether or not its shell has arrived. Recorded even
+      // when the server cannot take opens, so recents follow it. A palette pick already
+      // sent the open with its query.
+      openClaimed = true;
+      openPending = hooks.threadOpens.claim(ref.environmentId, ref.threadId, hooks.now());
+    }
+    if (shell === null) return;
 
     const shellUpdatedAtMs = Date.parse(shell.updatedAt);
     if (Number.isNaN(shellUpdatedAtMs)) return;

@@ -670,6 +670,9 @@ describe("DocumentText", () => {
               '<w:p><w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p>' +
               "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>North</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>12</w:t></w:r></w:p><w:p><w:r><w:t>34</w:t></w:r></w:p></w:tc></w:tr></w:tbl>" +
               "<w:p><w:r><w:t>Fee </w:t></w:r><w:del><w:r><w:delText>$500</w:delText></w:r></w:del><w:ins><w:r><w:t>$700</w:t></w:r></w:ins></w:p>" +
+              "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Service</w:t></w:r></w:p></w:tc></w:tr>" +
+              '<w:tr><w:trPr><w:del w:id="1" w:author="Reviewer"/></w:trPr><w:tc><w:p><w:r><w:t>Cancelled surcharge</w:t></w:r></w:p></w:tc></w:tr>' +
+              '<w:tr><w:trPr><w:ins w:id="2" w:author="Reviewer"/></w:trPr><w:tc><w:p><w:r><w:t>Replacement surcharge</w:t></w:r></w:p></w:tc></w:tr></w:tbl>' +
               "<w:p><w:r><w:drawing><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>Callout box</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></w:drawing></w:r></w:p>" +
               "<w:p><w:r><w:t>Before </w:t><w:drawing><wps:wsp><wps:txbx><w:txbxContent><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Item</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Q1</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:txbxContent></wps:txbx></wps:wsp></w:drawing></w:r></w:p>" +
               "<w:p><w:r><w:t>Open</w:t>" +
@@ -722,6 +725,8 @@ describe("DocumentText", () => {
             "☒ [Note: Archive draft.\nNorth pier: 12 m][Note: South pier: 8 m]",
             "North\t12 34",
             "Fee $700",
+            "Service",
+            "Replacement surcharge",
             "Callout box",
             "Before \nItem\tQ1",
             "Open T3 & Co first.\n\nLogo",
@@ -745,6 +750,7 @@ describe("DocumentText", () => {
           ],
           absent: [
             "$500",
+            "Cancelled surcharge",
             "icon.png",
             "Picture",
             "Divider",

@@ -6,7 +6,15 @@ import { userEvent } from "vite-plus/test/browser";
 import { render } from "../../test/render";
 import { BrowserDeviceToolbar } from "./BrowserDeviceToolbar";
 
-function Viewport({ width = 1920, height = 1080 }: { width?: number; height?: number }) {
+function Viewport({
+  width = 1920,
+  height = 1080,
+  onCommit,
+}: {
+  width?: number;
+  height?: number;
+  onCommit?: () => Promise<void>;
+}) {
   const [setting, setSetting] = useState<PreviewViewportSetting>({
     _tag: "freeform",
     width,
@@ -21,7 +29,10 @@ function Viewport({ width = 1920, height = 1080 }: { width?: number; height?: nu
         width={800}
         aspectRatio={aspectRatio}
         onAspectRatioChange={setAspectRatio}
-        onChange={async (next) => setSetting(next)}
+        onChange={async (next) => {
+          await onCommit?.();
+          setSetting(next);
+        }}
       />
       <output aria-label="Saved viewport">
         {setting.width} × {setting.height}

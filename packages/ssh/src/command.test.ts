@@ -13,7 +13,12 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Deferred from "effect/Deferred";
 
 import { SshAuthUrlOpener } from "./auth.ts";
-import { parseSshResolveOutput, remoteStateKey, runSshCommand } from "./command.ts";
+import {
+  controlMasterArgs,
+  parseSshResolveOutput,
+  remoteStateKey,
+  runSshCommand,
+} from "./command.ts";
 import { SshCommandError } from "./errors.ts";
 
 const encoder = new TextEncoder();
@@ -76,6 +81,17 @@ describe("ssh command", () => {
         ),
       ),
     );
+  });
+
+  it("passes a ControlMaster path with spaces and percent signs through -S", () => {
+    assert.deepEqual(controlMasterArgs("/Users/John  Smith/50%/cm-abc "), [
+      "-F",
+      "none",
+      "-S",
+      "/Users/John  Smith/50%%/cm-abc ",
+      "-o",
+      "ProxyCommand=false",
+    ]);
   });
 
   // Remote servers store state under this key, so it must not change across releases.

@@ -669,4 +669,40 @@ describe("chunked Markdown footnotes", () => {
     const text = `${filler}${body}\n\n${filler}[^1]: note\n[^2]: other\n`;
     expect(splitMarkdown(text, 100, { math: false }).footnotes?.chunkRefs.flat()).toEqual(refs);
   });
+
+  it("ignores footnote look-alikes in single-line spanning HTML blocks inside lists", () => {
+    const filler = "filler paragraph text.\n\n".repeat(10);
+    const text = [
+      filler,
+      "- <pre>[^fake]</pre>",
+      "- <style>[^fake]</style>",
+      "- <?xml [^fake] ?>",
+      "- - nested",
+      "",
+      "    <pre>[^fake]</pre>",
+      "",
+      filler,
+      "Paragraph",
+      "2. <pre>[^inline]</pre>",
+      "",
+      "Real[^real].",
+      "",
+      "[^fake]: Fake note",
+      "",
+      "[^inline]: Inline note",
+      "",
+      "[^real]: Real note",
+    ].join("\n");
+
+    const { chunks, definitions, footnotes } = splitMarkdown(text, 100);
+    const realChunkIndex = chunks.findIndex((chunk) => chunk.text.includes("Real[^real]."));
+    expect(realChunkIndex).toBeGreaterThan(0);
+    expect(footnotes?.chunkRefs.flat()).toEqual(["inline", "real"]);
+    expect(
+      buildMarkdownFootnotesSection(definitions, footnotes)?.text.startsWith(
+        "[^inline] [^real]\n\n",
+      ),
+    ).toBe(true);
+    expect(findFootnoteRefChunkIndex(footnotes!, 2, 1)).toBe(realChunkIndex);
+  });
 });

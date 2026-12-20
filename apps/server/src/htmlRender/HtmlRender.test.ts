@@ -61,7 +61,11 @@ describe("HtmlRender", () => {
       const png = path.join(directory, "private.png");
       yield* fileSystem.writeFile(png, PNG_BYTES);
 
-      for (const html of [`<img src="${png}">`, `<p title="<head>">"${png}"</p>`]) {
+      for (const html of [
+        `<img src="${png}">`,
+        `<p title="<head>">"${png}"</p>`,
+        `<style>.a{content:"/*";background:url(${png})}</style>`,
+      ]) {
         const error = yield* htmlRender.prepare(html, false).pipe(Effect.flip);
         expect(error._tag, html).toBe("HtmlRenderLocalImagesDeniedError");
       }
@@ -86,6 +90,7 @@ describe("HtmlRender", () => {
       const cssUrl = (file: string) => encodeURI(file);
       const ampersandPngBytes = new Uint8Array([...PNG_BYTES, 0x01]);
       const commented = `<!-- 📸\r\n<img src="/t3-missing/shot.png"> -->`;
+      const cssCommented = `/* 📸\r\n background: url(/t3-missing/css.png); background: url("${png}"); */`;
       const quotedInText = `<p>Saved as "${png}"; delete '/t3-missing/old.png' first.</p>`;
       const quotedInAttr = `<div title="Saved as '${png}' or url(/t3-missing/old.png)" alt="/t3-missing/whole.png">Done</div>`;
       yield* fileSystem.writeFile(png, PNG_BYTES);
@@ -107,7 +112,7 @@ describe("HtmlRender", () => {
           `${commented}<img src="${path.join(directory, "sh&#111;t.png")}"><img src="${encodedPng}"><img src="${svg}#svgView(viewBox(0,0,64,64))"><div style="background:url(${cssUrl(svg)})"></div><div style="background:url(${cssUrl(svg)}#mark)"></div>`,
           `<img src="${literalEntityPng}"><div style="background:url(${cssUrl(literalEntityPng)})"></div>`,
           `<img alt="literal ampersand" src="${path.join(directory, "a&amp;copy.png")}">`,
-          `<style>.shot{background:url(${cssUrl(literalEntityPng)})}</style>`,
+          `<style data-comment="/*">${cssCommented}.note::after{content:"/*"}.keep{background:url(https://example.com/*)}.shot{background:url(${cssUrl(literalEntityPng)})}</style>`,
           `${quotedInText}${quotedInAttr}<style data-base=/assets/>.hero{background:url(${cssUrl(png)})}</style>`,
           `<textarea title="Saved to '/t3-missing/attr.png'" style="background:url(${cssUrl(png)})">Notes</textarea>`,
           `<svg xmlns="http://www.w3.org/2000/svg"><title/></svg><img alt="after svg" src="${png}">`,
@@ -130,7 +135,9 @@ describe("HtmlRender", () => {
       expect(prepared).toContain(`url(${svgUri})`);
       expect(prepared).toContain(`url(${svgUri}#mark)`);
       expect(prepared).toContain(`<div style="background:url(${ampersandPngUri})"></div>`);
-      expect(prepared).toContain(`<style>.shot{background:url(${pngUri})}</style>`);
+      expect(prepared).toContain(
+        `<style data-comment="/*">${cssCommented}.note::after{content:"/*"}.keep{background:url(https://example.com/*)}.shot{background:url(${pngUri})}</style>`,
+      );
       expect(prepared).toContain(
         `${quotedInText}${quotedInAttr}<style data-base=/assets/>.hero{background:url(${pngUri})}</style>`,
       );
@@ -139,7 +146,9 @@ describe("HtmlRender", () => {
         `<textarea title="Saved to '/t3-missing/attr.png'" style="background:url(${pngUri})">Notes</textarea>`,
       );
       expect(prepared).toContain(`<img alt="after svg" src="${pngUri}">`);
-      expect(prepared.replace(quotedInText, "").replace(quotedInAttr, "")).not.toContain(directory);
+      expect(
+        prepared.replace(quotedInText, "").replace(quotedInAttr, "").replace(cssCommented, ""),
+      ).not.toContain(directory);
       for (const src of kept) expect(prepared).toContain(`<img src="${src}">`);
       expect(prepared.indexOf("<head>")).toBeLessThan(prepared.indexOf('<style id="t3-theme">'));
       expect(prepared.indexOf('<style id="t3-theme">')).toBeLessThan(prepared.indexOf("<title>"));

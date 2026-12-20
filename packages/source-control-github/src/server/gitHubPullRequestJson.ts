@@ -161,6 +161,7 @@ interface CheckFields {
   readonly workflowName?: string | null | undefined;
   /** Absent for commit statuses and app-owned runs. */
   readonly workflowRun?: WorkflowRunFields | null | undefined;
+  readonly checkSuite?: { readonly id: string } | undefined;
   readonly startedAt?: string | null | undefined;
   readonly completedAt?: string | null | undefined;
   /** Branch protection requires this check; asked for on github.com only. */
@@ -691,6 +692,7 @@ const PULL_REQUEST_EVENTS = new Set(["pull_request", "pull_request_target"]);
 function toCheckEntries(raw: ReadonlyArray<CheckFields> | null | undefined): ReadonlyArray<{
   readonly check: PullRequestCheck;
   readonly workflowName: string | null;
+  readonly group: string;
   readonly at: string | null;
 }> {
   const lineageOf = (run: WorkflowRunFields) => `${run.workflow.id} ${run.event}`;
@@ -726,6 +728,7 @@ function toCheckEntries(raw: ReadonlyArray<CheckFields> | null | undefined): Rea
           ...(typeof check.isRequired === "boolean" ? { required: check.isRequired } : {}),
         },
         workflowName: trimmed(check.workflowName),
+        group: run?.workflow.id ?? check.checkSuite?.id ?? "status",
         at:
           status === "pending"
             ? STILL_RUNNING
@@ -1083,6 +1086,7 @@ export function toPullRequestSummary(
 export interface GitHubPullRequestWatchFingerprint {
   readonly status: string;
   readonly remarks: string;
+  readonly includesRemarkState: boolean;
 }
 
 type EditedConnection = WatchedPullRequest["comments"] | WatchedPullRequest["reviews"];
@@ -1110,12 +1114,16 @@ export function toPullRequestWatchFingerprint(
     status: [
       pr.state,
       pr.mergeable,
+      pr.mergeStateStatus,
       pr.headRefOid,
       stateCounts(contexts?.checkRunCountsByState ?? null),
       stateCounts(contexts?.statusContextCountsByState ?? null),
       pr.mergeQueueRemovals?.filteredCount ?? 0,
     ].join(" "),
+    includesRemarkState: pr.totalCommentsCount !== null,
     remarks: [
+      pr.updatedAt,
+      pr.totalCommentsCount,
       pr.comments.totalCount,
       newestEdit(pr.comments),
       pr.reviews?.totalCount ?? 0,
@@ -1416,6 +1424,7 @@ function toCheckContexts(nodes: ReadonlyArray<CheckContext>): ReadonlyArray<GitH
           ...check,
           workflowName: check.checkSuite.workflowRun?.workflow.name ?? null,
           workflowRun: check.checkSuite.workflowRun,
+          checkSuite: { id: check.checkSuite.id },
         }
       : check,
   );

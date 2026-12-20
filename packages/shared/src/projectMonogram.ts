@@ -38,11 +38,29 @@ const LONE_STACK = new RegExp(
   `\u17D2|${STACKED_CONJUNCT}|${TAI_THAM_STACK}|${LONE_INDIC_CONJUNCT}|${LONE_TIBETAN_STACK}`,
   "u",
 );
-const GLYPH = new RegExp(`${TAI_THAM_STACK}\\p{M}*|\\P{M}(?:${CONJUNCT}|\\p{M})*`, "gu");
+// Old Hangul jamo that NFKC cannot precompose (ᄒᆞᆫ) still shape as one block. Fonts do not
+// shape jamo after a precomposed syllable, and NFKC turns ㅋㅋ into bare jamo, so only L V T? joins.
+export const HANGUL_BLOCK =
+  /[\u1100-\u115F\uA960-\uA97C][\u1160-\u11A7\uD7B0-\uD7C6][\u11A8-\u11FF\uD7CB-\uD7FB]?/gu;
+const GLYPH = new RegExp(
+  `(?:${HANGUL_BLOCK.source}|${TAI_THAM_STACK}|\\P{M})(?:${CONJUNCT}|\\p{M})*`,
+  "gu",
+);
 const WORD = new RegExp(
   `(?:${TAI_THAM_STACK}|[\\p{L}\\p{N}])(?:${TAI_THAM_STACK}|(?=${CONJUNCT})(?:\\p{M}\u200D|\u200D\\p{M})|[\\p{L}\\p{N}\\p{M}])*`,
   "gu",
 );
+// NFKC leaves the legacy chillu spellings alone, so fold them into the atomic letters Unicode equates them with.
+const LEGACY_CHILLU = /[ണനരലളക]്\u200D/gu;
+const ATOMIC_CHILLU = new Map([
+  ["ണ", "ൺ"],
+  ["ന", "ൻ"],
+  ["ര", "ർ"],
+  ["ല", "ൽ"],
+  ["ള", "ൾ"],
+  ["ക", "ൿ"],
+]);
+
 const CONJUNCT_CLUSTER = new RegExp(
   `([\\p{L}\\p{N}]\\p{M}*)(?:(?:${CONJUNCT})(?:(?!${CONJUNCT})\\p{M})*)+`,
   "gu",
@@ -69,7 +87,9 @@ function splitGlyphs(value: string) {
 
 export function projectMonogram(projectName: string): string {
   // NFKC splits Thai ำ and Lao ຳ into a combining nikhahit plus aa (สำ → สํา), so leave them whole.
-  const normalized = projectName.replace(/[^\u0E33\u0EB3]+/gu, (part) => part.normalize("NFKC"));
+  const normalized = projectName
+    .replace(/[^\u0E33\u0EB3]+/gu, (part) => part.normalize("NFKC"))
+    .replace(LEGACY_CHILLU, (sequence) => ATOMIC_CHILLU.get(sequence.charAt(0)) ?? sequence);
   const words = normalized.trim().match(WORD) ?? [];
   const firstWord = words[0];
   if (!firstWord) return "PR";

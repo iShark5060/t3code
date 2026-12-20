@@ -270,20 +270,20 @@ export function pdfFindMatchRuns(runs: readonly string[], query: string) {
         const start = end;
         end += run.length;
         while (match !== -1 && match + needle.length <= start) {
-          match = lower.indexOf(needle, match + needle.length);
+          match = lower.indexOf(needle, match + 1);
         }
-        return run.length > 0 && match !== -1 && match < end;
+        return run.length > 0 && match !== -1 && match < end && match + needle.length > start;
       });
     }
   }
   const { text, owner } = pdfFindText(runs);
   const hits = runs.map(() => false);
-  for (
-    let match = text.indexOf(needle);
-    match !== -1;
-    match = text.indexOf(needle, match + needle.length)
-  )
-    for (let index = match; index < match + needle.length; index++)
+  let covered = 0;
+  for (let match = text.indexOf(needle); match !== -1; match = text.indexOf(needle, match + 1)) {
+    const end = match + needle.length;
+    for (let index = Math.max(match, covered); index < end; index++)
       for (const run of owner[index]!) hits[run] = true;
+    covered = end;
+  }
   return hits;
 }

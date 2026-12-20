@@ -7,6 +7,7 @@ import { characterEntities } from "character-entities";
 import { SaxesParser, type SaxesTagPlain } from "saxes";
 import * as Yauzl from "yauzl";
 import { notebookOutputGroups, notebookStreamText } from "@t3tools/shared/notebookOutput";
+import { terminalOutputStripHyperlinks } from "@t3tools/shared/terminalOutput";
 
 const MAX_INPUT = 16 * 1024 * 1024;
 const MAX_EXPANDED = 32 * 1024 * 1024;
@@ -261,6 +262,7 @@ interface XmlNode {
   wordPictureDescription?: string;
   wordScript?: "superscript" | "subscript";
   spaceCount?: number;
+  deletedRow?: boolean;
   wordOutlineHeadingLevel?: number;
   wordMergeCovered?: boolean;
   wordHorizontalMerge?: string;
@@ -1635,6 +1637,14 @@ function xml(
       node.odfSlideNameField = namespace === ODF_TEXT_NS || namespace === ODF_LOEXT_NS;
     }
     if (odf && (node.name === "p" || node.name === "h")) collapseOdfWhitespace(node);
+    if (extension === ".docx" && node.name === "del") {
+      if (parent.name === "trPr") {
+        const row = stack.at(-2);
+        if (row?.name === "tr") row.deletedRow = true;
+      }
+      parent.children.pop();
+      return;
+    }
     // Keep compatibility fallbacks suppressed when a hidden drawing is omitted from a branch.
     if (node.docxHidden) parent.officeHiddenContent = true;
     const epubRoot = extension === ".epub" ? (stack[1] ?? node).name : undefined;
@@ -1656,7 +1666,7 @@ function xml(
         !/^until-found$/i.test(String(tag.attributes.hidden))) ||
       ((epubRoot === "html" || epubRoot === "svg") &&
         hasImportantDisplayNone(tag.attributes.style ?? "")) ||
-      (extension === ".docx" && node.name === "del") ||
+      node.deletedRow ||
       wordRunHidden ||
       (odf && node.name === "annotation" && parent.name !== "semantics") ||
       // LibreOffice saves objects hidden on screen, such as hidden PowerPoint objects, this way.
@@ -2759,7 +2769,9 @@ const NOTEBOOK_CELL_TYPES = ["code", "markdown", "raw"];
 // Node leaves the intermediate and final bytes of controls such as CSI Ps SP q (cursor style).
 const NOTEBOOK_INTERMEDIATE_CSI = /(?:\u001b\[|\u009b)[0-?]*[ -/]+[@-~]/gu;
 const stripNotebookControls = (text: string) =>
-  NodeUtil.stripVTControlCharacters(text.replace(NOTEBOOK_INTERMEDIATE_CSI, ""));
+  NodeUtil.stripVTControlCharacters(
+    terminalOutputStripHyperlinks(text.replace(NOTEBOOK_INTERMEDIATE_CSI, "")),
+  );
 
 function* notebook(source: string): Generator<TextPart, void> {
   const book: unknown = JSON.parse(source.replace(/^\uFEFF/u, ""));

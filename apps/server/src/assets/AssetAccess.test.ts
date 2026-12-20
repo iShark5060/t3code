@@ -559,6 +559,27 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("signs workspace WebP previews with their displayed dimensions", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-media-webp-" });
+      const fileName = "rotated.webp";
+      yield* fs.writeFile(
+        path.join(workspaceRoot, fileName),
+        Buffer.from(
+          "UklGRnYAAABXRUJQVlA4WAoAAAAIAAAAAgAAAQAAVlA4IDAAAADQAQCdASoDAAIAAgA0JaACdLoB+AADsAD+8MQL/yC5YXXI1/8gP+QH/ID/+PIAAABFWElGIAAAAEV4aWYAAElJKgAIAAAAAQASAQMAAQAAAAYAAAAAAAAA",
+          "base64",
+        ),
+      );
+      const result = yield* issueAssetUrl({
+        resource: { _tag: "media-file", threadId: ThreadId.make("thread-1"), path: fileName },
+        workspaceRoot,
+      });
+      expect(result.imageDimensions).toEqual({ width: 2, height: 3 });
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("previews draft audio and video from relative workspace paths", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -1190,32 +1211,34 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
 
       const reportsDirectory = path.join(root, ".reports");
       yield* fileSystem.makeDirectory(path.join(reportsDirectory, ".cache"), { recursive: true });
-      const dotHtmlPath = path.join(reportsDirectory, "report.html");
       const dotCssPath = path.join(reportsDirectory, "report.css");
-      yield* fileSystem.writeFileString(dotHtmlPath, "<h1>Quarterly report</h1>");
       yield* fileSystem.writeFileString(dotCssPath, "body { color: red; }");
       yield* fileSystem.writeFileString(path.join(reportsDirectory, ".cache", "hidden.css"), "");
-      const dotUrl = yield* issueAssetUrl({
-        resource: {
-          _tag: "workspace-file",
-          threadId: ThreadId.make("thread-1"),
-          path: dotHtmlPath,
-        },
-        workspaceRoot: root,
-      });
-      const dotSuffix = dotUrl.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
-      const dotToken = dotSuffix.slice(0, dotSuffix.indexOf("/"));
-      expect(yield* resolveAsset(dotToken, "report.html")).toEqual({
-        kind: "file",
-        path: yield* fileSystem.realPath(dotHtmlPath),
-        renderIntent: "file-preview",
-      });
-      expect(yield* resolveAsset(dotToken, "report.css")).toEqual({
-        kind: "file",
-        path: yield* fileSystem.realPath(dotCssPath),
-        renderIntent: "file-preview",
-      });
-      expect(yield* resolveAsset(dotToken, ".cache/hidden.css")).toBeNull();
+      for (const entryFileName of ["report.html", ".report.html"]) {
+        const dotHtmlPath = path.join(reportsDirectory, entryFileName);
+        yield* fileSystem.writeFileString(dotHtmlPath, "<h1>Quarterly report</h1>");
+        const dotUrl = yield* issueAssetUrl({
+          resource: {
+            _tag: "workspace-file",
+            threadId: ThreadId.make("thread-1"),
+            path: dotHtmlPath,
+          },
+          workspaceRoot: root,
+        });
+        const dotSuffix = dotUrl.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const dotToken = dotSuffix.slice(0, dotSuffix.indexOf("/"));
+        expect(yield* resolveAsset(dotToken, entryFileName)).toEqual({
+          kind: "file",
+          path: yield* fileSystem.realPath(dotHtmlPath),
+          renderIntent: "file-preview",
+        });
+        expect(yield* resolveAsset(dotToken, "report.css")).toEqual({
+          kind: "file",
+          path: yield* fileSystem.realPath(dotCssPath),
+          renderIntent: "file-preview",
+        });
+        expect(yield* resolveAsset(dotToken, ".cache/hidden.css")).toBeNull();
+      }
       for (const extension of [
         "odt",
         "ods",

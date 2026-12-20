@@ -347,6 +347,7 @@ function recoveryFixture(
     onScreen: vi.fn(),
     onUnauthorized: vi.fn(),
     onMjpegFallback: vi.fn(),
+    onCanvasVideo: vi.fn(),
     onInputConnected: vi.fn(),
   };
   const drawImage = vi.fn();
@@ -453,6 +454,30 @@ describe("shared device stream readiness and recovery", () => {
       [0x03, { type: "begin", x: 0.25, y: 0.5 }],
       [0x04, { button: "back" }],
     ]);
+    client.stop();
+  });
+
+  it("shows the AVCC canvas again when a restart follows a decoder MJPEG fallback", async () => {
+    const { client, events, videoBodies, decoders, decodedFrame, drawImage } = recoveryFixture(
+      "ios",
+      false,
+    );
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    videoBodies[0]!.enqueue(new Uint8Array(envelope(1, [1, 0x64, 0, 0x1f])));
+    await vi.advanceTimersByTimeAsync(0);
+    decoders[0]!.callbacks.error();
+    expect(events.onMjpegFallback).toHaveBeenCalledOnce();
+    client.stop();
+    events.onCanvasVideo.mockClear();
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    videoBodies.at(-1)!.enqueue(new Uint8Array(envelope(1, [1, 0x64, 0, 0x1f])));
+    await vi.advanceTimersByTimeAsync(0);
+    decodedFrame();
+    expect(drawImage).toHaveBeenCalledOnce();
+    expect(events.onStatus).toHaveBeenLastCalledWith("streaming", undefined);
+    expect(events.onCanvasVideo).toHaveBeenCalledOnce();
     client.stop();
   });
 });
@@ -627,6 +652,33 @@ describe("WebRTC device streams", () => {
     expect(events.onMjpegFallback).not.toHaveBeenCalled();
     expect(image.src).toBe("");
     client.stop();
+  });
+
+  it("aborts a pending iOS WebRTC offer when the viewer stops", async () => {
+    const { client, fetch, peers } = setup("ios", { transport: "http" });
+    const offerUrl = `${serveSim}/helper/session-1/webrtc/offer?hostId=eas`;
+    const closeUrl = `${serveSim}/helper/session-1/webrtc/close?hostId=eas`;
+    let offerAborted = false;
+    fetch.mockImplementation((url: string, init?: RequestInit) =>
+      url === offerUrl
+        ? new Promise<Response>((_resolve, reject) =>
+            init?.signal?.addEventListener("abort", () => {
+              offerAborted = true;
+              reject(new DOMException("aborted", "AbortError"));
+            }),
+          )
+        : Promise.resolve(Response.json({ serial: "sim", stream: { transport: "http" } })),
+    );
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch.mock.calls.map(([url]) => url)).toContain(offerUrl);
+    client.stop();
+    expect(peers[0]?.close).toHaveBeenCalled();
+    expect(offerAborted).toBe(true);
+    const close = fetch.mock.calls.find(([url]) => url === closeUrl);
+    expect(close?.[1]?.signal).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(peers).toHaveLength(1);
   });
 
   it("drops to MJPEG at once when serve-sim refuses the iOS WebRTC offer", async () => {

@@ -45,10 +45,14 @@ describe("mixed-height page layout", () => {
 
 describe("pdfFindMatchRuns", () => {
   it("marks non-overlapping matches across empty spans without crossing whitespace", () => {
-    expect(pdfFindMatchRuns(["a", "", "A", "a"], "aa")).toEqual([true, false, true, false]);
+    expect(pdfFindMatchRuns(["a", "", "A", "a"], "aa")).toEqual([true, false, true, true]);
     expect(pdfFindMatchRuns(["\tA", "a   a", "\na", "a"], "AA")).toEqual([true, true, true, true]);
     expect(pdfFindMatchRuns(["A", " ", "a"], "aa")).toEqual([false, false, false]);
     expect(pdfFindMatchRuns(["ab-", "\n", "cd"], "abcd")).toEqual([true, false, true]);
+  });
+
+  it("highlights runs that only an overlapping match covers", () => {
+    expect(pdfFindMatchRuns(["b", "an", "an", "a"], "ana")).toEqual([false, true, true, true]);
   });
 
   it("highlights every run a match spans when a word is split across spans", () => {

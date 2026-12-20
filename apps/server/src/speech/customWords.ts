@@ -5,6 +5,7 @@ const UNSPACED_SCRIPTS = "\\p{scx=Han}\\p{scx=Hiragana}\\p{scx=Katakana}";
 const LETTER = `[[\\p{L}\\p{M}\\p{N}]--[${UNSPACED_SCRIPTS}]]`;
 const WORD_CHARACTER = `[[\\p{L}\\p{M}\\p{N}\\p{Pc}]--[${UNSPACED_SCRIPTS}]]`;
 const TOKEN = new RegExp(`${LETTER}(?:[^\\s${UNSPACED_SCRIPTS}]*${LETTER})?`, "gv");
+const WORD_CHAR = new RegExp(`^${WORD_CHARACTER}$`, "v");
 
 /** Fuzzy-matches preferred terms and rewrites aliases to their preferred spelling. */
 export function makeSpeechTextCorrector(
@@ -202,6 +203,26 @@ export function makeSpeechTextCorrector(
 
   const apply = (text: string): string => {
     if (keys.length === 0) return text;
+    const codePointBefore = (at: number) => {
+      for (const start of at > 1 ? [at - 2, at - 1] : [at - 1]) {
+        const value = text.codePointAt(start);
+        if (value !== undefined && start + String.fromCodePoint(value).length === at)
+          return String.fromCodePoint(value);
+      }
+      return undefined;
+    };
+    const codePointAt = (at: number) => {
+      const value = text.codePointAt(at);
+      return value === undefined ? undefined : String.fromCodePoint(value);
+    };
+    const boundsOk = (start: number, end: number) => {
+      const before = start > 0 ? codePointBefore(start) : undefined;
+      const after = end < text.length ? codePointAt(end) : undefined;
+      return (
+        !(before !== undefined && WORD_CHAR.test(before)) &&
+        !(after !== undefined && WORD_CHAR.test(after))
+      );
+    };
     // Leave surrounding punctuation in the source; only horizontal whitespace can join words.
     const tokens: { start: number; end: number }[] = [];
     for (const match of text.matchAll(TOKEN)) {
@@ -222,6 +243,7 @@ export function makeSpeechTextCorrector(
       while (maxCount < limit && joined[index + maxCount - 1] === 1) maxCount += 1;
       let best: (Match & { readonly count: number }) | undefined;
       for (let count = maxCount; count >= 1; count -= 1) {
+        if (!boundsOk(tokens[index]!.start, tokens[index + count - 1]!.end)) continue;
         const match = matchPhrase(text.slice(tokens[index]!.start, tokens[index + count - 1]!.end));
         if (
           match &&
@@ -253,12 +275,20 @@ export function makeSpeechTextCorrector(
   const escapeSpelling = (value: string) =>
     escapePattern(value).replace(/['’]/g, "['’]").replaceAll(" ", "[\\t\\p{Zs}]+");
 
-  const spellings = dictionary
-    .flatMap(({ term, aliases }) => [term, ...aliases].map((spelling) => ({ spelling, term })))
+  const literal = dictionary.flatMap(({ term, aliases }) =>
+    [term, ...aliases].map((spelling) => ({ spelling, term })),
+  );
+  // Recognizers may return either composed or decomposed accents for the same spelling.
+  const spellings = literal
+    .flatMap(({ spelling, term }) =>
+      [...new Set([spelling, spelling.normalize("NFC"), spelling.normalize("NFD")])].map(
+        (form) => ({ spelling: form, term }),
+      ),
+    )
     .sort((left, right) => right.spelling.length - left.spelling.length);
   if (spellings.length === 0) return apply;
   const lookup = new Map(
-    spellings.map(({ spelling, term }) => [spelling.toLocaleLowerCase(), term]),
+    [...spellings, ...literal].map(({ spelling, term }) => [spelling.toLocaleLowerCase(), term]),
   );
   const foldedLookup = new Map<string, string>();
   for (const { spelling, term } of spellings) {

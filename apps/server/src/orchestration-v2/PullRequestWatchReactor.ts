@@ -245,6 +245,7 @@ function planRead(
     return { detail: read || checksDue, activity: read };
   }
   const activity =
+    fingerprint.includesRemarkState === false ||
     last.remarks !== fingerprint.remarks ||
     !last.remarksComplete ||
     now - last.at >= (last.inlineUnread ? QUIET_REREAD_MS : FINGERPRINT_REREAD_MS);
@@ -741,8 +742,13 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       last === undefined || group.targets.some((target) => !last.watches.has(watchKey(target)));
     let pending = newWatch ? undefined : last.pending;
     const restart = last?.remarksComplete === false && !pending;
-    if (newWatch || restart || (fingerprint !== null && last.remarks !== fingerprint.remarks)) {
-      // A new watch or changed host remarks needs a fresh view of every tail.
+    if (
+      newWatch ||
+      restart ||
+      fingerprint?.includesRemarkState === false ||
+      (fingerprint !== null && last.remarks !== fingerprint.remarks)
+    ) {
+      // A new watch, changed host remarks, or partial remark state needs a fresh view of every tail.
       threadTails.delete(group.key);
     }
     const reference = referenceOf(group);

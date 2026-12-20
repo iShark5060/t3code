@@ -80,6 +80,24 @@ function upsertEntity<T extends { readonly id: unknown }>(
 
 // The server's reasoning preview is the settled text with whitespace collapsed, cut with `…`.
 // A mismatch means the provider corrected the text, so prior streamed text is stale.
+function attributePendingBackgroundTasks(
+  existing: OrchestrationV2ThreadProjection["providerThreads"],
+  next: OrchestrationV2ThreadProjection["providerThreads"][number],
+  runId: OrchestrationV2DomainEvent["runId"],
+) {
+  const tasks = next.pendingBackgroundTasks;
+  if (!tasks?.some((task) => task.runId === undefined)) return next;
+  const prev = existing.find((thread) => thread.id === next.id)?.pendingBackgroundTasks ?? [];
+  const known = new Map(prev.map((task) => [task.taskId, task.runId]));
+  return {
+    ...next,
+    pendingBackgroundTasks: tasks.map((task) => {
+      const owner = task.runId ?? (known.has(task.taskId) ? known.get(task.taskId) : runId);
+      return owner === undefined ? task : { ...task, runId: owner };
+    }),
+  };
+}
+
 function reasoningPreviewMatches(preview: string, text: string): boolean {
   const collapse = (value: string) => value.replace(/\s+/gu, " ").trim();
   return collapse(text).startsWith(
@@ -410,13 +428,20 @@ export function applyOrchestrationV2ProjectionEvent(
       };
     case "run.created":
     case "run.updated": {
-      // Lifecycle updates carry the run as it was when the turn started. What the run returned
-      // is written by its own event, and an update without it must not take it away.
+      // Lifecycle updates can omit recorded run fields; preserve them to match ProjectionStore.
       const known = base.runs.find((run) => run.id === event.payload.id);
-      const run =
-        event.payload.output === undefined && known?.output !== undefined
-          ? { ...event.payload, output: known.output }
-          : event.payload;
+      const delegatedCompletion = event.payload.delegatedCompletion ?? known?.delegatedCompletion;
+      const restartCancelledBackgroundWork =
+        event.payload.restartCancelledBackgroundWork ?? known?.restartCancelledBackgroundWork;
+      const explicitQueue = event.payload.explicitQueue ?? known?.explicitQueue;
+      const output = known?.output ?? event.payload.output;
+      const run: OrchestrationV2Run = {
+        ...event.payload,
+        ...(delegatedCompletion !== undefined ? { delegatedCompletion } : {}),
+        ...(restartCancelledBackgroundWork !== undefined ? { restartCancelledBackgroundWork } : {}),
+        ...(explicitQueue !== undefined ? { explicitQueue } : {}),
+        ...(output !== undefined ? { output } : {}),
+      };
       const next = { ...base, runs: upsertEntity(base.runs, run) };
       const visible = { ...next, visibleTurnItems: activeVisibleTurnItems(next) };
       const wasQueued = known?.status === "queued";
@@ -483,7 +508,10 @@ export function applyOrchestrationV2ProjectionEvent(
           !isQueuedProviderThreadPlaceholder(event.payload)
             ? { ...base.thread, activeProviderThreadId: event.payload.id }
             : base.thread,
-        providerThreads: upsertEntity(base.providerThreads, event.payload),
+        providerThreads: upsertEntity(
+          base.providerThreads,
+          attributePendingBackgroundTasks(base.providerThreads, event.payload, event.runId),
+        ),
       };
     case "provider-turn.updated":
       return {

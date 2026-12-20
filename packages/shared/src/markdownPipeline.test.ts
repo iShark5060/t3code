@@ -768,3 +768,11 @@ it("keys image sources by the host path the renderer loads", () => {
     "/abs/five&six.webp",
   ]);
 });
+
+it.each([
+  "-       ![a](/tmp/a.png)",
+  "1.      ![a](/tmp/a.png)",
+  "- a\n  -       ![a](/tmp/a.png)",
+])("collects images in over-indented list items: %j", (markdown) => {
+  expect(chatMarkdownImageSources(markdown)).toEqual(["/tmp/a.png"]);
+});

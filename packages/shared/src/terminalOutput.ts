@@ -1332,8 +1332,15 @@ export function terminalOutputSpans(
 // charset designations (`tput sgr0` emits ESC ( B) and cursor save/restore and keypad modes.
 const PLAIN_TEXT_ESCAPES = new RegExp(`${ESC}(?:\\[[0-?]*[ -/]*[@-~]|[ -/]+[0-~]|[78=>])`, "gu");
 
+// Only complete OSC 8 hyperlink wrappers on one line, so a cancelled opener never hides the label.
+const HYPERLINK_PATTERN = /\u001b\]8;[^\u0000-\u001f\u007f-\u009f]*(?:\u0007|\u001b\\)/gu;
+
+export function terminalOutputStripHyperlinks(text: string): string {
+  return text.replace(HYPERLINK_PATTERN, "");
+}
+
 export function terminalOutputPlainText(text: string): string {
-  return text.replace(PLAIN_TEXT_ESCAPES, "");
+  return terminalOutputStripHyperlinks(text).replace(PLAIN_TEXT_ESCAPES, "");
 }
 
 // tqdm redraws a progress bar after a carriage return; JupyterLab shows only what the last

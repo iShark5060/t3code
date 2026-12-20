@@ -8,6 +8,7 @@ function entry(
   status: PullRequestCheckStatus,
   extra: {
     readonly workflowName?: string | null;
+    readonly group?: string;
     readonly at?: string | null;
     readonly sequence?: number;
   } = {},
@@ -20,6 +21,7 @@ function entry(
   return {
     check: { name, status, description: null, url: null },
     workflowName: extra.workflowName ?? null,
+    ...(extra.group === undefined ? {} : { group: extra.group }),
     at: extra.at ?? null,
     ...(extra.sequence === undefined ? {} : { sequence: extra.sequence }),
   };
@@ -82,6 +84,17 @@ describe("dedupeChecks", () => {
     expect(checks.map((check) => [check.name, check.status])).toEqual([
       ["Release / build", "failure"],
       ["CI / build", "success"],
+    ]);
+  });
+
+  it("keeps independent same-named checks from hiding a failure", () => {
+    const checks = dedupeChecks([
+      entry("ci", "failure", { group: "status", at: "2026-11-01T00:00:00Z" }),
+      entry("ci", "success", { group: "CS_app", at: "2026-11-01T00:00:02Z" }),
+    ]);
+    expect(checks.map((check) => [check.name, check.status])).toEqual([
+      ["ci", "failure"],
+      ["ci", "success"],
     ]);
   });
 });

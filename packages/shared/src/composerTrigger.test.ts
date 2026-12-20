@@ -3,11 +3,13 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { describe, expect, it } from "vite-plus/test";
 
+import { collectComposerInlineTokens } from "./composerInlineTokens.ts";
 import {
   detectComposerTrigger,
   parseSideChatCommand,
   serializeComposerFileLink,
 } from "./composerTrigger.ts";
+import { resolveMarkdownFileLinkTarget } from "./markdownLinks.ts";
 
 interface MarkdownNode {
   readonly type: string;
@@ -181,6 +183,22 @@ describe("detectComposerTrigger", () => {
 });
 
 describe("serializeComposerFileLink", () => {
+  it("round trips project folder links outside known POSIX roots", () => {
+    const path = "/work/Shared code";
+    const markdown = serializeComposerFileLink(path);
+    expect(collectComposerInlineTokens(`${markdown} `)).toMatchObject([
+      { type: "mention", value: path, source: markdown },
+    ]);
+    const paragraph = unified().use(remarkParse).parse(markdown).children[0];
+    expect(paragraph?.type).toBe("paragraph");
+    const link = paragraph && "children" in paragraph ? paragraph.children?.[0] : undefined;
+    expect(link?.type).toBe("link");
+    if (link?.type === "link" && "url" in link) {
+      expect(resolveMarkdownFileLinkTarget(link.url, "/tmp/active")).toBe(path);
+      expect(link.url).toBe("file:///work/Shared%20code");
+    }
+  });
+
   it("encodes markdown-sensitive destination characters", () => {
     expect(serializeComposerFileLink("docs/My File (draft).md")).toBe(
       "[My File (draft).md](docs/My%20File%20%28draft%29.md)",

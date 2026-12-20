@@ -144,6 +144,15 @@ describe("agentWorkingDirectories", () => {
     expect(directories("cd -", "cd -- -")).toEqual([]);
   });
 
+  it.each([
+    { command: String.raw`echo marker \; cd /other`, expected: [] },
+    { command: "echo ok; \\\ncd /other", expected: ["/other"] },
+    { command: String.raw`echo marker \\; cd /other`, expected: ["/other"] },
+    { command: String.raw`cd C:\ && dir`, expected: ["C:\\"] },
+  ])("reads backslashes like the shell in $command", ({ command, expected }) => {
+    expect(directories(command)).toEqual(expected);
+  });
+
   it("reads cd ~ as the home folder, and cd ~\\folder only in a Windows workspace", () => {
     expect(directories("cd ~ && cd ~\\ignored")).toEqual(["/home/user"]);
     expect(

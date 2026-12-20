@@ -1161,6 +1161,18 @@ describe("PullRequestSyncReactor", () => {
 
   it.effect.each([
     {
+      name: "a create after a conditional then",
+      input: "if true; then gh pr create --fill; fi",
+      output: "https://github.com/owner/repository/pull/31",
+      linked: [31],
+    },
+    {
+      name: "a create command after then used as an ordinary argument",
+      input: "echo example then gh pr create; printf '%s\\n' \"$PR\"",
+      output: "example then gh pr create\nhttps://github.com/owner/repository/pull/31",
+      linked: [],
+    },
+    {
       name: "a plain create",
       input:
         'gh pr create --base main --head feature --title "fix: 7 things" --body-file /tmp/body.md',

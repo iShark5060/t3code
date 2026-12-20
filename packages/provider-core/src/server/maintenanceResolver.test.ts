@@ -561,6 +561,12 @@ it.layer(
     ).toBe("/usr/local");
     expect(
       npmGlobalPrefixFromCommandPath(
+        "/opt/İpek/İstanbul/LIB/NODE_MODULES/@OPENAI/CODEX/bin/codex.js",
+        "@openai/codex",
+      ),
+    ).toBe("/opt/İpek/İstanbul");
+    expect(
+      npmGlobalPrefixFromCommandPath(
         "/usr/local/lib/node_modules/other/node_modules/@openai/codex/bin/codex.js",
         "@openai/codex",
       ),

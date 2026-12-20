@@ -70,6 +70,7 @@ export function makeSubagentChildThread(input: {
     delegatedFrom: _delegatedFrom,
     handoff: _handoff,
     group: _group,
+    workflowRun: _workflowRun,
     ...inherited
   } = input.parentThread;
   return {
@@ -82,7 +83,9 @@ export function makeSubagentChildThread(input: {
     titleRenamed: false,
     linkedPullRequest: null,
     pullRequests: [],
+    branchPullRequest: null,
     issues: [],
+    limitRecovery: null,
     historyOrigin: undefined,
     providerInstanceId: input.providerInstanceId,
     modelSelection: input.modelSelection,

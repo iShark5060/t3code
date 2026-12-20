@@ -164,9 +164,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     // CLAUDE_CONFIG_DIR there.
     const configDir = yield* resolveClaudeHomePath(effectiveConfig, processEnv, stateDir);
     const accountConfigPath = yield* ClaudeResetCredits.claudeAccountConfigPath(
-      effectiveConfig.homePath.trim() || processEnv.CLAUDE_CONFIG_DIR?.trim()
-        ? configDir
-        : undefined,
+      effectiveConfig.homePath.trim() || processEnv.CLAUDE_CONFIG_DIR ? configDir : undefined,
     );
     const stampInstanceIdentity = withInstanceIdentity({
       instanceId,
@@ -207,7 +205,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       Pick<ServerProvider["auth"], "email" | "workspaceId"> | undefined
     >(undefined);
     const authenticationUpdates = yield* Semaphore.make(1);
-    const inheritedHome = processEnv.CLAUDE_CONFIG_DIR?.trim();
+    const inheritedHome = processEnv.CLAUDE_CONFIG_DIR;
     const canReportSavedLogin =
       !/--settings(?:[=\s]|$)/.test(effectiveConfig.launchArgs) &&
       (effectiveConfig.homePath.trim().length > 0 ||

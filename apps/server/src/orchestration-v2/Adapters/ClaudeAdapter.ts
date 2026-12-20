@@ -6476,7 +6476,7 @@ const claudeTaskListDirectory = Effect.fnUntraced(function* (
   listId: string,
 ) {
   const path = yield* Path.Path;
-  const configDirOverride = environment.CLAUDE_CONFIG_DIR?.trim();
+  const configDirOverride = environment.CLAUDE_CONFIG_DIR;
   const configDir = configDirOverride
     ? path.resolve(cwd ?? ".", configDirOverride)
     : yield* resolveClaudeHomePath({ homePath: "" });
@@ -9466,7 +9466,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         ) {
           const cwd = context.input.runtimePolicy.cwd;
           if (cwd === null) return undefined;
-          const configured = adapterOptions.environment.CLAUDE_CONFIG_DIR?.trim();
+          const configured = adapterOptions.environment.CLAUDE_CONFIG_DIR;
           const configDir = configured ? path.resolve(cwd, configured) : undefined;
           const projectsDir = path.join(
             configDir ?? path.join(yield* HostProcess.HomeDirectory, ".claude"),
@@ -15360,7 +15360,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         });
 
         const claudeProjectsDir = Effect.gen(function* () {
-          const configuredDir = adapterOptions.environment.CLAUDE_CONFIG_DIR?.trim() ?? "";
+          const configuredDir = adapterOptions.environment.CLAUDE_CONFIG_DIR ?? "";
           return path.join(
             configuredDir.length > 0
               ? path.resolve(session.cwd, configuredDir)

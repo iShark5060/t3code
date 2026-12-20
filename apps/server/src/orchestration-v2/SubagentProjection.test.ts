@@ -5,6 +5,7 @@ import {
   RunId,
   RunAttemptId,
   MessageId,
+  EnvironmentId,
   EventId,
   IssueTrackerKind,
   TurnItemId,
@@ -129,6 +130,62 @@ it("starts a subagent child with none of the parent's issue links", () => {
     creationSource: "mcp",
   });
   assert.deepStrictEqual(child.issues ?? [], []);
+});
+
+it("does not give a subagent child the parent's branch PR, issues, limit recovery or workflow step", () => {
+  const projectId = ProjectId.make("project:subagent-snooze");
+  const parentThread: OrchestrationV2AppThread = {
+    ...makeParentThread(),
+    branchPullRequest: {
+      projectId,
+      repository: "org/repo",
+      number: 10,
+      url: "https://github.com/org/repo/pull/10",
+    },
+    issues: [
+      {
+        tracker: IssueTrackerKind.make("github"),
+        host: "github.com",
+        scope: "org/repo",
+        key: "42",
+        projectId,
+        url: "https://github.com/org/repo/issues/42",
+        source: "manual",
+        linkedAt: "2026-07-24T09:00:00.000Z",
+        displayKey: "#42",
+        title: "Parent issue",
+      },
+    ],
+    limitRecovery: {
+      runId: RunId.make("run:parent-1"),
+      resetAt: "2026-07-24T10:00:00.000Z",
+      autoResume: true,
+      snooze: false,
+    },
+    workflowRun: {
+      environmentId: EnvironmentId.make("local"),
+      runId: "wf:1",
+      workflow: "review",
+      step: "s1",
+    },
+  };
+  const childThread = makeSubagentChildThread({
+    parentThread,
+    childThreadId: ThreadId.make("thread:subagent-child-inherit"),
+    parentNodeId: NodeId.make("node:subagent-parent"),
+    activeProviderThreadId: null,
+    providerInstanceId: parentProviderInstanceId,
+    modelSelection: parentModelSelection,
+    title: "Child",
+    now: childCreatedAt,
+    createdBy: "agent",
+    creationSource: "mcp",
+  });
+
+  assert.isNull(childThread.branchPullRequest);
+  assert.deepEqual(childThread.issues, []);
+  assert.isNull(childThread.limitRecovery);
+  assert.isUndefined(childThread.workflowRun);
 });
 
 it("truncates long subagent titles at a grapheme boundary", () => {

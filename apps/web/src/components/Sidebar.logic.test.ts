@@ -191,6 +191,31 @@ describe("resolveThreadStatusPill", () => {
     ).toMatchObject({ label: "Plan Ready", pulse: false });
   });
 
+  it("shows background, not idle, for an idle thread with an unawaited command", () => {
+    const idle = {
+      ...baseThread,
+      interactionMode: "default" as const,
+      runtime: { ...baseThread.runtime, status: "idle" as const, activeRunId: null },
+    };
+    const command = { taskId: "bg-1", description: "Run eval", kind: "command" as const };
+    const pill = resolveThreadStatusPill({
+      thread: { ...idle, pendingBackgroundTasks: [command] },
+    });
+    expect(pill?.pulse).toBe(false);
+    expect(pill?.label).toBe("Background");
+    expect(
+      resolveThreadStatusPill({
+        thread: {
+          ...idle,
+          pendingBackgroundTasks: [
+            { taskId: "pull-request-watch:7", description: "Watching #7", kind: "monitor" },
+          ],
+        },
+      }),
+    ).toBeNull();
+    expect(resolveThreadStatusPill({ thread: { ...idle, pendingBackgroundTasks: [] } })).toBeNull();
+  });
+
   it("shows completed when there is an unseen completion and no active blocker", () => {
     expect(
       resolveThreadStatusPill({

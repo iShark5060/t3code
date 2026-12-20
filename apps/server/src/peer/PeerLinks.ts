@@ -13,6 +13,7 @@ import {
   type PeerLinkName,
   type PeerLinkSummary,
 } from "@t3tools/contracts";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -258,6 +259,7 @@ const make = Effect.gen(function* () {
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const isOwnLoopback = yield* LoopbackHost;
+  const linkLocks = yield* KeyedLock.make<EnvironmentId>();
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const disabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
 
@@ -555,7 +557,7 @@ const make = Effect.gen(function* () {
     const urls = [input.url, ...(input.alternateUrls ?? [])];
     // The user picked a machine: link through the addresses that answer as
     // it, so one that now answers as another never receives the pairing code.
-    const { primary, peer, origins } =
+    const discovered =
       input.expectedEnvironmentId === undefined
         ? yield* answeringAt(urls)
         : yield* answeringAs(
@@ -563,61 +565,65 @@ const make = Effect.gen(function* () {
             input.expectedEnvironmentId,
             input.expectedLabel ?? input.expectedEnvironmentId,
           );
-    const row = yield* readRow(peer.environmentId);
-    const stored = Option.isSome(row) ? yield* toLink(row.value) : undefined;
-    const current =
-      stored !== undefined && DateTime.isGreaterThan(stored.expiresAt, yield* DateTime.now)
-        ? stored
-        : undefined;
-    if (keepLinked && current !== undefined) return { link: current, alreadyLinked: true };
-    // Anything can answer as a linked machine, so an address alone renews its
-    // link only where the link already reaches it, and never moves it.
-    if (
-      input.expectedEnvironmentId === undefined &&
-      current !== undefined &&
-      !current.urls.includes(primary)
-    ) {
-      return yield* new PeerLinkError({
-        reason: "pairing_rejected",
-        message: `${primary} answers as ${current.label}, which is already linked at another address. If ${current.label} moved, forget that link first.`,
-      });
-    }
-    const self = yield* environment.getDescriptor;
-    if (peer.environmentId === self.environmentId) {
-      return yield* new PeerLinkError({
-        reason: "self",
-        message: "That address is this environment.",
-      });
-    }
-    if (!linkLimitsHold(peer)) {
-      return yield* new PeerLinkError({
-        reason: "incompatible",
-        message: `${peer.label} runs a T3 Code version that cannot keep a linked agent's limits. Update it, then link again.`,
-      });
-    }
-    const issued = yield* signIn(primary, input, `${LINK_CLIENT_NAME_PREFIX}${self.label}`);
-    const now = yield* DateTime.now;
-    const linked: PeerLink = {
-      environmentId: peer.environmentId,
-      label: peer.label,
-      urls: origins,
-      access: input.access,
-      linkedAt: now,
-      expiresAt: DateTime.add(now, { seconds: issued.expires_in }),
-      lastReachedAt: now,
-      lastError: null,
-    };
-    // The token goes under a name of its own before the row points at it,
-    // so the row and its token are replaced together.
-    const secretName = yield* newSecretName;
-    yield* secrets
-      .set(secretName, new TextEncoder().encode(issued.access_token))
-      .pipe(Effect.catch(failStorage));
-    // A token no row names could never be removed.
-    const previous = yield* Effect.gen(function* () {
-      const urlsJson = yield* encodeUrls(origins).pipe(Effect.catch(failStorage));
-      const previous = yield* readRow(peer.environmentId);
-      yield* sql`
+    return yield* linkLocks.withLock(
+      discovered.peer.environmentId,
+      Effect.gen(function* () {
+        const { primary, peer, origins } = discovered;
+        const row = yield* readRow(peer.environmentId);
+        const stored = Option.isSome(row) ? yield* toLink(row.value) : undefined;
+        const current =
+          stored !== undefined && DateTime.isGreaterThan(stored.expiresAt, yield* DateTime.now)
+            ? stored
+            : undefined;
+        if (keepLinked && current !== undefined) return { link: current, alreadyLinked: true };
+        // Anything can answer as a linked machine, so an address alone renews its
+        // link only where the link already reaches it, and never moves it.
+        if (
+          input.expectedEnvironmentId === undefined &&
+          current !== undefined &&
+          !current.urls.includes(primary)
+        ) {
+          return yield* new PeerLinkError({
+            reason: "pairing_rejected",
+            message: `${primary} answers as ${current.label}, which is already linked at another address. If ${current.label} moved, forget that link first.`,
+          });
+        }
+        const self = yield* environment.getDescriptor;
+        if (peer.environmentId === self.environmentId) {
+          return yield* new PeerLinkError({
+            reason: "self",
+            message: "That address is this environment.",
+          });
+        }
+        if (!linkLimitsHold(peer)) {
+          return yield* new PeerLinkError({
+            reason: "incompatible",
+            message: `${peer.label} runs a T3 Code version that cannot keep a linked agent's limits. Update it, then link again.`,
+          });
+        }
+        const issued = yield* signIn(primary, input, `${LINK_CLIENT_NAME_PREFIX}${self.label}`);
+        const now = yield* DateTime.now;
+        const linked: PeerLink = {
+          environmentId: peer.environmentId,
+          label: peer.label,
+          urls: origins,
+          access: input.access,
+          linkedAt: now,
+          expiresAt: DateTime.add(now, { seconds: issued.expires_in }),
+          lastReachedAt: now,
+          lastError: null,
+        };
+        // The token goes under a name of its own before the row points at it,
+        // so the row and its token are replaced together.
+        const secretName = yield* newSecretName;
+        yield* secrets
+          .set(secretName, new TextEncoder().encode(issued.access_token))
+          .pipe(Effect.catch(failStorage));
+        // A token no row names could never be removed.
+        const previous = yield* Effect.gen(function* () {
+          const urlsJson = yield* encodeUrls(origins).pipe(Effect.catch(failStorage));
+          const previous = yield* readRow(peer.environmentId);
+          yield* sql`
         INSERT INTO peer_environment_links (
           environment_id, secret_name, label, urls_json, access, linked_at, expires_at,
           last_reached_at, last_error, fenced
@@ -637,24 +643,26 @@ const make = Effect.gen(function* () {
           last_reached_at = excluded.last_reached_at,
           last_error = NULL
       `.pipe(Effect.catch(failStorage));
-      return previous;
-    }).pipe(Effect.onError(() => secrets.remove(secretName).pipe(Effect.ignore)));
-    // Linking again replaces the old token and ends its session there, as unlinking does.
-    // A racing link may leave its own behind; it is unused either way.
-    if (Option.isSome(previous) && previous.value.secret_name !== secretName) {
-      const token = yield* secrets
-        .get(previous.value.secret_name)
-        .pipe(Effect.orElseSucceed(() => Option.none()));
-      yield* secrets.remove(previous.value.secret_name).pipe(Effect.ignore);
-      if (Option.isSome(token)) {
-        yield* revokeAtPeer(
-          peer.environmentId,
-          previous.value.urls_json,
-          new TextDecoder().decode(token.value),
-        );
-      }
-    }
-    return { link: linked, alreadyLinked: false };
+          return previous;
+        }).pipe(Effect.onError(() => secrets.remove(secretName).pipe(Effect.ignore)));
+        // Linking again replaces the old token and ends its session there, as unlinking does.
+        // A racing link may leave its own behind; it is unused either way.
+        if (Option.isSome(previous) && previous.value.secret_name !== secretName) {
+          const token = yield* secrets
+            .get(previous.value.secret_name)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          yield* secrets.remove(previous.value.secret_name).pipe(Effect.ignore);
+          if (Option.isSome(token)) {
+            yield* revokeAtPeer(
+              peer.environmentId,
+              previous.value.urls_json,
+              new TextDecoder().decode(token.value),
+            );
+          }
+        }
+        return { link: linked, alreadyLinked: false };
+      }),
+    );
   });
 
   const link: PeerLinks["Service"]["link"] = (input) =>

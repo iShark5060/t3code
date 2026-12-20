@@ -130,6 +130,12 @@ describe("connection routes", () => {
     const pasted = direct("lan-2", "http://192.168.1.11:3773/");
     expect(upsertRoute([LAN, TAILNET], pasted)).toEqual([pasted, LAN, TAILNET]);
   });
+
+  it("prefers Tailscale HTTPS over HTTP regardless of which route is added first", () => {
+    const http = direct("tailnet-http", "http://desk.tail1234.ts.net:3773/");
+    expect(insertRoute([LAN, http, RELAY], TAILNET)).toEqual([LAN, TAILNET, http, RELAY]);
+    expect(insertRoute([LAN, TAILNET, RELAY], http)).toEqual([LAN, TAILNET, http, RELAY]);
+  });
 });
 
 describe("learned routes", () => {

@@ -51,12 +51,21 @@ describe("injectHtmlRenderBootstrap", () => {
 
   it("wraps fragments without a head and keeps existing meta tags", () => {
     const fragment =
-      '<meta charset="utf-8"><meta data-if="a<b" name="viewport" content="width=device-width"><p>hi</p>';
+      '<meta charset="utf-8"><script data-x=1<2\'3></script><meta data-if="a<b" name="viewport" content="width=device-width"><p>hi</p>';
     const injected = injectHtmlRenderBootstrap(fragment);
     expect(injected.startsWith("<!doctype html><head>")).toBe(true);
     expect(injected.match(/charset/g)).toHaveLength(1);
     expect(injected.match(/name="viewport"/g)).toHaveLength(1);
     expect(injected.endsWith("<p>hi</p>")).toBe(true);
+  });
+
+  it.each([
+    '<button data-code="<head>">Copy</button><p>Hello</p>',
+    '<div data-code=\'<meta name="viewport">\' data-tpl="<template>">hi</div>',
+  ])("keeps the bootstrap outside attribute values: %s", (fragment) => {
+    const injected = injectHtmlRenderBootstrap(fragment);
+    expect(injected.startsWith("<!doctype html><head>")).toBe(true);
+    expect(injected.endsWith(fragment)).toBe(true);
   });
 
   it.each(["<!-->", "<!--->", "<!-- x --!>"])(

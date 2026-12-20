@@ -2,7 +2,10 @@ import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 import type { ChatAttachment } from "@t3tools/contracts";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
-import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
+import {
+  isImageReferencesOnly,
+  replaceComposerContextReferences,
+} from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { truncate } from "@t3tools/shared/String";
@@ -52,12 +55,16 @@ export function threadTitleTextFromPrompt(value: string, resolve: M = mSource): 
 }
 
 export function deriveThreadTitleSeed(input: ThreadTitleSeedInput, resolve: M = mSource): string {
+  const images = input.attachments.filter((attachment) => attachment.type === "image");
+  if (images.length > 0 && isImageReferencesOnly(input.text)) {
+    return attachedImagesTitle(images.length, resolve);
+  }
+
   const text = threadTitleTextFromPrompt(input.text, resolve);
   if (text.length > 0) {
     return truncate(text);
   }
 
-  const images = input.attachments.filter((attachment) => attachment.type === "image");
   if (images.length > 0) {
     return attachedImagesTitle(images.length, resolve);
   }
