@@ -195,7 +195,7 @@ interface ClaudeHarnessOptions {
   readonly title?: string;
   readonly modelSelection?: ModelSelection;
   readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
-  readonly promptSuggestions?: boolean;
+  readonly promptSuggestions?: boolean | Effect.Effect<boolean>;
   readonly backgroundCompaction?: boolean;
 }
 
@@ -292,7 +292,9 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
     providerSessionId: ProviderSessionId.make("provider-session-claude-test"),
     modelSelection: baseModelSelection,
     runtimePolicy: baseRuntimePolicy,
-    promptSuggestions: Effect.succeed(options.promptSuggestions === true),
+    promptSuggestions: Effect.isEffect(options.promptSuggestions)
+      ? options.promptSuggestions
+      : Effect.succeed(options.promptSuggestions === true),
     backgroundCompaction: Effect.succeed(options.backgroundCompaction === true),
   });
   const thread = yield* harness.ensureThread({
@@ -606,6 +608,21 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.equal(options.permissionMode, expected);
     assert.isUndefined(options.extraArgs?.["permission-mode"]);
     assert.isUndefined(options.extraArgs?.["dangerously-skip-permissions"]);
+  });
+
+  it("keeps prompt suggestions on near the usage limit only when T3 asks for them", () => {
+    const flag = (environment: NodeJS.ProcessEnv, promptSuggestions: boolean) =>
+      ClaudeAdapter.makeClaudeQueryOptions({
+        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+        nativeThreadId: "native-suggestions",
+        resume: false,
+        cwd: "/workspace",
+        environment,
+        promptSuggestions,
+      }).env?.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION;
+    assert.equal(flag({}, true), "true");
+    assert.isUndefined(flag({}, false));
+    assert.equal(flag({ CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: "false" }, true), "false");
   });
 
   it.each([
@@ -2260,10 +2277,12 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
           readonly environment?: NodeJS.ProcessEnv;
           readonly launchArgs?: string;
           readonly browserAccess?: boolean;
+          readonly promptSuggestions?: boolean;
         }) =>
           Effect.scoped(
             Effect.gen(function* () {
               const h = yield* makeClaudeHarness({
+                promptSuggestions: opts?.promptSuggestions === true,
                 environment: opts?.environment ?? sharedEnv,
                 settings: { ...DEFAULT_CLAUDE_SETTINGS, launchArgs: opts?.launchArgs ?? "" },
                 runtimePolicy: { cwd },
@@ -2301,6 +2320,11 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
           CLAUDE_CODE_ENABLE_CFC: "1",
         });
         assert.deepStrictEqual(sharedEnv, { PATH: "/usr/bin" });
+        assert.deepStrictEqual((yield* opened({ promptSuggestions: true })).env, {
+          PATH: "/usr/bin",
+          CLAUDE_CODE_ENABLE_CFC: "1",
+          CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: "true",
+        });
         assert.isUndefined((yield* opened({ browserAccess: false })).env?.CLAUDE_CODE_ENABLE_CFC);
         const optedOut = yield* opened({ launchArgs: "--no-chrome" });
         assert.isUndefined(optedOut.env?.CLAUDE_CODE_ENABLE_CFC);
@@ -5503,6 +5527,68 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
 });
 
 describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compaction", () => {
+  // regression: #53480 Claude Code re-emits kept messages after an auto mid-turn compaction
+  // with new outer uuids, original message ids, and no live usage; the adapter must drop the
+  // replayed tail instead of showing it twice.
+  it.effect("drops the assistant messages Claude re-emits after a mid-turn auto compaction", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      const firstUuid = "00000000-0000-4000-8000-000000000281";
+      const turn = yield* h.startTurn("Continue working.");
+      yield* h.claude.emitAndWait(F.assistantText("Before compaction.", { uuid: firstUuid }));
+      yield* h.claude.emitAndWait(
+        F.compactBoundary(
+          { trigger: "auto", pre_tokens: 1500, post_tokens: 400 },
+          { uuid: "00000000-0000-4000-8000-000000000282" },
+        ),
+      );
+      yield* h.claude.emitAndWait(
+        F.raw({
+          type: "user",
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "toolu_earlier_run_1", content: "ok" }],
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000283",
+        }),
+      );
+      yield* h.claude.emitAndWait(
+        F.raw({
+          type: "assistant",
+          message: {
+            model: "claude-sonnet-4-6",
+            id: `msg_${firstUuid}`,
+            type: "message",
+            role: "assistant",
+            content: [{ type: "text", text: "Before compaction." }],
+            stop_reason: null,
+            stop_sequence: null,
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000284",
+        }),
+      );
+      yield* h.claude.emitAll([F.result({ result: "Before compaction." })]);
+      const terminal = yield* h.awaitTerminal(1);
+      assert.equal(terminal.status, "completed");
+
+      const assistantMessages = h.harness
+        .eventsOf("message.updated")
+        .filter((e) => e.message.role === "assistant");
+      assert.lengthOf(assistantMessages, 1);
+      assert.equal(assistantMessages[0]?.message.text, "Before compaction.");
+
+      const turnItems = h.harness.eventsOf("turn_item.updated").map((e) => e.turnItem);
+      assert.deepEqual(
+        turnItems.map((item) => item.type),
+        ["assistant_message", "compaction"],
+      );
+      assert.equal(turnItems[0]?.nativeItemRef?.nativeId, firstUuid);
+      assert.equal(turnItems[0]?.runId, turn.runId);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect.each(["completed", "interrupted"] as const)(
     "projects Claude thinking blocks when %s",
     (status) =>
@@ -6478,6 +6564,19 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
           text: "add tests for subtract",
         });
       }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("drops suggestions from a live process after the user turns them off", () =>
+    Effect.gen(function* () {
+      const enabled = yield* Ref.make(true);
+      const h = yield* makeClaudeHarness({ promptSuggestions: Ref.get(enabled) });
+      yield* h.startTurn("Add a subtract function.");
+      yield* h.finishTurn();
+      assert.isTrue(h.claude.latestOptions()?.promptSuggestions);
+      yield* Ref.set(enabled, false);
+      yield* h.claude.emitAndWait(F.promptSuggestion("add tests for subtract"));
+      assert.lengthOf(h.harness.eventsOf("prompt_suggestion.updated"), 0);
+    }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect.each([

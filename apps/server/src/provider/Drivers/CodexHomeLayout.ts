@@ -1,4 +1,5 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's symlink has no type argument, and Windows needs a junction to link without elevation.
+// oxlint-disable effecttsgo/node-builtin-import -- Effect's symlink has no type argument, Windows needs a junction to link without elevation, and Effect has no incremental digest.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 
 import { ProviderDriverKind, type CodexSettings } from "@t3tools/contracts";
@@ -75,12 +76,19 @@ export const resolveCodexHomeLayout = Effect.fn("resolveCodexHomeLayout")(functi
   const home = yield* HostProcess.HomeDirectory;
   const sharedHomePath = resolveHomePath(path, home, config.homePath);
   const shadowHomePath = config.shadowHomePath.trim();
+  const launchArgs = config.launchArgs.trim();
+  // A resumed Codex thread keeps its recorded model provider, and launch args can select another.
+  let continuationKey = `codex:home:${sharedHomePath}`;
+  if (launchArgs.length > 0) {
+    const hash = NodeCrypto.createHash("sha256").update(launchArgs).digest("hex");
+    continuationKey = `codex:launch-args:${hash}:home:${sharedHomePath}`;
+  }
   if (shadowHomePath.length === 0) {
     return {
       mode: "direct",
       sharedHomePath,
       effectiveHomePath: config.homePath.trim().length > 0 ? sharedHomePath : undefined,
-      continuationKey: `codex:home:${sharedHomePath}`,
+      continuationKey,
     };
   }
 
@@ -89,7 +97,7 @@ export const resolveCodexHomeLayout = Effect.fn("resolveCodexHomeLayout")(functi
     mode: "authOverlay",
     sharedHomePath,
     effectiveHomePath,
-    continuationKey: `codex:home:${sharedHomePath}`,
+    continuationKey,
   };
 });
 

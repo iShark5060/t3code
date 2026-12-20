@@ -99,15 +99,33 @@ function selectOptionValues(config: ThinkingConfig): ReadonlyArray<string> {
   );
 }
 
+function savedThinkingDefault(
+  capabilities: ServerProviderModel["capabilities"] | undefined,
+  optionId: string,
+): string | undefined {
+  const descriptor = capabilities?.optionDescriptors?.find(
+    (candidate) => candidate.id === optionId && candidate.type === "select",
+  );
+  return descriptor?.type === "select" ? descriptor.currentValue : undefined;
+}
+
 function mergeLiveThinkingConfig(
   existing: ThinkingConfig | null | undefined,
   next: RawThinkingConfig | null,
+  savedDefault?: string,
 ): ThinkingConfig | null {
   if (next === null) return null;
   if (existing?.currentValue !== undefined) {
     return selectOptionValues(next).includes(existing.currentValue)
       ? { ...next, currentValue: existing.currentValue }
       : next;
+  }
+  if (
+    existing === undefined &&
+    savedDefault !== undefined &&
+    selectOptionValues(next).includes(savedDefault)
+  ) {
+    return { ...next, currentValue: savedDefault };
   }
   // A live session's value is the thread's choice, not the model's default.
   const { currentValue: _selected, ...withoutDefault } = next;
@@ -128,6 +146,7 @@ export function buildAntigravityModelsFromSession(
     readonly defaultModel?: string | undefined;
     readonly authoritative?: boolean;
     readonly supportsAudioInput?: boolean;
+    readonly savedCapabilities?: ReadonlyMap<string, ServerProviderModel["capabilities"]>;
   },
 ): ReadonlyArray<ServerProviderModel> {
   const config = setup.configOptions?.find(
@@ -176,9 +195,12 @@ export function buildAntigravityModelsFromSession(
         ...(entry.value === defaultModel
           ? { isDefault: true, aliases: [ANTIGRAVITY_DEFAULT_MODEL] }
           : {}),
-        // Levels differ per model. The registry keeps cached levels for a model reported without
-        // any, and a cached default for one learned from a live session.
-        capabilities: thinkingCapabilities(observed),
+        // Observed levels remain authoritative, including explicit absence. An unobserved
+        // model may recover its saved capabilities after a temporary fallback catalog.
+        capabilities:
+          observed === undefined
+            ? (options?.savedCapabilities?.get(entry.value) ?? EMPTY_MODEL_CAPABILITIES)
+            : thinkingCapabilities(observed),
       },
     ];
   });
@@ -295,8 +317,8 @@ interface AntigravityProviderOptions {
   /** Modes the last session advertised, saved because initialize alone does not report them. */
   readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   readonly rememberRuntimeModes?: (modes: ReadonlyArray<RuntimeMode>) => Effect.Effect<void>;
-  /** Last saved values, because passive health checks do not open an ACP session to observe slash commands or unversioned overrides. */
-  readonly rememberedMetadata?: Pick<ServerProvider, "version" | "slashCommands">;
+  /** Last saved values, because passive health checks do not open an ACP session to observe models, slash commands or unversioned overrides. */
+  readonly rememberedMetadata?: Pick<ServerProvider, "version" | "slashCommands" | "models">;
 }
 
 const RUNTIME_MODES_WITHOUT_AUTO = [
@@ -341,7 +363,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       },
       enabled: settings.enabled,
       checkedAt,
-      models: [],
+      models: options.rememberedMetadata?.models ?? [],
       slashCommands: options.rememberedMetadata?.slashCommands ?? [],
       probe: {
         installed: false,
@@ -368,6 +390,13 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   // Commands of folders whose draft entry a skill scan dropped, so later scans still report them.
   const workspaceCommands = new Map<string, ServerProvider["slashCommands"]>();
   const thinkingLevels = new Map<string, ThinkingConfig | null>();
+  // The registry forgets a model's levels once a session omits it, e.g. agy's built-in fallback
+  // catalog after gateway discovery times out, and this instance may never have observed them.
+  const savedCapabilities = new Map(
+    (options.rememberedMetadata?.models ?? []).map(
+      (model) => [model.slug, model.capabilities] as const,
+    ),
+  );
   let defaultModelSlug: string | undefined;
   const observeThinkingLevels = (
     configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption> | null | undefined,
@@ -382,9 +411,21 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       thinkingLevels.set(model.currentValue, next);
       return;
     }
+    if (
+      next === null &&
+      configOptions?.every((option) => option.id === "model" || option.category === "model")
+    ) {
+      return;
+    }
     thinkingLevels.set(
       model.currentValue,
-      mergeLiveThinkingConfig(thinkingLevels.get(model.currentValue), next),
+      mergeLiveThinkingConfig(
+        thinkingLevels.get(model.currentValue),
+        next,
+        next === null
+          ? undefined
+          : savedThinkingDefault(savedCapabilities.get(model.currentValue), next.id),
+      ),
     );
   };
   const rememberRuntimeModes = Effect.fn("AntigravityProvider.rememberRuntimeModes")(function* (
@@ -676,6 +717,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         defaultModel: defaultModelSlug,
         authoritative,
         supportsAudioInput,
+        savedCapabilities,
       });
       const workspaces = draft.workspaceSnapshots ?? [];
       const workspace = cwd ? workspaces.find((entry) => entry.cwd === cwd) : undefined;
@@ -770,6 +812,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         defaultModel: defaultModelSlug,
         authoritative,
         supportsAudioInput: state.supportsAudioInput,
+        savedCapabilities,
       });
       const models = authoritative ? listed : keepKnownModels(state.draft.models, listed);
       if (Equal.equals(state.draft.models, models)) return Option.none();
@@ -853,6 +896,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     discoveredSkills.clear();
     workspaceCommands.clear();
     thinkingLevels.clear();
+    savedCapabilities.clear();
     defaultModelSlug = undefined;
   });
 

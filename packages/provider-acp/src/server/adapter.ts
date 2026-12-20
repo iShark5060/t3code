@@ -1336,17 +1336,27 @@ export function acpMcpContext(
   }
   const exposure = mcpToolExposureMode(deferMcpTools);
   const bridgeToolExposure = exposure === "deferred-proxy" ? exposure : undefined;
-  // Both lists carry them: an agent that takes T3's server over ACP or HTTP
-  // gets only that list, so the user's servers would otherwise be lost.
-  const userServers = acpUserMcpServers(session.tools?.servers ?? [], resolveCommand);
   // The MCP gateway serves servers T3 signed in to at `<endpoint>/up/<name>`, with the session's
   // own bearer. Agents without HTTP MCP drop those, so they reach them through the stdio bridge.
   const sourceServers = session.tools?.servers ?? [];
   const isRouted = (server: ResolvedMcpServer) =>
     isGatewayRoutedHttpMcpServer(server, session.endpoint);
+  // An OAuth server T3 has not signed in to keeps its raw upstream URL, and without a static
+  // Authorization header the agent cannot sync it; one failed sync aborts the whole session.
+  // It returns once T3 signs in and the route points at `<endpoint>/up/<name>`.
+  const forwardableServers = sourceServers.filter(
+    (server) =>
+      server.transport.type !== "http" ||
+      server.transport.oauth === undefined ||
+      isRouted(server) ||
+      server.transport.headers.some((header) => header.name.toLowerCase() === "authorization"),
+  );
+  // Both lists carry them: an agent that takes T3's server over ACP or HTTP
+  // gets only that list, so the user's servers would otherwise be lost.
+  const userServers = acpUserMcpServers(forwardableServers, resolveCommand);
   const bridgedUserServers: ReadonlyArray<EffectAcpSchema.McpServer> = [
     ...acpUserMcpServers(
-      sourceServers.filter((server) => !isRouted(server)),
+      forwardableServers.filter((server) => !isRouted(server)),
       resolveCommand,
     ),
     ...sourceServers.filter(isRouted).map((server) => ({
@@ -9439,15 +9449,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       ),
                     ),
                   ),
-                  Effect.ensuring(
-                    runRuntimeCallbackAtGeneration(
-                      generation,
-                      Ref.update(pendingRuntimeRequests, (current) => {
-                        const updated = new Map(current);
-                        updated.delete(String(requestId));
-                        return updated;
-                      }),
-                    ).pipe(Effect.asVoid),
+                  // An unanswered request stays listed so the exit cleanup cancels its card.
+                  Effect.onExit((exit) =>
+                    Exit.isSuccess(exit)
+                      ? runRuntimeCallbackAtGeneration(
+                          generation,
+                          Ref.update(pendingRuntimeRequests, (current) => {
+                            const updated = new Map(current);
+                            updated.delete(String(requestId));
+                            return updated;
+                          }),
+                        ).pipe(Effect.asVoid)
+                      : Effect.void,
                   ),
                 );
               }),
@@ -10437,15 +10450,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               } = admitted.value.pending;
               const parsedPermission = parsePermissionRequest(params);
               const answered = yield* Deferred.await(pendingDecision).pipe(
-                Effect.ensuring(
-                  runRuntimeCallbackAtGeneration(
-                    handlerGeneration,
-                    Ref.update(pendingRuntimeRequests, (current) => {
-                      const updated = new Map(current);
-                      updated.delete(String(requestId));
-                      return updated;
-                    }),
-                  ).pipe(Effect.asVoid),
+                // An unanswered request stays listed so the exit cleanup cancels its card.
+                Effect.onExit((exit) =>
+                  Exit.isSuccess(exit)
+                    ? runRuntimeCallbackAtGeneration(
+                        handlerGeneration,
+                        Ref.update(pendingRuntimeRequests, (current) => {
+                          const updated = new Map(current);
+                          updated.delete(String(requestId));
+                          return updated;
+                        }),
+                      ).pipe(Effect.asVoid)
+                    : Effect.void,
                 ),
               );
               // A card that never offered "this session" (Kiro's, whose

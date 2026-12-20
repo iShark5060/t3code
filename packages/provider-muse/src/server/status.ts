@@ -75,8 +75,10 @@ export const checkMuseProviderStatus = Effect.fn("checkMuseProviderStatus")(func
       slashCommands: [COMPACT_SLASH_COMMAND],
       probe,
     });
-  const versionResult = yield* Effect.gen(function* () {
-    const spawnCommand = yield* resolveSpawnCommand(settings.binaryPath, ["--version"], {
+  const runMuse = Effect.fn("checkMuseProviderStatus.runMuse")(function* (
+    args: ReadonlyArray<string>,
+  ) {
+    const spawnCommand = yield* resolveSpawnCommand(settings.binaryPath, args, {
       env: museEnvironment,
     });
     return yield* spawnAndCollect(
@@ -87,7 +89,8 @@ export const checkMuseProviderStatus = Effect.fn("checkMuseProviderStatus")(func
         ...(cwd ? { cwd } : {}),
       }),
     );
-  }).pipe(
+  });
+  const versionResult = yield* runMuse(["--version"]).pipe(
     Effect.timeoutOption(resolveProviderProbeTimeoutMs("muse", 10_000, museEnvironment)),
     Effect.result,
   );
@@ -129,12 +132,27 @@ export const checkMuseProviderStatus = Effect.fn("checkMuseProviderStatus")(func
     });
   }
 
-  const catalog = yield* discoverMuseModels(settings, museEnvironment, cwd, createHost).pipe(
+  const discover = discoverMuseModels(settings, museEnvironment, cwd, createHost).pipe(
     Effect.scoped,
     // Startup shares the override, so the catalog keeps its 4 seconds on top of it.
     Effect.timeoutOption(resolveMuseStartupTimeoutMs(museEnvironment) + 4_000),
     Effect.result,
   );
+  let catalog = yield* discover;
+  // `muse serve` answers with its empty bundled catalog when the cached provider catalog was saved
+  // under an earlier login, and never refetches it. `exec --list-models` rewrites that cache
+  // without starting a turn.
+  if (
+    Result.isSuccess(catalog) &&
+    Option.isSome(catalog.success) &&
+    catalog.success.value.length === 0
+  ) {
+    yield* runMuse(["exec", "--list-models"]).pipe(
+      Effect.timeoutOption(resolveProviderProbeTimeoutMs("muse", 10_000, museEnvironment)),
+      Effect.ignore,
+    );
+    catalog = yield* discover;
+  }
   if (Result.isFailure(catalog) || Option.isNone(catalog.success)) {
     return snapshot({
       installed: true,
@@ -157,7 +175,7 @@ export const checkMuseProviderStatus = Effect.fn("checkMuseProviderStatus")(func
         : {
             status: "warning",
             message:
-              "Muse Code returned no models. Run `muse login` on this T3 server host and refresh its status.",
+              "Muse Code returned no models. Run `muse exec --list-models` on this T3 server host (and `muse login` if it asks), then refresh its status.",
           }),
     },
     models,

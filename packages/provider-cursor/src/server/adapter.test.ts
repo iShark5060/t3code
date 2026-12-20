@@ -1649,6 +1649,49 @@ describe("CursorAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.live("loads the rules of a workspace folder inside the project folder", () =>
+    Effect.gen(function* () {
+      const { fileSystem, path, home, backend } = yield* liveCursorEnv("cursor-folder-rules-");
+      const project = path.join(home, "project");
+      const app = path.join(project, "app");
+      const rules = path.join(app, ".cursor", "rules");
+      yield* fileSystem.makeDirectory(path.join(app, ".git"), { recursive: true });
+      yield* fileSystem.makeDirectory(rules, { recursive: true });
+      yield* fileSystem.writeFileString(path.join(app, "AGENTS.md"), "Folder markdown fixture.");
+      yield* fileSystem.writeFileString(
+        path.join(rules, "always.mdc"),
+        "---\nalwaysApply: true\n---\nFolder Cursor fixture.",
+      );
+      const agent = yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          Agent.create(
+            makeCursorAgentOptions({
+              apiKey: "synthetic-cursor-api-key",
+              modelSelection: { instanceId: CURSOR_INSTANCE, model: "composer-2" },
+              runtimePolicy: {
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                cwd: project,
+                workspace: {
+                  folders: [{ name: "app", path: app, isGitRepository: true }],
+                  extraRoots: [],
+                },
+              },
+              threadId: ThreadId.make("cursor-folder-rules-thread"),
+              platform: "linux",
+            }),
+          ),
+        ),
+        (agent) => Effect.sync(() => agent.close()),
+      );
+      yield* Effect.promise(() => agent.send("What is 17 + 25?"));
+
+      const context = yield* Deferred.await(backend.requestContext);
+      assert.isTrue(context.includes("Folder markdown fixture."));
+      assert.isTrue(context.includes("Folder Cursor fixture."));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.live("opens a model added to the account after its workspace already ran an agent", () =>
     Effect.gen(function* () {
       const { home, backend } = yield* liveCursorEnv("cursor-new-model-");
