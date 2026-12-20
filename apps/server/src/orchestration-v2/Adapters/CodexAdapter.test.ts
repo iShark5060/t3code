@@ -653,6 +653,7 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     readonly compatibility?: CodexAdapter.CodexAdapterOptions["compatibility"];
     readonly onUsageLimits?: CodexAdapter.CodexAdapterOptions["onUsageLimits"];
     readonly models?: CodexAdapter.CodexAdapterOptions["models"];
+    readonly resolveRuntime?: CodexAdapter.CodexAdapterOptions["resolveRuntime"];
     readonly sampleUsage?: CodexAdapter.CodexAdapterOptions["sampleUsage"];
     readonly promptSuggestions?: Effect.Effect<boolean>;
     readonly backgroundCompaction?: Effect.Effect<boolean>;
@@ -688,6 +689,7 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     ...(options.compatibility === undefined ? {} : { compatibility: options.compatibility }),
     ...(options.onUsageLimits === undefined ? {} : { onUsageLimits: options.onUsageLimits }),
     ...(options.models === undefined ? {} : { models: options.models }),
+    ...(options.resolveRuntime === undefined ? {} : { resolveRuntime: options.resolveRuntime }),
     digest: yield* Digest.Digest,
     fileSystem: yield* FileSystem.FileSystem,
     idAllocator: yield* IdAllocator.IdAllocatorV2,
@@ -945,6 +947,51 @@ describe("CodexAdapter session lifecycle & initialize", () => {
 });
 
 describe("CodexAdapter model, approvals, MCP & steering", () => {
+  it.effect.each([
+    { selected: "priority", shown: "default" },
+    { selected: "default", shown: "priority" },
+  ])(
+    "sends the tier the picker shows when a resumed turn drops the $selected override",
+    ({ selected, shown }) =>
+      Effect.gen(function* () {
+        const { thread, controller } = yield* openCodexHarness({
+          scenario: "resume-service-tier",
+          models: Effect.succeed<ReadonlyArray<ServerProviderModel>>([
+            {
+              slug: CODEX_TEST_MODEL_SELECTION.model,
+              name: CODEX_TEST_MODEL_SELECTION.model,
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "serviceTier",
+                    label: "Service Tier",
+                    type: "select",
+                    options: [
+                      { id: "default", label: "Standard" },
+                      { id: "priority", label: "Fast" },
+                    ],
+                    currentValue: shown,
+                  },
+                ],
+              },
+            },
+          ]),
+        });
+        yield* thread.turn("Start.", {
+          modelSelection: {
+            ...CODEX_TEST_MODEL_SELECTION,
+            options: [{ id: "serviceTier", value: selected }],
+          },
+        });
+        yield* thread.resume();
+        yield* thread.turn("Continue.");
+        const starts = controller.requests().filter((request) => request.method === "turn/start");
+        assert.deepInclude(starts[0]?.params, { serviceTier: selected });
+        assert.deepInclude(starts[1]?.params, { serviceTier: shown });
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   // regression: #53556 a resume that moves a thread to another model sends no thread/settings/updated
   it.effect("records the model Codex resumed the thread on over an older settings update", () =>
     Effect.gen(function* () {
@@ -3175,6 +3222,7 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
       assert.isTrue(
         resumeRequests.every((r) => (r.params as { readonly excludeTurns?: boolean }).excludeTurns),
       );
+      assert.isFalse(resumeRequests.some((r) => Predicate.hasProperty(r.params, "modelProvider")));
       yield* harness.awaitEventOf(
         "provider_session.updated",
         () => harness.eventsOf("provider_session.updated").length >= 4,
@@ -3192,6 +3240,24 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
         `resume for ${explicitThreadId}`,
         null,
       ]);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  // regression: #54262 a managed instance resumed a thread saved on `openai` and 401'd every turn
+  it.effect("resumes on the managed provider so Codex refuses a thread saved on another", () =>
+    Effect.gen(function* () {
+      const { thread, controller } = yield* openCodexHarness({
+        scenario: "codex-managed-resume-provider",
+        resolveRuntime: Effect.succeed({
+          config: DEFAULT_CODEX_SETTINGS,
+          environment: {},
+          revision: "managed",
+          modelProvider: "openai_token_sharing",
+        }),
+      });
+      yield* thread.resume();
+      const resume = controller.requests().find((r) => r.method === "thread/resume");
+      assert.nestedPropertyVal(resume, "params.modelProvider", "openai_token_sharing");
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 

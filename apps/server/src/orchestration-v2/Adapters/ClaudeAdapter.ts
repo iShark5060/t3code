@@ -977,6 +977,17 @@ const isProviderAdapterRollbackThreadError = Schema.is(
   ProviderAdapter.ProviderAdapterRollbackThreadError,
 );
 
+// Native installs run Claude Code as its own background app, so macOS checks its folder
+// access instead of T3 Code's; Full Disk Access is the list it can be added to by hand.
+const CLAUDE_APP_BUNDLE = /^(.+?\.app)\/Contents\/MacOS\//u;
+
+function claudeAppAccessGuidance(program: string | undefined): string | undefined {
+  const bundle = program === undefined ? undefined : CLAUDE_APP_BUNDLE.exec(program)?.[1];
+  return bundle === undefined
+    ? undefined
+    : `give Claude Code Full Disk Access under System Settings > Privacy & Security (add ${bundle} with the + button)`;
+}
+
 function queryRunnerError(cause: unknown, method: string): ClaudeAgentSdkQueryRunnerError {
   return isClaudeAgentSdkQueryRunnerError(cause)
     ? cause
@@ -2077,7 +2088,10 @@ export const makeClaudeQueryRunner = (
                       : startupExit !== undefined
                         ? new ClaudeCodeStartupExitError({
                             status: startupExit.status,
-                            guidance: providerProcessExitGuidance(stderrTail),
+                            guidance: providerProcessExitGuidance(
+                              stderrTail,
+                              claudeAppAccessGuidance(input.program),
+                            ),
                             cause,
                           })
                         : cause,
@@ -5596,6 +5610,13 @@ function gatewayCooldownResetAt(
   return seconds > 0 && resetMs < 8.64e15
     ? DateTime.formatIso(DateTime.makeUnsafe(resetMs))
     : undefined;
+}
+
+// CLIProxyAPI and magpie name the one model whose accounts are spent; the gateway still serves others.
+function isModelScopedGateway429(result: string): boolean {
+  return /^API Error: Request rejected \(429\) · (?:All credentials for model |usage (?:limit|cap) reached: every account that serves "[^"]+")/.test(
+    result,
+  );
 }
 
 const CLAUDE_UNSUPPORTED_VERSION_ERROR =
@@ -14441,10 +14462,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
             if (resultResetAt != null) {
               const scoped =
-                message.subtype === "success" &&
-                message.result.startsWith(
-                  "API Error: Request rejected (429) · All credentials for model ",
-                );
+                message.subtype === "success" && isModelScopedGateway429(message.result);
               limits.push([scoped ? "model" : "unknown", resultResetAt]);
             }
             // Keep the turn's latest reset for resumption, but don't park other
@@ -15939,6 +15957,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   threadId: turnInput.threadId,
                   providerSessionId: input.providerSessionId,
                   options: queryOptions,
+                  ...(program === undefined ? {} : { program }),
                   ...(turnInput.resume ? { resume: true } : {}),
                   onStartupPhase: (phase) => reportStartupPhase(phase ?? openPhase),
                 })

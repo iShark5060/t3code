@@ -2262,6 +2262,8 @@ const CHAT_MARKDOWN_COMPONENTS = {
       return <pre {...props}>{children}</pre>;
     }
 
+    // Words gives generated Markdown blocks a source position and leaves raw HTML unpositioned.
+    const rawHtml = !node?.position;
     const language = extractFenceLanguage(codeBlock.className);
     const fenceTitle = extractFenceTitle(extractPreCodeMeta(node));
     const highlightedCode = (
@@ -2288,6 +2290,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
     if (language === "mermaid") {
       return (
         <MarkdownMermaidCodeBlock
+          rawHtml={rawHtml}
           code={codeBlock.code}
           fenceTitle={fenceTitle}
           theme={resolvedTheme}
@@ -2306,6 +2309,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
     if (previewMarkdownFences && /^(?:markdown|md)$/i.test(language)) {
       return (
         <PreviewableMarkdownFence
+          rawHtml={rawHtml}
           code={codeBlock.code}
           language={language}
           fenceTitle={fenceTitle}
@@ -2317,6 +2321,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
     }
     return (
       <MarkdownCodeBlock
+        rawHtml={rawHtml}
         code={codeBlock.code}
         language={language}
         fenceTitle={fenceTitle}
@@ -2336,12 +2341,14 @@ const CHAT_MARKDOWN_COMPONENTS = {
 
 function PreviewableMarkdownFence({
   code,
+  rawHtml,
   language,
   fenceTitle,
   isStreaming,
   children,
 }: {
   code: string;
+  rawHtml: boolean;
   language: string;
   fenceTitle: string | null;
   isStreaming: boolean;
@@ -2358,6 +2365,7 @@ function PreviewableMarkdownFence({
   return (
     <MarkdownCodeBlock
       code={code}
+      rawHtml={rawHtml}
       language={language}
       fenceTitle={fenceTitle}
       theme={resolvedTheme}

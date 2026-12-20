@@ -1020,6 +1020,20 @@ function codexCyberAccess(
   return descriptor?.type === "select" ? { defaultProgram: descriptor.currentValue } : undefined;
 }
 
+// Codex reuses the thread's last tier when turn/start omits one, so send the tier the picker shows.
+// Null clears it for a model without tiers; an unknown model keeps the omission.
+function codexDefaultServiceTier(
+  models: ReadonlyArray<ServerProviderModel>,
+  model: string,
+): string | null | undefined {
+  const entry = models.find((candidate) => candidate.slug === model);
+  if (entry === undefined) return undefined;
+  const descriptor = entry.capabilities?.optionDescriptors?.find(
+    (candidate) => candidate.id === "serviceTier",
+  );
+  return descriptor?.type === "select" ? (descriptor.currentValue ?? null) : null;
+}
+
 // Without an explicit effort Codex falls back to config.toml, which may name one the model rejects.
 function codexReasoningEffort(
   models: ReadonlyArray<ServerProviderModel>,
@@ -1101,7 +1115,8 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     const serviceTier =
       input.subscriptionSharing === true
         ? undefined
-        : getCodexServiceTierOptionValue(input.modelSelection);
+        : (getCodexServiceTierOptionValue(input.modelSelection) ??
+          codexDefaultServiceTier(input.models ?? [], input.modelSelection.model));
     // A chosen program goes as is, even one the model lacks, so Codex rejects it visibly.
     const cyberAccessProgram =
       input.cyberAccess === undefined
@@ -9249,7 +9264,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           mcpServerNames: CodexMcpServerNames,
           params: Record<string, unknown> & ReturnType<typeof codexThreadRuntimeParams>,
         ) {
-          const resume = client.raw.request("thread/resume", { threadId, ...params });
+          const resume = client.raw.request("thread/resume", {
+            threadId,
+            ...params,
+            // Naming the provider makes Codex refuse a thread saved on another one, which has no
+            // credentials here and would 401 every turn. The turn then recovers in a new thread.
+            ...(resolvedRuntime === undefined
+              ? {}
+              : { modelProvider: resolvedRuntime.modelProvider }),
+          });
           return yield* resume.pipe(
             Effect.catchTags({
               CodexAppServerRequestError: (cause) => {

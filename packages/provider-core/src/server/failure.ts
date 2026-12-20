@@ -81,14 +81,18 @@ const MISSING_SHARED_LIBRARY_OUTPUT = /error while loading shared libraries:/u;
 
 /**
  * What to do after a provider CLI exits on its own. Only recognises the
- * output; the output itself stays out of the message.
+ * output; the output itself stays out of the message. `access` replaces the
+ * macOS step for a CLI that runs as its own app, which macOS checks instead of T3 Code.
  */
-export function providerProcessExitGuidance(output: unknown): string {
+export function providerProcessExitGuidance(
+  output: unknown,
+  access = "allow T3 Code under System Settings > Privacy & Security > Files and Folders",
+): string {
   if (typeof output === "string" && MISSING_SHARED_LIBRARY_OUTPUT.test(output)) {
     return "It could not load a system library, often after an OS update. The server logs name the missing library. Reinstall or update the provider CLI or its runtime (such as Node.js), then retry the turn.";
   }
   return typeof output === "string" && PERMISSION_DENIED_OUTPUT.test(output)
-    ? "It was denied access to a file or folder (EPERM). On macOS, allow T3 Code under System Settings > Privacy & Security > Files and Folders, or move the project out of Desktop, Documents, or Downloads, then retry the turn."
+    ? `It was denied access to a file or folder (EPERM). On macOS, ${access}, or move the project out of Desktop, Documents, or Downloads, then retry the turn.`
     : "Check the server logs for the provider's output, then retry the turn.";
 }
 

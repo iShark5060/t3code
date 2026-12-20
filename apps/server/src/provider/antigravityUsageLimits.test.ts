@@ -65,6 +65,7 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
   readonly version?: string | null;
   readonly signedIn?: boolean;
   readonly unified?: boolean;
+  readonly userHome?: string;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -90,7 +91,7 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
     authMethod: "oauth-personal",
     environment: {
       PATH: "/usr/bin:/bin",
-      HOME: USER_HOME,
+      HOME: input.userHome ?? USER_HOME,
       SSH_CONNECTION: "203.0.113.7 50000 10.0.0.2 22",
     },
     executable: Effect.succeed({
@@ -267,6 +268,29 @@ describe("Antigravity usage limits", () => {
         const limits = yield* usage.probe;
         expect(limits.unavailable).toBeUndefined();
         expect(limits.windows).toHaveLength(3);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("runs the installer's launcher, which finds agy through $HOME", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const userHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-home-" });
+        const binary = path.join(userHome, ".local", "libexec", "agy");
+        yield* fs.makeDirectory(path.dirname(binary), { recursive: true });
+        yield* fs.writeFileString(
+          binary,
+          `#!/bin/sh\nprintf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}\n`,
+        );
+        yield* fs.chmod(binary, 0o755);
+        const usage = yield* probeWith({
+          userHome,
+          script: `exec "$HOME/.local/libexec/agy" "$@"`,
+        });
+        expect((yield* usage.probe).windows).toHaveLength(3);
+        // Removing the private home must leave the linked folder alone.
+        expect(yield* fs.exists(binary)).toBe(true);
       }).pipe(Effect.scoped),
     );
 
