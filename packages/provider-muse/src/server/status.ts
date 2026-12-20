@@ -6,6 +6,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 
 import { createMuseSdkHost, makeMuseEnvironment } from "./sdk.ts";
@@ -35,6 +36,10 @@ const MUSE_PRESENTATION = {
 } as const;
 
 const FALLBACK_CAPABILITIES = museModelCapabilities();
+
+const decodeMuseUsageReason = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ reason: Schema.NullOr(Schema.String) })),
+);
 
 export const makePendingMuseProvider = Effect.fn("makePendingMuseProvider")(function* (
   settings: MuseSettings,
@@ -165,18 +170,49 @@ export const checkMuseProviderStatus = Effect.fn("checkMuseProviderStatus")(func
   }
   const models = catalog.success.value;
   // MSP has no auth signal and serves cached models while logged out; failures surface on first turn.
+  if (models.length > 0) {
+    return snapshot(
+      { installed: true, version, auth: { status: "unknown" }, status: "ready" },
+      models,
+    );
+  }
+  // An empty catalog from a signed-in account usually means the subscription has no allowance;
+  // `muse usage` says so directly, and its guidance beats a login prompt that changes nothing.
+  const noAllowance = yield* Effect.gen(function* () {
+    const spawnCommand = yield* resolveSpawnCommand(settings.binaryPath, ["usage", "--json"], {
+      env: museEnvironment,
+    });
+    const output = yield* spawnAndCollect(
+      settings.binaryPath,
+      ChildProcess.make(spawnCommand.command, spawnCommand.args, {
+        env: museEnvironment,
+        shell: spawnCommand.shell,
+        ...(cwd ? { cwd } : {}),
+      }),
+    );
+    return (
+      output.code === 0 &&
+      Option.exists(
+        decodeMuseUsageReason(output.stdout),
+        (usage) => usage.reason === "no_allowance",
+      )
+    );
+  }).pipe(
+    Effect.timeoutOption(resolveProviderProbeTimeoutMs("muse", 10_000, museEnvironment)),
+    Effect.result,
+    Effect.map(
+      (result) => Result.isSuccess(result) && Option.isSome(result.success) && result.success.value,
+    ),
+  );
   const provider = snapshot(
     {
       installed: true,
       version,
       auth: { status: "unknown" },
-      ...(models.length > 0
-        ? { status: "ready" }
-        : {
-            status: "warning",
-            message:
-              "Muse Code returned no models. Run `muse exec --list-models` on this T3 server host (and `muse login` if it asks), then refresh its status.",
-          }),
+      status: "warning",
+      message: noAllowance
+        ? "Muse Code returned no models because this account has no subscription allowance. Activate a plan or resolve billing, then refresh its status."
+        : "Muse Code returned no models. Run `muse exec --list-models` on this T3 server host (and `muse login` if it asks), then refresh its status.",
     },
     models,
   );

@@ -695,6 +695,26 @@ class CodexAppServerRetiredError extends Schema.TaggedError<CodexAppServerRetire
   }
 }
 
+// Codex emits clock.sleep as a display item. Track it with other interruptible tools
+// so a turn ending without item/completed also clears the wait.
+function asCodexDynamicTool(
+  item:
+    | CodexSchema.V2ItemStartedNotification__ThreadItem
+    | CodexSchema.V2ItemCompletedNotification__ThreadItem,
+  phase: "started" | "completed",
+): CodexDynamicToolItem | undefined {
+  if (item.type === "dynamicToolCall" || item.type === "mcpToolCall") return item;
+  if (item.type !== "sleep") return undefined;
+  return {
+    type: "dynamicToolCall",
+    id: item.id,
+    namespace: "clock",
+    tool: "sleep",
+    arguments: { duration_ms: item.durationMs },
+    status: phase === "started" ? "inProgress" : "completed",
+  };
+}
+
 function codexMcpAppResourceUri(item: CodexDynamicToolItem): string | undefined {
   if (item.type !== "mcpToolCall") return undefined;
   const uri = item.mcpAppUi?.resourceUri ?? item.mcpAppResourceUri ?? item.appContext?.resourceUri;
@@ -1678,6 +1698,10 @@ interface ActiveCodexTurnContext extends CodexSteerState {
   readonly fileChangeKindsByItem: Map<string, CodexFileChangeKinds>;
   readonly messagePhases: Map<string, "commentary" | "partial_answer" | "final_answer">;
   readonly asyncMessageIds: Set<string>;
+  /** Unfinished answers, and the first user input delivered while each was streaming. */
+  openAnswerIds?: Set<string>;
+  firstSteerOrdinalByAnswerId?: Map<string, number>;
+  latestCompletedAnswerOrdinal?: number;
   readonly itemPositions: Map<
     string,
     { readonly ordinal: number; readonly startedAt: DateTime.Utc }
@@ -5146,7 +5170,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const finalAnswerItem = (yield* Ref.get(finalAnswerItemIdsByTurn))
                 .get(update.turnId)
                 ?.has(update.itemId);
-              if (finalAnswerItem && !update.discarded) {
+              const steerOrdinal = context.firstSteerOrdinalByAnswerId?.get(update.itemId);
+              const abandoned =
+                update.completed &&
+                steerOrdinal !== undefined &&
+                (context.latestCompletedAnswerOrdinal ?? 0) > steerOrdinal;
+              if (finalAnswerItem && !abandoned && !update.discarded) {
                 const finalAnswerItemIds = (yield* Ref.get(finalAnswerItemIdsByTurn)).get(
                   update.turnId,
                 );
@@ -5187,9 +5216,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               yield* emitProviderEvent({
                 type: "node.updated",
                 driver: CODEX_PROVIDER,
-                node: artifacts.node,
+                node: abandoned ? { ...artifacts.node, status: "cancelled" } : artifacts.node,
               });
-              if (update.completed && !update.discarded) {
+              if (update.completed && !update.discarded && !abandoned) {
                 yield* emitProviderEvent({
                   type: "message.updated",
                   driver: CODEX_PROVIDER,
@@ -5199,9 +5228,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               yield* emitProviderEvent({
                 type: "turn_item.updated",
                 driver: CODEX_PROVIDER,
-                turnItem: artifacts.turnItem,
+                turnItem: abandoned
+                  ? { ...artifacts.turnItem, status: "cancelled", supersededBySteer: true }
+                  : artifacts.turnItem,
               });
-              if (finalAnswerItem && update.completed && !update.discarded) {
+              if (finalAnswerItem && update.completed && !update.discarded && !abandoned) {
                 imageTurn(update.turnId).answer = message;
                 yield* Ref.update(completedFinalAnswerTextsByTurn, (current) => {
                   const updated = new Map(current);
@@ -6827,6 +6858,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             if (payload.item.type === "userMessage") {
               context.promptPending = false;
               yield* markSteerRecorded(context, payload.item.clientId);
+              if (context.openAnswerIds?.size) {
+                const steerOrdinal = yield* resolveItemOrdinal(context, payload.item.id);
+                const steered = (context.firstSteerOrdinalByAnswerId ??= new Map());
+                for (const id of context.openAnswerIds) {
+                  if (!steered.has(id)) steered.set(id, steerOrdinal);
+                }
+              }
               yield* emitSubagentUserMessage(
                 context,
                 payload.item,
@@ -6886,6 +6924,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               if (payload.item.phase != null)
                 context.messagePhases.set(payload.item.id, payload.item.phase);
               if (payload.item.delivery === "async") context.asyncMessageIds.add(payload.item.id);
+              else if (payload.item.phase !== "commentary")
+                (context.openAnswerIds ??= new Set()).add(payload.item.id);
               if (payload.item.phase == null || payload.item.phase === "final_answer") {
                 context.retriedFinalAnswers?.delete(payload.item.id);
                 yield* Ref.update(finalAnswerItemIdsByTurn, (current) => {
@@ -6940,11 +6980,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               return;
             }
 
-            if (payload.item.type === "mcpToolCall" || payload.item.type === "dynamicToolCall") {
-              if (!codexItemStatus(payload.item.status).completed) {
-                yield* trackRunningDynamicTool(payload.turnId, payload.item);
+            const dynamicTool = asCodexDynamicTool(payload.item, "started");
+            if (dynamicTool !== undefined) {
+              if (!codexItemStatus(dynamicTool.status).completed) {
+                yield* trackRunningDynamicTool(payload.turnId, dynamicTool);
               }
-              const artifacts = yield* buildDynamicToolArtifacts(context, payload.item);
+              const artifacts = yield* buildDynamicToolArtifacts(context, dynamicTool);
               yield* emitProviderEvent({
                 type: "node.updated",
                 driver: CODEX_PROVIDER,
@@ -7142,8 +7183,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               return;
             }
 
-            if (payload.item.type === "mcpToolCall" || payload.item.type === "dynamicToolCall") {
-              const item = payload.item;
+            const item = asCodexDynamicTool(payload.item, "completed");
+            if (item !== undefined) {
               const appResourceUri = codexMcpAppResourceUri(item);
               if (
                 appResourceUri !== undefined &&
@@ -7319,6 +7360,21 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               context.messagePhases.set(payload.item.id, payload.item.phase);
             if (payload.item.delivery === "async") context.asyncMessageIds.add(payload.item.id);
             const finalAnswer = payload.item.phase == null || payload.item.phase === "final_answer";
+            // A late item/completed confirms this answer even if a steer arrived while it streamed.
+            context.openAnswerIds?.delete(payload.item.id);
+            context.firstSteerOrdinalByAnswerId?.delete(payload.item.id);
+            if (
+              finalAnswer &&
+              !context.asyncMessageIds.has(payload.item.id) &&
+              payload.item.text &&
+              context.firstSteerOrdinalByAnswerId?.size
+            ) {
+              const ordinal = yield* resolveItemOrdinal(context, payload.item.id);
+              context.latestCompletedAnswerOrdinal = Math.max(
+                context.latestCompletedAnswerOrdinal ?? 0,
+                ordinal,
+              );
+            }
             if (finalAnswer) {
               yield* Ref.update(finalAnswerItemIdsByTurn, (current) => {
                 const updated = new Map(current);

@@ -16,6 +16,7 @@ const SNIPPET_LENGTH = 200;
 
 export type PullRequestWatchChange =
   | { readonly kind: "checks-failed"; readonly failed: ReadonlyArray<PullRequestCheck> }
+  | { readonly kind: "reported-checks-passed"; readonly missing: ReadonlyArray<string> }
   | { readonly kind: "checks-passed"; readonly count: number; readonly required: boolean }
   | { readonly kind: "checks-skipped"; readonly count: number; readonly required: boolean }
   | {
@@ -38,6 +39,9 @@ export interface PullRequestWatchReport {
 
 const isFailedCheck = (check: PullRequestCheck) =>
   check.status === "failure" || check.status === "cancelled";
+
+const isPassingCheck = (check: PullRequestCheck) =>
+  check.status !== "pending" && check.status !== "action-required" && !isFailedCheck(check);
 
 const isGraphiteStackStatus = (check: PullRequestCheck) =>
   check.required === false &&
@@ -105,6 +109,7 @@ export function evaluatePullRequestWatch(
   let failedChecks = headMoved ? [] : watch.failedChecks;
   let passed = headMoved ? false : watch.passed;
   let passedChecks = headMoved ? [] : watch.passedChecks;
+  let reportedChecks = headMoved ? [] : (watch.reportedChecks ?? []);
   let owedChecks = headMoved ? [] : (watch.owedChecks ?? []);
   const owedBefore = owedChecks;
   let awaitingApproval = headMoved ? [] : (watch.awaitingApproval ?? []);
@@ -268,6 +273,32 @@ export function evaluatePullRequestWatch(
         : required.length > 0
           ? gateNames
           : [...new Set([...toldSame, ...gateNames])];
+
+    // A merge queue may first post its status after enrollment. Its absence still blocks
+    // the gate, so remember this update separately from a pass of the required checks.
+    if (gateFailed || passedNow) {
+      reportedChecks = [];
+    } else if (
+      !unread &&
+      awaitingApproval.length === 0 &&
+      required.some((check) => check.unreported)
+    ) {
+      const reported = checks.filter((check) => !check.unreported);
+      const successes = reported
+        .filter((check) => check.status === "success")
+        .map((check) => check.name);
+      if (
+        reported.every(isPassingCheck) &&
+        successes.some((name) => !reportedChecks.includes(name))
+      ) {
+        // Not hidden by the baseline: a status that never posted blocks the PR until someone acts.
+        changes.push({
+          kind: "reported-checks-passed",
+          missing: required.filter((check) => check.unreported).map((check) => check.name),
+        });
+        reportedChecks = [...new Set([...reportedChecks, ...successes])];
+      }
+    }
   }
 
   // Only a head never read with checks waits for them; a legacy watch's clock starts at its next
@@ -366,6 +397,7 @@ export function evaluatePullRequestWatch(
       failedChecks,
       passed,
       passedChecks,
+      ...(reportedChecks.length > 0 && { reportedChecks }),
       owedChecks,
       awaitingApproval,
       approvalAnnounced,
@@ -524,6 +556,11 @@ function changeLines(
         `- Checks are waiting for approval or action from a maintainer${context.commit}:`,
         ...listed(change.checks, (check) => `  - ${check.name}${check.url ? ` ${check.url}` : ""}`),
       ];
+    case "reported-checks-passed":
+      return [
+        `- All reported checks passed${context.commit}. These required checks have not reported yet:`,
+        ...listed(change.missing, (name) => `  - ${name}`),
+      ];
     case "checks-passed":
       return [
         `- All ${change.count} ${change.required ? "required " : ""}${change.count === 1 ? "check" : "checks"} passed${context.commit}.`,
@@ -559,6 +596,7 @@ function changeLines(
 
 const SUMMARY: Record<PullRequestWatchChange["kind"], string> = {
   "checks-failed": "checks failed",
+  "reported-checks-passed": "reported checks passed, required checks outstanding",
   "checks-passed": "checks passed",
   "checks-skipped": "no checks ran",
   "checks-finished": "checks finished",

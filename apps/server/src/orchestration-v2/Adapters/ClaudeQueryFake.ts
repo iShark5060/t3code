@@ -293,6 +293,7 @@ export const ClaudeSdkFrames = {
     readonly toolUseId?: string;
     readonly status?: "completed" | "failed" | "stopped";
     readonly summary?: string;
+    readonly handbackReport?: string;
     readonly outputFile?: string;
     readonly ownedBySubagent?: boolean;
     readonly uuid?: string;
@@ -306,6 +307,10 @@ export const ClaudeSdkFrames = {
       status: i.status ?? "completed",
       output_file: i.outputFile ?? `/tmp/${i.taskId}.output`,
       summary: i.summary ?? "Task completed",
+      handback_report:
+        i.handbackReport === undefined
+          ? undefined
+          : { text: i.handbackReport, toolUseId: "toolu-handback" },
       owned_by_subagent: i.ownedBySubagent,
       uuid: i.uuid ?? nextFrameUuid(),
       session_id: i.sessionId ?? DEFAULT_SESSION_ID,
@@ -510,6 +515,7 @@ export interface FakeClaudeQueryOptions {
     Pick<
       ClaudeAdapter.ClaudeAgentSdkQuerySession,
       | "mcpServerStatus"
+      | "mcpAuthenticate"
       | "readMcpResource"
       | "callMcpTool"
       | "listPermissionRules"
@@ -932,7 +938,7 @@ export const makeFakeClaudeQueryRunner = Effect.fn("ClaudeQueryFake.make")(funct
         readMcpResource:
           options.mcp?.readMcpResource ??
           (() => Effect.die("ClaudeQueryFake: unexpected readMcpResource")),
-        mcpAuthenticate: () => Effect.succeed(null),
+        mcpAuthenticate: options.mcp?.mcpAuthenticate ?? (() => Effect.succeed(null)),
         mcpSubmitOAuthCallbackUrl: () => Effect.void,
         reconnectMcpServer: () => Effect.void,
         callMcpTool:

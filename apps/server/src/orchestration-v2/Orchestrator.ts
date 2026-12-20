@@ -5001,8 +5001,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             "The pull request watch ended, its thread settled or a push replaced its head while it was read.",
         });
       }
-      for (const { entry } of entries) {
+      for (const { entry, link } of entries) {
         const { includesRemarks: _, ...mutation } = entry;
+        const previous = link?.watch;
+        const next = entry.watch;
+        if (next?.reportedChecks?.length) {
+          // A later comment or quiet read must not replace the progress notification's identity.
+          const progress =
+            next.headSha !== previous?.headSha ||
+            next.reportedChecks.some((name) => !previous?.reportedChecks?.includes(name));
+          const messageId = progress ? wake?.messageId : previous?.reportedChecksMessageId;
+          if (messageId !== undefined) {
+            mutation.watch = { ...next, reportedChecksMessageId: messageId };
+          }
+        }
         yield* dispatchThreadMutation(mutation, events, effects);
       }
       if (wake === undefined || outdated[0]) return;
@@ -5899,6 +5911,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       markUnreadVisitedAt = DateTime.subtract(latestRunCompletedAt, { milliseconds: 1 });
     }
+    // A replacement watch invalidates queued notifications. Active runs can still deliver
+    // progress, but a turn stopped before it started never reached the agent.
+    let progressStarted = true;
+    if (command.type === "thread.pull-request.watch" && command.watching) {
+      const key = normalizeThreadPullRequestKey(command);
+      const link = threadPullRequestsOf(thread).find((candidate) =>
+        threadPullRequestKeysEqual(candidate, key),
+      );
+      const messageId = link?.endedWatch?.reportedChecksMessageId;
+      if (!link?.watch && messageId !== undefined) {
+        const {
+          runs: [run],
+        } = yield* projectionStore
+          .getThreadRecords(command.threadId, ["runs"], { runForMessageId: messageId })
+          .pipe(
+            Effect.mapError(
+              (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+            ),
+          );
+        progressStarted = run !== undefined && (run.startedAt !== null || isActiveRun(run));
+      }
+    }
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive":
@@ -6426,6 +6460,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       awaitingBaseline: existing.endedWatch
                         ? existing.endedWatch.awaitingBaseline
                         : "all",
+                      ...(progressStarted &&
+                        existing.endedWatch?.reportedChecks !== undefined && {
+                          reportedChecks: existing.endedWatch.reportedChecks,
+                        }),
                       ...(existing.endedWatch?.owedChecks !== undefined && {
                         owedChecks: existing.endedWatch.owedChecks,
                       }),
@@ -20535,20 +20573,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const child = yield* projectionStore
           .getThreadRecords(
             command.threadId,
-            ["runs", "messages", "subagents", "providerThreads"],
-            { messageRoles: ["user"] },
+            ["runs", "messages", "subagents", "providerThreads", "turnItems"],
+            {
+              messageRoles: ["user"],
+              turnItemTypes: ["user_message"],
+              turnItemStatuses: ["pending"],
+            },
           )
           .pipe(mapDispatchError(command));
-        const followUpRun = child.runs
-          .filter((run) => run.delegatedTaskId === input.taskId)
-          .toSorted((a, b) => b.ordinal - a.ordinal)[0];
+        const taskRuns = delegatedTaskRuns(child, input.taskId);
+        const followUpRun = delegatedTaskResultRun(taskRuns);
+        const childProgress = progressAfterTurn(child);
         const unsettled =
           followUpRun === undefined
             ? child.thread.forkedFrom?.type === "node" &&
               child.thread.forkedFrom.nodeId === input.taskId &&
-              progressAfterTurn(child).state !== "result_available"
+              (childProgress.state !== "result_available" ||
+                (childProgress.resultRun !== undefined &&
+                  (yield* childAwaitsFollowUp(child, child.runs, childProgress.resultRun).pipe(
+                    mapDispatchError(command),
+                  ))))
             : delegatedTaskTerminalStatus(runOutcome(followUpRun)) === null ||
-              delegatedTaskAwaitsWork(delegatedTaskRuns(child, input.taskId), child);
+              delegatedTaskAwaitsWork(taskRuns, child) ||
+              (yield* childAwaitsFollowUp(child, taskRuns, followUpRun).pipe(
+                mapDispatchError(command),
+              ));
         yield* threadDispatch.withLock(
           command.threadId,
           Effect.gen(function* () {
@@ -20565,9 +20614,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 { messageRoles: ["user"] },
               )
               .pipe(mapDispatchError(command));
-            const followUpRun = child.runs
-              .filter((run) => run.delegatedTaskId === input.taskId)
-              .toSorted((a, b) => b.ordinal - a.ordinal)[0];
+            const followUpRun = delegatedTaskResultRun(delegatedTaskRuns(child, input.taskId));
             const activeRun = child.runs
               .filter(isLiveRun)
               .toSorted((a, b) => b.ordinal - a.ordinal)[0];

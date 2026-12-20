@@ -532,7 +532,7 @@ it.effect(
     let pollCount = 0;
     const client = HttpClient.make((request) =>
       Effect.sync(() => {
-        if (new URL(request.url).pathname.endsWith("/auth-files")) {
+        if (new URL(request.url).pathname.endsWith("/v8/management/credentials")) {
           pollCount += 1;
           return HttpClientResponse.fromWeb(
             request,
@@ -714,7 +714,7 @@ it.effect(
     };
     const client = HttpClient.make((request) =>
       Effect.sync(() => {
-        if (new URL(request.url).pathname.endsWith("/auth-files")) {
+        if (new URL(request.url).pathname.endsWith("/v8/management/credentials")) {
           return HttpClientResponse.fromWeb(request, Response.json({ files: [] }));
         }
         return HttpClientResponse.fromWeb(request, Response.json({ status_code: 200, body: "{}" }));
@@ -794,7 +794,7 @@ it.effect(
     };
     const client = HttpClient.make((request) =>
       Effect.sync(() => {
-        if (new URL(request.url).pathname.endsWith("/auth-files")) {
+        if (new URL(request.url).pathname.endsWith("/v8/management/credentials")) {
           pollCount += 1;
           return HttpClientResponse.fromWeb(request, Response.json({ files: [] }));
         }

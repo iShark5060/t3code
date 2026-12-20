@@ -3644,6 +3644,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const continuationClosed = yield* Ref.make(false);
         // Quarantine stopped-run events so they cannot wake or attach to later runs.
         const stoppedRunQuarantine = yield* Ref.make(false);
+        const postSettleContinuationSuspended = yield* Ref.make(false);
         // Native subagents can outlive interrupts; carry lineage forward to finish their original turn items.
         const carryoverSubagents = yield* Ref.make<AcpCarryoverSubagents | null>(null);
         const handledBackgroundTaskIdsInActiveTurn = yield* Ref.make<ReadonlySet<string>>(
@@ -7872,6 +7873,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             });
           });
 
+        // A failed turn or pending runtime restart cannot spawn a post-settle continuation:
+        // continuing would restart the live process or overwrite the failed run as completed.
+        const continuationBlocked = Effect.gen(function* () {
+          if (yield* Ref.get(stoppedRunQuarantine)) return true;
+          if (yield* Ref.get(runtimeRestartRequired)) return true;
+          return yield* Ref.get(postSettleContinuationSuspended);
+        });
+
         const offerContinuationRun = Effect.fnUntraced(function* (
           _sessionId: string,
           source: "worker" | "provider" = "provider",
@@ -7882,7 +7891,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const pending = yield* continuationPermit.withPermit(
             Effect.gen(function* () {
               if (yield* Ref.get(continuationClosed)) return Option.none();
-              if (yield* Ref.get(stoppedRunQuarantine)) return Option.none();
+              if (yield* continuationBlocked) return Option.none();
               if (yield* Ref.get(continuationRequested)) return Option.none();
               const route = yield* Ref.get(lastTurnRoute);
               if (route === null) return Option.none();
@@ -7931,8 +7940,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       yield* Ref.set(continuationRequested, false);
                     }
                   });
-                  if (yield* Ref.get(stoppedRunQuarantine)) {
-                    yield* clearIfOwner;
+                  if (yield* continuationBlocked) {
+                    if ((yield* Ref.get(continuationGeneration)) === generation) {
+                      yield* clearIfOwner;
+                      yield* Ref.set(wakeBuffer, []);
+                      yield* Ref.set(wakeReports, noWakeReports);
+                    }
                     return Option.none();
                   }
                   if ((yield* Ref.get(continuationGeneration)) !== generation) {
@@ -8130,7 +8143,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               stopProcessing: false,
             };
           }
-          if (yield* Ref.get(stoppedRunQuarantine)) {
+          if (yield* continuationBlocked) {
             return {
               buffered: false,
               offerContinuation: false,
@@ -8438,7 +8451,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             const waiting = yield* runRuntimeCallbackAtGeneration(
               generation,
               Effect.gen(function* () {
-                if (yield* Ref.get(stoppedRunQuarantine)) return false;
+                if (yield* continuationBlocked) return false;
                 if ((yield* Ref.get(activeTurn)) !== null) return null;
                 const sessionId = yield* Ref.get(activeSessionId);
                 if (sessionId !== null) yield* offerContinuationRun(sessionId);
@@ -8695,7 +8708,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               yield* settleIdleWork(context);
             } else if (
               context === null &&
-              !(yield* Ref.get(stoppedRunQuarantine)) &&
+              !(yield* continuationBlocked) &&
               (acpRootSessionUpdateIngestsOutput(notification) ||
                 update.sessionUpdate === "user_message" ||
                 update.sessionUpdate === "user_message_chunk" ||
@@ -11038,6 +11051,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               Effect.gen(function* () {
                 yield* Ref.update(continuationGeneration, (value) => value + 1);
                 yield* Ref.set(stoppedRunQuarantine, false);
+                yield* Ref.set(postSettleContinuationSuspended, false);
                 yield* Ref.set(wakeBuffer, []);
                 yield* Ref.set(wakeReports, noWakeReports);
                 yield* Ref.set(continuationRequested, false);
@@ -12005,6 +12019,24 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             }
           }
           yield* Ref.set(activeTurn, null);
+          yield* Ref.set(postSettleContinuationSuspended, settledStatus !== "completed");
+          if (settledStatus !== "completed") {
+            yield* continuationPermit.withPermit(
+              Effect.gen(function* () {
+                // Keep wakeBuffer intact when a user turn preserved an already-queued continuation.
+                if (
+                  (yield* Ref.get(continuationRequested)) !== false &&
+                  (yield* Ref.get(wakeBuffer)).length > 0
+                ) {
+                  return;
+                }
+                yield* Ref.update(continuationGeneration, (value) => value + 1);
+                yield* Ref.set(continuationRequested, false);
+                yield* Ref.set(wakeBuffer, []);
+                yield* Ref.set(wakeReports, noWakeReports);
+              }),
+            );
+          }
           yield* reportRuntimeGone;
           if (settledStatus === "completed" && !directStopQuarantine) {
             yield* detachBackgroundCommands(context);
@@ -13462,6 +13494,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* Ref.set(activeTurn, context);
             yield* Ref.set(lastPromptedTurn, context);
             yield* Ref.set(stoppedRunQuarantine, false);
+            yield* Ref.set(postSettleContinuationSuspended, false);
             const runningTurn = providerTurnPayload(context, "running", null);
             yield* emitProviderEvent({
               type: "provider_turn.updated",

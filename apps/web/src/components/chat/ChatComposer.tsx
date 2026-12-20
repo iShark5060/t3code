@@ -3348,6 +3348,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     setComposerTrigger,
     importContextRecords,
     expandMobileComposer: expandMobileComposerStable,
+    pendingAnswer: (() => {
+      const questionId =
+        activePendingProgress?.activeQuestion?.allowCustomAnswer !== false &&
+        !activePendingIsResponding
+          ? (activePendingProgress?.activeQuestion?.id ?? null)
+          : null;
+      return questionAttachmentTarget !== null && questionId !== null
+        ? {
+            draftTarget: questionAttachmentTarget,
+            clear: () => onChangeActivePendingUserInputCustomAnswer(questionId, "", 0, 0, false),
+          }
+        : null;
+    })(),
     editingQueuedMessage:
       activeEditingQueuedAttachments !== null && onMoveEditingQueuedMessageToStash
         ? {

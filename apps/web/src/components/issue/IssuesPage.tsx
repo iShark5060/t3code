@@ -3,7 +3,6 @@ import {
   applyIssueContinuations,
   groupIssues,
   holdIssuePages,
-  issueCursorsForHost,
   issueMoreFailureForHost,
   issueFilterScopes,
   issueTrackerKey,
@@ -313,9 +312,12 @@ export function IssuesPage() {
   });
   const [loadingMore, setLoadingMore] = useState<string | null>(null);
   // One tracker group's button carries on that tracker's scopes only.
-  const loadMore = async (environmentId: EnvironmentId, host: string) => {
+  const loadMore = async (
+    environmentId: EnvironmentId,
+    host: string,
+    cursors: IssueListCursors,
+  ) => {
     const page = held.get(environmentId);
-    const cursors = page ? issueCursorsForHost(page.nextCursors, host) : {};
     if (!page || page.rereading || Object.keys(cursors).length === 0 || loadingMore !== null)
       return;
     setLoadingMore(`${environmentId} ${host}`);
@@ -746,7 +748,13 @@ export function IssuesPage() {
                     variant="ghost-muted"
                     className="self-start"
                     disabled={loadingMore !== null}
-                    onClick={() => void loadMore(environmentId, group.tracker.host)}
+                    onClick={() =>
+                      void loadMore(
+                        environmentId,
+                        group.tracker.host,
+                        group.moreCursors.get(environmentId) ?? {},
+                      )
+                    }
                   >
                     {loadingMore === `${environmentId} ${group.tracker.host}` ? (
                       <T>Loading…</T>

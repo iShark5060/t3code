@@ -2225,13 +2225,19 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const readTask = Effect.fn("OrchestratorMcpService.readTask")(function* (
+  const inspectTask = Effect.fn("OrchestratorMcpService.inspectTask")(function* (
     scope: McpThreadInvocationScope,
     taskId: NodeId,
     waitTimedOut = false,
     acknowledgeTerminal = false,
     acknowledgementOperation = "task-status-acknowledge",
-  ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
+  ): Effect.fn.Return<
+    {
+      readonly result: OrchestratorMcpDelegateTaskResult;
+      readonly hasStoppableChildWork: boolean;
+    },
+    OrchestratorMcpFailure
+  > {
     yield* requireCapability(scope);
     const task = (yield* loadTasks(scope.thread.threadId, [taskId])).find(
       (candidate) =>
@@ -2243,7 +2249,10 @@ const make = Effect.gen(function* () {
       return yield* taskNotFound(scope, taskId);
     }
     if (task.childThreadId === null) {
-      return yield* readRemoteTask(scope, task, waitTimedOut, acknowledgeTerminal);
+      return {
+        result: yield* readRemoteTask(scope, task, waitTimedOut, acknowledgeTerminal),
+        hasStoppableChildWork: false,
+      };
     }
     const childControls = yield* threadManagement
       .getThreadRecords(
@@ -2466,8 +2475,21 @@ const make = Effect.gen(function* () {
         );
     }
     if (resultRunIds.length > 0) observe?.("taskResultLookup", resultRecords.turnItems);
-    return response;
+    const hasStoppableChildWork =
+      workState === "waiting_for_children" ||
+      heldForRestart ||
+      (followupRuns === undefined && progress.onlyAwaitsUserRun) ||
+      ThreadManagementService.latestActiveRun(childControls) !== undefined ||
+      childControls.runs.some(
+        (run) =>
+          run.status === "queued" &&
+          (run.queueHeld !== true || run.delegatedTaskId === task.id || run.id === childRun?.id),
+      );
+    return { result: response, hasStoppableChildWork };
   });
+
+  const readTask = (...args: Parameters<typeof inspectTask>) =>
+    inspectTask(...args).pipe(Effect.map(({ result }) => result));
 
   /**
    * Blocks for `mode=wait`. A wait that ends without a terminal result, including an
@@ -3305,6 +3327,44 @@ const make = Effect.gen(function* () {
       const inherited = parent?.thread.modelSelection;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      // Snapshots list instances any project enables; delegate_task checks the caller's project.
+      const callerConstraints = (provider: ServerProvider) =>
+        providerConstraints(
+          enabledForCaller(provider) ? provider : { ...provider, enabled: false },
+          orchestrationCapableInstanceIds.has(provider.instanceId),
+        );
+      const projectRead =
+        parent === undefined
+          ? Option.some(Option.none())
+          : yield* projects.getById(parent.thread.projectId).pipe(Effect.option);
+      // A failed read could hide the project's own default, so report none rather than the global one.
+      const defaultSelection = Option.match(projectRead, {
+        onNone: () => null,
+        onSome: (project) =>
+          resolveProjectSettings(
+            settings,
+            parent?.thread.projectId ?? null,
+            Option.getOrNull(project),
+          ).settings.defaultModelSelection,
+      });
+      const defaultProvider = providers.find(
+        (provider) => provider.instanceId === defaultSelection?.instanceId,
+      );
+      const defaultSlug =
+        !defaultSelection ||
+        defaultProvider === undefined ||
+        callerConstraints(defaultProvider).length > 0
+          ? undefined
+          : (advertisedModel(defaultProvider, defaultSelection.model)?.slug ??
+            antigravitySuffixedModel(defaultProvider, defaultSelection.model)?.model);
+      const defaultModel =
+        defaultProvider !== undefined &&
+        visibleModels(
+          defaultProvider,
+          settings.providerModelPreferences?.[defaultProvider.instanceId],
+        ).some((model) => model.slug === defaultSlug)
+          ? defaultSlug
+          : undefined;
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3317,14 +3377,13 @@ const make = Effect.gen(function* () {
               ?.models.find((model) => model.slug === inherited?.model)?.capabilities
               ?.optionDescriptors,
           ) ?? [],
+        ...(defaultProvider === undefined || defaultModel === undefined
+          ? {}
+          : { defaultProviderInstanceId: defaultProvider.instanceId, defaultModel }),
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
         providers: providers.map((provider) => {
-          // Snapshots list instances any project enables; delegate_task checks the caller's project.
-          const constraints = providerConstraints(
-            enabledForCaller(provider) ? provider : { ...provider, enabled: false },
-            orchestrationCapableInstanceIds.has(provider.instanceId),
-          );
+          const constraints = callerConstraints(provider);
           const isFavorite = (model: ServerProviderModel) =>
             (settings.favorites ?? []).some(
               (favorite) =>
@@ -3338,6 +3397,8 @@ const make = Effect.gen(function* () {
             isPinned: (model) =>
               model.isCustom ||
               (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
+              (provider.instanceId === defaultProvider?.instanceId &&
+                model.slug === defaultModel) ||
               isFavorite(model),
           });
           return {
@@ -3643,7 +3704,7 @@ const make = Effect.gen(function* () {
     }),
     cancelTask: Effect.fn("OrchestratorMcpService.cancelTask")(function* (callerScope, input) {
       const scope = yield* requireThreadScope(callerScope, "task_cancel");
-      const current = yield* readTask(scope, input.taskId);
+      const { result: current, hasStoppableChildWork } = yield* inspectTask(scope, input.taskId);
       const childThreadId = current.childThreadId;
       if (childThreadId === null) {
         // The task runs in a linked environment: its thread there is stopped through the link.
@@ -3783,16 +3844,7 @@ const make = Effect.gen(function* () {
           status: cancelled ? "cancelled" : current.status,
         } satisfies OrchestratorMcpTaskCancelResult;
       }
-      const child = yield* loadThreadRecords(childThreadId, ["runs"]);
-      if (
-        current.workState !== "waiting_for_children" &&
-        ThreadManagementService.latestActiveRun(child) === undefined &&
-        !child.runs.some(
-          (run) =>
-            run.status === "queued" &&
-            (run.delegatedTaskId === input.taskId || run.id === current.childRunId),
-        )
-      ) {
+      if (!hasStoppableChildWork) {
         if (yield* cancelOrphan) return { taskId: input.taskId, status: "cancelled" };
         return yield* failure(
           "task_not_cancellable",

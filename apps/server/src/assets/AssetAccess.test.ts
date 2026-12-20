@@ -1745,6 +1745,7 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
 
   it.effect("serves a host's credentialed media through that host's driver", () => {
     const fetched: Array<{
+      cwd?: string;
       url: string;
       headers: Readonly<Record<string, string>>;
       repository?: string;
@@ -1802,7 +1803,12 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
         cookie: "session",
       });
       expect(fetched).toEqual([
-        { url: media.fetchUrl, headers: { range: "bytes=0-4" }, repository: "owner/repo" },
+        {
+          cwd: "/repo",
+          url: media.fetchUrl,
+          headers: { range: "bytes=0-4" },
+          repository: "owner/repo",
+        },
       ]);
       expect(response.status).toBe(206);
       // The upstream sent no type, so it comes from the file name the host gave the media.

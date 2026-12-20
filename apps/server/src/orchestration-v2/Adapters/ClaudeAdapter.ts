@@ -86,6 +86,7 @@ import {
   type SDKMessage,
   type SDKRateLimitInfo,
   type SDKResultMessage,
+  type SDKTaskNotificationMessage,
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type {
@@ -1078,6 +1079,8 @@ const CLAUDE_MCP_APP_CAPABILITIES = [
 ] as const;
 // Captured inline, unlike Codex's shared app-server: a slow read delays only this session's stream, and only this long.
 const CLAUDE_MCP_APP_CAPTURE_TIMEOUT = "20 seconds";
+// Claude answers mcp_status only with a control response; a missing one would wait forever.
+const CLAUDE_MCP_STATUS_TIMEOUT = "2 seconds";
 
 function claudeSupportsMcpApps(capabilities: ReadonlySet<string>): boolean {
   return CLAUDE_MCP_APP_CAPABILITIES.every((capability) => capabilities.has(capability));
@@ -4841,6 +4844,8 @@ const CLAUDE_AGENT_ID_TRAILER =
   /(?:^|\n)agentId: ([\w-]+) \(use SendMessage with to: '\1'[^\n]*\)\s*$/;
 
 function claudeSubagentResultText(output: ClaudeNativeToolOutput): string {
+  const handback = decodeClaudeAgentResultHandback(claudeNativeToolOutputValue(output));
+  if (Option.isSome(handback)) return claudeHandbackReportText(handback.value.handbackReport);
   const unwrapped = claudeSubagentRawResultText(output)
     .replace(CLAUDE_TOOLS_USED_NOTE, "")
     .replace(CLAUDE_USAGE_TRAILER, "")
@@ -4919,14 +4924,11 @@ function claudeSettledSubagentToolUseIds(messages: ReadonlyArray<SDKMessage>): R
 function claudeWakeBufferDetail(messages: ReadonlyArray<SDKMessage>): string | null {
   return (
     messages
-      .flatMap((entry) =>
-        entry.type === "system" &&
-        entry.subtype === "task_notification" &&
-        typeof entry.summary === "string" &&
-        entry.summary.length > 0
-          ? [entry.summary]
-          : [],
-      )
+      .flatMap((entry) => {
+        if (entry.type !== "system" || entry.subtype !== "task_notification") return [];
+        const text = claudeTaskNotificationText(entry);
+        return text === undefined || text.length === 0 ? [] : [text];
+      })
       .at(-1) ?? null
   );
 }
@@ -5592,6 +5594,29 @@ function isClaudeEmptyTaskNotificationSuccess(message: SDKMessage): boolean {
   );
 }
 
+const CLAUDE_USAGE_LIMIT_MESSAGE =
+  "Claude usage limit reached. Send the message again once the limit resets.";
+
+function isClaudeRateLimitOverageAllowed(info: SDKRateLimitInfo): boolean {
+  return (
+    info.overageStatus === "allowed" ||
+    info.overageStatus === "allowed_warning" ||
+    info.isUsingOverage === true ||
+    info.overageInUse === true
+  );
+}
+
+// An allowed rate_limit_event ends any usage limit the session remembers.
+function isClaudeRateLimitAllowedEvent(message: SDKMessage): boolean {
+  if (message.type !== "rate_limit_event" || !message.rate_limit_info) return false;
+  const info = message.rate_limit_info;
+  return (
+    info.status === "allowed" ||
+    info.status === "allowed_warning" ||
+    isClaudeRateLimitOverageAllowed(info)
+  );
+}
+
 // The CLI throttles unchanged rate_limit_event frames, but repeats this
 // undeclared payload on each blocked assistant response.
 const isClaudeBlockedAssistantRateLimit = Schema.is(
@@ -6134,6 +6159,8 @@ interface ClaudeLiveQueryContext {
   // Root messages this process streamed; what it holds beyond the history it resumed.
   readonly emittedMessageUuids: Set<string>;
   transcriptPath: string | undefined;
+  // The CLI sends an unchanged rejection once, so a later wake turn cannot see it on its own.
+  usageLimitResetAt: string | null;
 }
 
 interface ActiveClaudeToolCall {
@@ -6502,12 +6529,40 @@ function claudeCreatedTaskFromText(
 }
 
 const CLAUDE_TASK_TOOL_NAMES = new Set(["TaskCreate", "TaskUpdate", "TaskList"]);
-// A forked skill's or stopped agent's notification summary only repeats its title.
+// When a subagent hands back through SubagentHandback, Claude Code's summary and Agent result only
+// point at the report; the report itself is in `handback_report` / `handbackReport`, shown with
+// its warning above it.
+const ClaudeHandbackReport = Schema.Struct({
+  text: Schema.NonEmptyString,
+  warning: Schema.optional(Schema.String),
+});
+const decodeClaudeNotificationHandback = Schema.decodeUnknownOption(
+  Schema.Struct({ handback_report: ClaudeHandbackReport }),
+);
+const decodeClaudeAgentResultHandback = Schema.decodeUnknownOption(
+  Schema.Struct({ handbackReport: ClaudeHandbackReport }),
+);
+
+function claudeHandbackReportText(report: typeof ClaudeHandbackReport.Type): string {
+  return report.warning === undefined ? report.text : `${report.warning}\n\n${report.text}`;
+}
+
+function claudeTaskNotificationText(message: SDKTaskNotificationMessage): string | undefined {
+  return Option.match(decodeClaudeNotificationHandback(message), {
+    onNone: () => message.summary,
+    onSome: ({ handback_report }) => claudeHandbackReportText(handback_report),
+  });
+}
+
 function claudeNotificationResult(
-  summary: string | undefined,
+  message: SDKTaskNotificationMessage,
   title: string | null | undefined,
 ): string | undefined {
-  return summary === title ? undefined : summary;
+  return Option.match(decodeClaudeNotificationHandback(message), {
+    // A forked skill's or stopped agent's notification summary only repeats its title.
+    onNone: () => (message.summary === title ? undefined : message.summary),
+    onSome: ({ handback_report }) => claudeHandbackReportText(handback_report),
+  });
 }
 
 // A background fork's Skill result only acknowledges the launch; its notification settles it.
@@ -10441,7 +10496,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             if (!liveQuery.checkMcpStartup) return;
             const statuses = yield* liveQuery.query.mcpServerStatus.pipe(
               Effect.timeoutOrElse({
-                duration: "2 seconds",
+                duration: CLAUDE_MCP_STATUS_TIMEOUT,
                 orElse: () => Effect.succeed<ReadonlyArray<ClaudeMcpServerStatus>>([]),
               }),
               Effect.orElseSucceed((): ReadonlyArray<ClaudeMcpServerStatus> => []),
@@ -11849,7 +11904,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 ? {}
                 : {
                     workflowFrame: completion,
-                    result: claudeNotificationResult(completion.summary, subagent.task.title),
+                    result: claudeNotificationResult(completion, subagent.task.title),
                   }),
               processExited: true,
               onlyIfRunningInRun: subagent.task.runId,
@@ -12116,10 +12171,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
             return;
           }
+          const notificationText = isNotification ? claudeTaskNotificationText(message) : undefined;
           const notificationSummary =
-            isNotification && typeof message.summary === "string" && message.summary.length > 0
-              ? message.summary
-              : null;
+            notificationText !== undefined && notificationText.length > 0 ? notificationText : null;
           if (isPendingTaskNotification) {
             yield* recordWakeReport(
               wakeInput.nativeThreadId,
@@ -12750,6 +12804,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 checkedAt: DateTime.formatIso(now),
               });
             }
+            const allowed = isClaudeRateLimitAllowedEvent(message);
+            // Clear on arrival: an idle frame may be dropped behind a retired wake latch.
+            if (allowed) liveQuery.usageLimitResetAt = null;
             const context = yield* Ref.get(activeTurn);
             if (context === null) {
               yield* bufferWakeMessage({
@@ -12759,12 +12816,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               });
               return;
             }
-            const overageAllowed =
-              rateLimitInfo.overageStatus === "allowed" ||
-              rateLimitInfo.overageStatus === "allowed_warning" ||
-              rateLimitInfo.isUsingOverage === true ||
-              rateLimitInfo.overageInUse === true;
-            const blocked = rateLimitInfo.status === "rejected" && !overageAllowed;
+            const blocked =
+              rateLimitInfo.status === "rejected" &&
+              !isClaudeRateLimitOverageAllowed(rateLimitInfo);
             const limitType = rateLimitInfo.rateLimitType ?? "unknown";
             if (blocked) {
               context.rejectedRateLimitTypes.add(limitType);
@@ -12772,11 +12826,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 limitType,
                 claudeUsageLimitResetAt(rateLimitInfo.resetsAt),
               );
-            } else if (
-              rateLimitInfo.status === "allowed" ||
-              rateLimitInfo.status === "allowed_warning" ||
-              overageAllowed
-            ) {
+            } else if (allowed) {
               context.rejectedRateLimitTypes.delete(limitType);
               context.rateLimitResetTimes.delete(limitType);
             }
@@ -12869,12 +12919,23 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   ...(message.tool_use_id === undefined ? {} : { toolUseId: message.tool_use_id }),
                   workflowFrame: message,
                   nativeOutcome: message,
-                  result: claudeNotificationResult(message.summary, registered.task.title),
+                  result: claudeNotificationResult(message, registered.task.title),
                   status: claudeTaskOutcome(message.status),
                   onlyIfRunningInRun: registered.task.runId,
                 });
               }
             } else {
+              // A model turn ran, so the limit lifted; a retired wake may drop this result unread.
+              if (
+                message.type === "result" &&
+                message.subtype === "success" &&
+                message.num_turns > 0 &&
+                message.local_command === undefined &&
+                !message.is_error &&
+                terminalStatusFromResult(message) === "completed"
+              ) {
+                liveQuery.usageLimitResetAt = null;
+              }
               yield* applyBackgroundTaskRosterMessage({
                 nativeThreadId: liveQuery.nativeThreadId,
                 message,
@@ -13338,6 +13399,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               if (message.error === "authentication_failed") {
                 context.authenticationFailureMessage = claudeSignedOutMessage({
                   configDir: adapterOptions.environment.CLAUDE_CONFIG_DIR,
+                  platform: hostPlatform,
                   cwd: path.resolve(context.input.runtimePolicy.cwd ?? "."),
                 });
               }
@@ -14013,7 +14075,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               const registered = (yield* Ref.get(sessionSubagentsByTaskId)).get(message.task_id);
               const result = forkedSkillToolUseIdsByTaskId.delete(message.task_id)
                 ? (registered?.lastAssistantText ?? undefined)
-                : claudeNotificationResult(message.summary, registered?.task.title);
+                : claudeNotificationResult(message, registered?.task.title);
               yield* updateClaudeSubagentNode({
                 context,
                 taskId: message.task_id,
@@ -14455,14 +14517,25 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const failureHint = permissionDenied
               ? message.result
               : (context.authenticationFailureMessage ??
-                (usageLimited
-                  ? "Claude usage limit reached. Send the message again once the limit resets."
-                  : rewrittenVersionError));
+                (usageLimited ? CLAUDE_USAGE_LIMIT_MESSAGE : rewrittenVersionError));
             // Usage-limited /compact reports success; fail it so queued messages wait for the limit to clear.
             const limitedCompaction =
               usageLimited && message.subtype === "success" && message.local_command === "compact"
                 ? context.compactionFailure
                 : null;
+            // Use the run's own time: recovery only arms a reset still ahead of the run.
+            const rememberedResetAt =
+              liveQuery.usageLimitResetAt !== null &&
+              Date.parse(liveQuery.usageLimitResetAt) > DateTime.toEpochMillis(completedAt)
+                ? liveQuery.usageLimitResetAt
+                : null;
+            // A wake while the limit holds ends with an empty success that never reached the model,
+            // whether or not the CLI repeats the rejection first.
+            const limitedWake =
+              !interrupted &&
+              isClaudeProviderContinuationTurn(context.input) &&
+              isClaudeEmptyTaskNotificationSuccess(message) &&
+              (usageLimited || rememberedResetAt !== null);
             const resultFailure = interrupted
               ? null
               : limitedCompaction !== null
@@ -14471,12 +14544,20 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     message: limitedCompaction.message ?? failureHint,
                     code: "compaction_failed",
                   })
-                : providerFailureFromResult(
-                    message,
-                    bufferedResultArrivals.get(message) ?? completedAt,
-                    failureHint,
-                    usageLimited,
-                  );
+                : limitedWake
+                  ? makeProviderFailure({
+                      class: "usage_limit",
+                      message: CLAUDE_USAGE_LIMIT_MESSAGE,
+                      code: "usage_limit_wake",
+                      retryable: true,
+                      resetAt: rememberedResetAt,
+                    })
+                  : providerFailureFromResult(
+                      message,
+                      bufferedResultArrivals.get(message) ?? completedAt,
+                      failureHint,
+                      usageLimited,
+                    );
             if (
               adapterOptions.onModelAuthentication &&
               !interrupted &&
@@ -14548,9 +14629,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 : resultFailure;
             const status = interrupted
               ? "interrupted"
-              : limitedCompaction !== null
+              : limitedCompaction !== null || limitedWake
                 ? "failed"
                 : terminalStatusFromResult(message, failureHint);
+            if (terminalFailure?.class === "usage_limit") {
+              liveQuery.usageLimitResetAt = terminalFailure.resetAt ?? null;
+            } else if (message.num_turns > 0) {
+              liveQuery.usageLimitResetAt = null;
+            }
             // Claude answers a steer it has not read yet as the next native turn, which echoes
             // the steer. A result without echoes cannot prove that turn will come.
             if (
@@ -16105,6 +16191,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ),
             emittedMessageUuids: new Set(),
             transcriptPath: undefined,
+            usageLimitResetAt: null,
           };
           // One step, so the replaced process cannot exit between the install and the handoff.
           yield* Ref.update(queryContext, (replaced) => {
@@ -16747,6 +16834,16 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 }
                 if (lastResult !== undefined && !emptyTurnBeforeNextTurn) {
                   yield* handleSdkMessage({ query: querySession.query, message: lastResult });
+                  // Results replay last, so the rate-limit frame that arrived after this one still wins.
+                  const laterRateLimit = drained
+                    .slice(drained.indexOf(lastResult) + 1)
+                    .findLast((entry) => entry.type === "rate_limit_event");
+                  if (
+                    laterRateLimit !== undefined &&
+                    isClaudeRateLimitAllowedEvent(laterRateLimit)
+                  ) {
+                    querySession.usageLimitResetAt = null;
+                  }
                   if (leavesLaterWake) yield* offerBufferedWake(nativeThreadId);
                   return;
                 }
@@ -18023,17 +18120,23 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               providerThread,
               server,
             }) {
+              const fail = (detail: string) => new ProviderMcpSignInError({ server, detail });
+              const couldNotStart = () => fail(`Claude couldn't start the sign-in to ${server}.`);
               const liveQuery = yield* liveQueryForThread(providerThread);
-              const authorizationUrl = yield* liveQuery.query.mcpAuthenticate(server).pipe(
-                Effect.mapError(
-                  () =>
-                    // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this detail
-                    new ProviderMcpSignInError({
-                      server,
-                      detail: `Claude couldn't start the sign-in to ${server}.`,
-                    }),
-                ),
+              // Claude answers "Server not found" for a server saved after this session opened.
+              // An attached thread keeps its MCP snapshot across turns; only a new session reads it.
+              const statuses = yield* liveQuery.query.mcpServerStatus.pipe(
+                Effect.timeout(CLAUDE_MCP_STATUS_TIMEOUT),
+                Effect.mapError(couldNotStart),
               );
+              if (!statuses.some((status) => status.name === server)) {
+                return yield* fail(
+                  `Claude hasn't loaded ${server} in this thread. Start a new thread to sign in to it.`,
+                );
+              }
+              const authorizationUrl = yield* liveQuery.query
+                .mcpAuthenticate(server)
+                .pipe(Effect.mapError(couldNotStart));
               return { authorizationUrl };
             }),
             reconnect: Effect.fn("ClaudeAdapter.mcpSignIn.reconnect")(function* ({

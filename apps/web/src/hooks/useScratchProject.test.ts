@@ -33,6 +33,7 @@ function actions(
   return createScratchProjectActions({
     environments: () => environments,
     primaryEnvironmentId: () => primary,
+    loadBalancingWeights: () => null,
     registry: AtomRegistry.make(),
     handleNewThread: async () => null,
   });
@@ -55,6 +56,7 @@ describe("scratchEnvironmentId", () => {
     const scratch = createScratchProjectActions({
       environments: () => environments,
       primaryEnvironmentId: () => null,
+      loadBalancingWeights: () => null,
       registry: AtomRegistry.make(),
       handleNewThread: async () => null,
     });

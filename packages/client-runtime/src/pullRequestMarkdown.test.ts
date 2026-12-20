@@ -517,4 +517,13 @@ describe("change request media urls", () => {
       expected,
     );
   });
+
+  it("resolves GitLab project uploads against the repository", () => {
+    expect(
+      resolveChangeRequestMediaUrl(
+        "/uploads/0123456789abcdef0123456789abcdef/shot.png",
+        "https://gitlab.com/group/project/-/merge_requests/7",
+      ),
+    ).toBe("https://gitlab.com/group/project/uploads/0123456789abcdef0123456789abcdef/shot.png");
+  });
 });

@@ -542,6 +542,65 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(evaluatePullRequestWatch(watch(), plain, noRemarks).changes, []);
   });
 
+  it("wakes once when reported checks pass before a required merge queue posts its status", () => {
+    const queue = { ...check("gitea-mq", "pending"), required: true, unreported: true, url: null };
+    const ci = { ...check("validate", "success"), required: true };
+    const start = evaluatePullRequestWatch(
+      watch({ awaitingBaseline: "all", until: "merged" }),
+      detail({ checks: [{ ...ci, status: "pending" }, queue] }),
+      noRemarks,
+    );
+    const ready = detail({ checks: [ci, check("optional", "skipped"), queue] });
+    for (const checks of [
+      [queue],
+      [check("optional", "skipped"), queue],
+      [ci, check("running", "pending"), queue],
+      [ci, { ...check("unavailable", "pending"), placeholder: true }, queue],
+    ]) {
+      assert.deepEqual(
+        evaluatePullRequestWatch(watch(), detail({ checks }), noRemarks).changes,
+        [],
+      );
+    }
+    const progress = evaluatePullRequestWatch(start.next, ready, noRemarks);
+    assert.deepEqual(progress.changes, [{ kind: "reported-checks-passed", missing: ["gitea-mq"] }]);
+    assert.isFalse(progress.next.passed);
+    assert.isTrue(progress.next.checksPending);
+    // CI can finish before the first read, and a start not seeded pending must still tell it.
+    const first = evaluatePullRequestWatch(watch({ awaitingBaseline: "all" }), ready, noRemarks);
+    assert.deepEqual(first.changes, progress.changes);
+    assert.deepEqual(evaluatePullRequestWatch(first.next, ready, noRemarks).changes, []);
+    const message = pullRequestWatchMessage({
+      number: 1,
+      url: "https://gitea.example/o/r/pulls/1",
+      baseBranch: "main",
+      headSha: progress.next.headSha,
+      report: progress,
+    });
+    assert.equal(message.notification.outcome, "updated");
+    assert.include(message.text, "gitea-mq");
+    assert.deepEqual(evaluatePullRequestWatch(progress.next, ready, noRemarks).changes, []);
+    // Dropping the queue requirement also completes the gate, without adding a check name.
+    assert.deepEqual(
+      evaluatePullRequestWatch(progress.next, detail({ checks: [ci] }), noRemarks).changes,
+      [{ kind: "checks-passed", count: 1, required: true }],
+    );
+    const queued = evaluatePullRequestWatch(
+      progress.next,
+      detail({ checks: [ci, { ...check("gitea-mq", "pending"), required: true }] }),
+      noRemarks,
+    );
+    assert.deepEqual(queued.changes, []);
+    const passed = evaluatePullRequestWatch(
+      queued.next,
+      detail({ checks: [ci, { ...check("gitea-mq", "success"), required: true }] }),
+      noRemarks,
+    );
+    assert.deepEqual(passed.changes, [{ kind: "checks-passed", count: 2, required: true }]);
+    assert.isTrue(passed.next.passed);
+    assert.isFalse(passed.next.checksPending);
+  });
+
   it("reports CI completion once while Graphite waits for the PR below to merge", () => {
     const graphite = {
       ...check("Graphite / mergeability_check", "pending"),

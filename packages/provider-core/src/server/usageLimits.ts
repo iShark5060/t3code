@@ -103,7 +103,7 @@ export function applyUsageLimitsUpdate(input: {
   if (update.windows.length === 0 || previous?.unavailable?.reason === "unsupported") {
     return previous;
   }
-  const merged = new Map(previous?.windows.map((window) => [window.id, window] as const));
+  const merged = new Map(previous?.windows.map((window) => [window.id, window] as const) ?? []);
   // Codex repeats unchanged limits on token ticks; avoid allocating snapshots for no-ops.
   let changed = false;
   for (const window of update.windows) {
@@ -120,7 +120,9 @@ export function applyUsageLimitsUpdate(input: {
         existing !== undefined && isStaleReading(existing, window.resetsAt, usedPercent)
           ? existing.usedPercent
           : usedPercent,
-      ...(window.resetsAt === undefined && existing?.resetsAt !== undefined
+      ...(window.resetsAt === undefined &&
+      existing?.resetsAt !== undefined &&
+      Date.parse(existing.resetsAt) > Date.parse(input.checkedAt)
         ? { resetsAt: existing.resetsAt }
         : {}),
       ...(window.windowDurationMins === undefined &&
@@ -135,11 +137,14 @@ export function applyUsageLimitsUpdate(input: {
       changed = true;
     }
   }
-  if (!changed && previous !== undefined) {
+  const unavailable = update.clearsProbeFailure
+    ? undefined
+    : previous === undefined
+      ? { reason: "probeFailed" as const }
+      : previous.unavailable;
+  if (!changed && previous !== undefined && unavailable === previous.unavailable) {
     return previous;
   }
-  const unavailable =
-    previous === undefined ? { reason: "probeFailed" as const } : previous.unavailable;
   const limits = makeUsageLimits({ checkedAt: input.checkedAt, windows: merged.values() });
   const probe = previous && probes.get(previous.windows);
   probes.set(limits.windows, probe === undefined ? (previous ?? null) : probe);

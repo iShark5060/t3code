@@ -50,7 +50,7 @@ export function MiddleTruncate({
           <span ref={headRef} className="peer min-w-0 overflow-hidden whitespace-pre">
             {split.head}
           </span>
-          <span className="shrink-0 whitespace-pre peer-data-overflow:before:content-['…']">
+          <span className="max-w-full shrink-0 overflow-hidden text-ellipsis whitespace-pre peer-data-overflow:before:content-['…']">
             {split.tail}
           </span>
         </>

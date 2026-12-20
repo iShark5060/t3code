@@ -61,6 +61,7 @@ import type * as ProviderContinuationRequests from "@t3tools/provider-core/serve
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { PROMPT_SUGGESTION_INSTRUCTION } from "@t3tools/provider-core/server/promptSuggestion";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
+import { deriveBlockedOnThreadWait } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveAttachmentPath, resolveAttachmentPathById } from "../../attachmentStore.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ModelManifest from "../../provider/ModelManifest.ts";
@@ -4705,6 +4706,123 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect.each(
+    (["final_answer", "partial_answer"] as const).flatMap((draftPhase) =>
+      (["none", "streamed", "completion-only"] as const).map((replacementKind) => ({
+        draftPhase,
+        replacementKind,
+      })),
+    ),
+  )(
+    "settles a visible unfinished $draftPhase after a steer (replacement: $replacementKind)",
+    ({ draftPhase, replacementKind }) =>
+      Effect.gen(function* () {
+        const steerDelivered = yield* Deferred.make<void>();
+        const continueTurn = yield* Deferred.make<void>();
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: `steered-${draftPhase}-${replacementKind}`,
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Effect.gen(function* () {
+                yield* controller.emitItem({
+                  phase: "started",
+                  threadId,
+                  turnId,
+                  item: {
+                    type: "agentMessage",
+                    id: "draft",
+                    text: "",
+                    phase: draftPhase,
+                    memoryCitation: null,
+                  },
+                });
+                yield* controller.emitNotification("item/agentMessage/delta", {
+                  threadId,
+                  turnId,
+                  itemId: "draft",
+                  delta: "First answer",
+                });
+                // The steer reaches Codex while the draft is open; the draft never completes.
+                yield* controller.emitItem({
+                  phase: "started",
+                  threadId,
+                  turnId,
+                  item: {
+                    type: "userMessage",
+                    id: "steer",
+                    clientId: null,
+                    content: [{ type: "text", text: "Change direction", text_elements: [] }],
+                  },
+                });
+                yield* Deferred.succeed(steerDelivered, undefined);
+                yield* Deferred.await(continueTurn);
+                if (replacementKind === "streamed") {
+                  yield* controller.emitItem({
+                    phase: "started",
+                    threadId,
+                    turnId,
+                    item: {
+                      type: "agentMessage",
+                      id: "replacement",
+                      text: "",
+                      phase: "final_answer",
+                      memoryCitation: null,
+                    },
+                  });
+                  yield* controller.emitNotification("item/agentMessage/delta", {
+                    threadId,
+                    turnId,
+                    itemId: "replacement",
+                    delta: "Updated answer",
+                  });
+                }
+                if (replacementKind !== "none") {
+                  yield* controller.emitItem({
+                    phase: "completed",
+                    threadId,
+                    turnId,
+                    item: {
+                      type: "agentMessage",
+                      id: "replacement",
+                      text: "Updated answer",
+                      phase: "final_answer",
+                      memoryCitation: null,
+                    },
+                  });
+                }
+                yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+              }),
+          },
+        });
+        const turn = yield* thread.startTurn("Reply with the requested recovery marker.");
+        yield* Deferred.await(steerDelivered);
+        yield* TestClock.adjust("50 millis");
+        const draftUpdates = () =>
+          harness
+            .eventsOf("turn_item.updated")
+            .map((event) => event.turnItem)
+            .filter(
+              (item) =>
+                item.type === "assistant_message" && item.nativeItemRef?.nativeId === "draft",
+            );
+        yield* harness.awaitEventOf(
+          "turn_item.updated",
+          (e) =>
+            e.turnItem.type === "assistant_message" &&
+            e.turnItem.nativeItemRef?.nativeId === "draft" &&
+            e.turnItem.streaming,
+        );
+        yield* Deferred.succeed(continueTurn, undefined);
+        yield* turn.awaitTerminal();
+        const replacement = replacementKind !== "none";
+        assert.equal(draftUpdates().at(-1)?.status, replacement ? "cancelled" : "completed");
+        assert.deepEqual(
+          assistantMessages(harness).map((e) => e.message.text),
+          [replacement ? "Updated answer" : "First answer"],
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect.each(["final", "draft-1"])(
     "persists only the completed reply after stream retries (completed item: %s)",
     (completedItemId) =>
@@ -6060,6 +6178,52 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
           : null;
       assert.isUndefined(output?.[MCP_APP_OUTPUT_KEY]);
       assert.equal(resourceReads, 0);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("clears an interrupted native sleep even when Codex omits its completion", () =>
+    Effect.gen(function* () {
+      const { harness, thread, hasPendingBackgroundWork } = yield* openCodexHarness({
+        scenario: "codex-interrupted-sleep",
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              yield* controller.emitItem({
+                phase: "started",
+                threadId,
+                turnId,
+                item: { type: "sleep", id: "timer", durationMs: 7_200_000 },
+              });
+              yield* controller.completeTurn({ threadId, turnId, status: "interrupted" });
+            }),
+        },
+      });
+      yield* thread.turn("Wait.");
+      const items = harness
+        .eventsOf("turn_item.updated")
+        .flatMap(({ turnItem }) =>
+          turnItem.type === "dynamic_tool" && turnItem.toolName === "clock.sleep" ? [turnItem] : [],
+        );
+      assert.deepEqual(
+        items.map((item) => item.status),
+        ["running", "interrupted"],
+      );
+      const [started, interrupted] = items;
+      assert.ok(started?.runId && interrupted);
+      assert.equal(started.id, interrupted.id);
+      const activeRun = { id: started.runId, status: "running" } as const;
+      const blocked = (...turnItems: typeof items) =>
+        deriveBlockedOnThreadWait({ activeRun, turnItems });
+      assert.isTrue(blocked(started));
+      assert.isFalse(blocked(started, { ...started, toolName: "other.work" }));
+      assert.isFalse(blocked(interrupted));
+      assert.isFalse(
+        blocked({
+          ...started,
+          toolSource: { kind: "integration", key: "mcp:clock", name: "clock" },
+        }),
+      );
+      assert.isFalse(yield* hasPendingBackgroundWork);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 

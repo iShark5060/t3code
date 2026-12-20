@@ -21,6 +21,7 @@ const sessionListNextCursor = process.env.T3_ACP_SESSION_LIST_NEXT_CURSOR;
 const listedAdditionalDirectory = process.env.T3_ACP_LIST_ADDITIONAL_DIRECTORY;
 const antigravityProfile = process.env.T3_ACP_ANTIGRAVITY === "1";
 const antigravityThoughtLevel = process.env.T3_ACP_ANTIGRAVITY_THOUGHT_LEVEL === "1";
+const antigravityInitialThinking = process.env.T3_ACP_ANTIGRAVITY_INITIAL_THINKING;
 const antigravityDefaultWithoutThoughtLevel =
   process.env.T3_ACP_ANTIGRAVITY_DEFAULT_WITHOUT_THOUGHT_LEVEL === "1";
 const antigravityResumeThoughtLevel = process.env.T3_ACP_RESUME_THOUGHT_LEVEL;
@@ -144,7 +145,7 @@ let currentModeId = antigravityProfile
     ? copilotModeId("agent")
     : "ask";
 let currentModelId = antigravityProfile ? "gemini-test-low" : "default";
-let currentAntigravityThoughtLevel = "high";
+let currentAntigravityThoughtLevel = antigravityInitialThinking ?? "high";
 let parameterizedModelPicker = false;
 let currentReasoning = "medium";
 let currentContext = "272k";
@@ -885,7 +886,12 @@ const program = Effect.gen(function* () {
       if (request.configId === "model" && typeof request.value === "string") {
         currentModelId = request.value;
         if (antigravityProfile && antigravityThoughtLevel) {
-          currentAntigravityThoughtLevel = request.value === "gemini-test-high" ? "medium" : "high";
+          currentAntigravityThoughtLevel =
+            antigravityInitialThinking !== undefined
+              ? "medium"
+              : request.value === "gemini-test-high"
+                ? "medium"
+                : "high";
         }
       }
       if (request.configId === "thought_level" && typeof request.value === "string") {
