@@ -122,6 +122,21 @@ describe("terminal session reducers", () => {
     },
   );
 
+  it("retains the exit status from the live terminal stream", () => {
+    const exited = applyTerminalAttachStreamEvent(EMPTY_TERMINAL_BUFFER_STATE, {
+      type: "exited",
+      threadId: TARGET.threadId,
+      terminalId: TARGET.terminalId,
+      exitCode: 17,
+      exitSignal: null,
+    });
+    expect(combineTerminalSessionState(null, exited)).toMatchObject({
+      status: "exited",
+      exitCode: 17,
+      exitSignal: null,
+    });
+  });
+
   it("replays a command that interrupts a clipped control sequence", () => {
     const output = (state: typeof EMPTY_TERMINAL_BUFFER_STATE, data: string, budget: number) =>
       applyTerminalAttachStreamEvent(

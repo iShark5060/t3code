@@ -72,13 +72,16 @@ function stripRepeatedWorkspacePrefix(relativePath: string, cwd: string): string
   return null;
 }
 
+// A reply's `../` starts from the folder the agent worked in, so only what follows can be searched.
+const withoutParentSegments = (path: string) => path.replace(/^(?:\.\.[\\/]+)+/, "");
+
 /**
  * The project search query that may find a chat file link's real file, or null when the link
  * names its file exactly. Agents often cite paths relative to a package (`cloud/http.ts`).
  */
 export function workspaceLinkLookupQuery(relativePath: string, cwd: string): string | null {
-  const trimmed = relativePath.trim();
-  if (isAbsolutePath(trimmed) || /^(?:\.{1,2}|~)[\\/]/.test(trimmed) || /[\\/]$/.test(trimmed)) {
+  const trimmed = withoutParentSegments(relativePath.trim());
+  if (isAbsolutePath(trimmed) || /^[.~][\\/]/.test(trimmed) || /[\\/]$/.test(trimmed)) {
     return null;
   }
   if (needsWorkspaceBasenameLookup(trimmed)) return trimmed;
@@ -102,11 +105,13 @@ function workspaceQualifiedPathMatches(
   cwd: string,
   entries: ReadonlyArray<WorkspaceEntryCandidate>,
 ): ReadonlyArray<string> {
-  const stripped = stripRepeatedWorkspacePrefix(relativePath, cwd);
+  const stripped = stripRepeatedWorkspacePrefix(withoutParentSegments(relativePath), cwd);
   const strippedMatch =
     stripped === null ? null : pickStrippedWorkspaceMatch(stripped, cwd, entries);
   if (strippedMatch !== null) return [strippedMatch];
-  return suffixMatches(relativePath, entries, (path) => path.replaceAll("\\", "/"));
+  return suffixMatches(withoutParentSegments(relativePath), entries, (path) =>
+    path.replaceAll("\\", "/"),
+  );
 }
 
 function suffixMatches(

@@ -394,6 +394,11 @@ interface LiveSessionEntry {
   readonly openGeneration: number;
   readonly requestIdleRelease: Deferred.Deferred<void> | undefined;
   readonly superseded: Deferred.Deferred<void> | undefined;
+  /**
+   * Wakes turns waiting on a busy session an update drains: done once the drain finds it idle but
+   * pinned, or the update ends without closing it. A turn starting renews a done one.
+   */
+  readonly drainStalled: Deferred.Deferred<void>;
   readonly busyTurns: ReadonlySet<string>;
   readonly idleFiber: Fiber.Fiber<unknown, unknown> | null;
   readonly pinnedSinceMs: number | null;
@@ -1033,9 +1038,13 @@ export const layerWithOptions = (
         event: ProviderAdapter.ProviderAdapterEvent,
       ) {
         const signal = { type: "event", event } as const;
+        let delivered = false;
         for (const { queue, accept } of (yield* Ref.get(subscribers)).values()) {
-          if (accept === undefined || accept(event)) yield* Queue.offer(queue, signal);
+          if (accept === undefined || accept(event)) {
+            if (yield* Queue.offer(queue, signal)) delivered = true;
+          }
         }
+        return delivered;
       });
 
       const failSubscribers = Effect.fn("ProviderSessionManager.failSubscribers")(function* (
@@ -1459,6 +1468,7 @@ export const layerWithOptions = (
                 driver: providerThread.driver,
                 providerInstanceId: providerThread.providerInstanceId,
                 occurredAt: now,
+                backgroundRosterOnly: true,
                 payload: {
                   ...providerThread,
                   pendingBackgroundTasks: remaining,
@@ -2086,6 +2096,9 @@ export const layerWithOptions = (
               if (!shouldContinuePin) {
                 return;
               }
+              if (entry.requestIdleRelease && (yield* Deferred.isDone(entry.requestIdleRelease))) {
+                yield* Deferred.succeed(entry.drainStalled, undefined);
+              }
               yield* Effect.logInfo("orchestration-v2.driver-session.idle-release-deferred", {
                 providerSessionId: input.providerSessionId,
                 pinnedForMs: now - pinnedSinceMs,
@@ -2409,6 +2422,7 @@ export const layerWithOptions = (
           providerSessionId,
           Effect.gen(function* () {
             const key = sessionKey(providerSessionId);
+            const renewedDrainStall = yield* Deferred.make<void>();
             const marked = yield* Ref.modify(sessions, (current) => {
               const entry = current.get(key);
               if (entry === undefined || entry.runtime !== runtime) {
@@ -2421,6 +2435,10 @@ export const layerWithOptions = (
                 idleFiber: null,
                 pinnedSinceMs: null,
                 releaseSoon: workflowThread,
+                // A stall seen while idle says nothing about this turn: later turns wait again.
+                drainStalled: Deferred.isDoneUnsafe(entry.drainStalled)
+                  ? renewedDrainStall
+                  : entry.drainStalled,
               });
               return [{ idleFiber: entry.idleFiber }, updated] as const;
             });
@@ -3536,7 +3554,17 @@ export const layerWithOptions = (
                     });
                   }
                   // Requests and recovered background commands can arrive before a run subscribes.
-                  const threadId = sessionScopedArtifactThreadId(event);
+                  const scopedThreadId = sessionScopedArtifactThreadId(event);
+                  const needsRosterPersistence =
+                    scopedThreadId === undefined &&
+                    !(yield* publishToSubscribers(entry.eventSubscribers, event)) &&
+                    event.type === "provider_thread.updated" &&
+                    event.backgroundRosterOnly === true;
+                  const threadId =
+                    scopedThreadId ??
+                    (needsRosterPersistence
+                      ? (event.providerThread.appThreadId ?? undefined)
+                      : undefined);
                   if (threadId !== undefined) {
                     yield* Effect.gen(function* () {
                       const current = (yield* Ref.get(sessions)).get(
@@ -3569,8 +3597,6 @@ export const layerWithOptions = (
                           ),
                         );
                     }).pipe(entry.requestEventPermit.withPermits(1));
-                  } else {
-                    yield* publishToSubscribers(entry.eventSubscribers, event);
                   }
                   yield* releaseLiveOutput;
                   if (nativeEvent.type === "turn_item.updated") {
@@ -3734,14 +3760,14 @@ export const layerWithOptions = (
           ),
         );
 
-      return ProviderSessionManagerV2.of({
+      const service = ProviderSessionManagerV2.of({
         shutdown,
         checkCompatible: Effect.fn("ProviderSessionManagerV2.checkCompatible")(function* (input) {
           const live = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
           yield* checkDriver(input, live?.runtime.driver ?? (yield* lookupAdapter(input)).driver);
         }),
-        open: (input) =>
-          sessionOpen.withLock(
+        open: Effect.fn("ProviderSessionManagerV2.open")(function* (input) {
+          const opened = yield* sessionOpen.withLock(
             input.providerSessionId,
             Effect.gen(function* () {
               const cwd = input.runtimePolicy.cwd;
@@ -3768,6 +3794,41 @@ export const layerWithOptions = (
                   keepIfBusyOtherThan: { providerThreadIds: [], throughRunOrdinal: 0 },
                 });
                 existing = (yield* Ref.get(sessions)).get(key);
+              }
+              while (
+                existing?.requestIdleRelease !== undefined &&
+                (yield* Deferred.isDone(existing.requestIdleRelease))
+              ) {
+                if (existing.busyTurns.size > 0) {
+                  // New turns reusing a busy session would keep the drain from ending. A subagent's
+                  // turn may be what its busy parent waits for, so it never waits.
+                  if (
+                    !(yield* Deferred.isDone(existing.drainStalled)) &&
+                    (yield* projectionStore.getThreadRecords(input.threadId, []).pipe(
+                      Effect.map(
+                        ({ thread }) => thread.lineage.relationshipToParent !== "subagent",
+                      ),
+                      Effect.orElseSucceed(() => false),
+                    ))
+                  ) {
+                    return { draining: existing };
+                  }
+                  break;
+                }
+                if (existing.idleFiber === null) break;
+                // An idle session closes now unless pending work still pins it: that work may only
+                // end through a turn, so the turn reuses it. A check that raced a change runs again.
+                const pinned =
+                  (yield* releaseIfStillIdle({
+                    providerSessionId: input.providerSessionId,
+                    idleFiber: existing.idleFiber,
+                  })) === "retry";
+                const latest = (yield* Ref.get(sessions)).get(key);
+                if (pinned && latest?.runtime === existing.runtime) {
+                  existing = latest;
+                  break;
+                }
+                existing = latest;
               }
               const target = {
                 providerSessionId: input.providerSessionId,
@@ -3924,6 +3985,7 @@ export const layerWithOptions = (
                 openGeneration: yield* Ref.updateAndGet(openGenerations, (last) => last + 1),
                 requestIdleRelease,
                 superseded,
+                drainStalled: yield* Deferred.make<void>(),
                 busyTurns: new Set(),
                 idleFiber: null,
                 pinnedSinceMs: null,
@@ -3987,7 +4049,16 @@ export const layerWithOptions = (
               yield* scheduleIdleRelease(input.providerSessionId);
               return exposedRuntime;
             }),
-          ),
+          );
+          if (!("draining" in opened)) return opened;
+          // Waits outside the lock: the turn that would unpin the drain may be queued behind it.
+          yield* installationGate
+            .execute(opened.draining.runtime.instanceId, Effect.void)
+            .pipe(Effect.raceFirst(Deferred.await(opened.draining.drainStalled)));
+          // An update that ended without closing the session no longer holds turns back.
+          yield* Deferred.succeed(opened.draining.drainStalled, undefined);
+          return yield* service.open(input);
+        }),
         isLive: (providerSessionId) =>
           Ref.get(sessions).pipe(
             Effect.map((current) => current.has(sessionKey(providerSessionId))),
@@ -4352,6 +4423,7 @@ export const layerWithOptions = (
             Stream.changes,
           ),
       } satisfies ProviderSessionManagerV2Shape);
+      return service;
     }),
   );
 

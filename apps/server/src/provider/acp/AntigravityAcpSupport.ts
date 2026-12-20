@@ -46,6 +46,7 @@ import {
 } from "../Drivers/AntigravitySkills.ts";
 import {
   antigravityModelOptions,
+  antigravityModelSupportsAudioInput,
   antigravityServesT3Code,
   antigravitySessionMode,
   antigravityThinkingConfig,
@@ -545,6 +546,7 @@ export const buildAntigravityPrompt = Effect.fn("buildAntigravityPrompt")(functi
     attachment: NonNullable<ProviderSendTurnInput["attachments"]>[number],
   ) => string | null;
   readonly promptCapabilities: EffectAcpSchema.AgentCapabilities["promptCapabilities"];
+  readonly model?: string | undefined;
 }): Effect.fn.Return<
   ReadonlyArray<EffectAcpSchema.ContentBlock>,
   EffectAcpErrors.AcpError,
@@ -554,6 +556,8 @@ export const buildAntigravityPrompt = Effect.fn("buildAntigravityPrompt")(functi
   const path = yield* Path.Path;
   const blocks: Array<EffectAcpSchema.ContentBlock> = [];
   const text = input.input?.trim();
+  const supportsAudio =
+    input.promptCapabilities?.audio === true && antigravityModelSupportsAudioInput(input.model);
   if (text) blocks.push({ type: "text", text });
   let totalBytes = 0;
   let inlineMediaBytes = 0;
@@ -578,7 +582,7 @@ export const buildAntigravityPrompt = Effect.fn("buildAntigravityPrompt")(functi
       (attachment.type === "file" &&
         (isPastedText ||
           (audio
-            ? input.promptCapabilities?.audio !== true
+            ? !supportsAudio
             : !(pdf || textFile) || input.promptCapabilities?.embeddedContext !== true)));
     const attachmentPath = input.resolveAttachmentPath(attachment);
     if (!attachmentPath) {

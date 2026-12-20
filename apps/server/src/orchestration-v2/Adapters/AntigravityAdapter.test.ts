@@ -1196,6 +1196,95 @@ describe("AntigravityAdapter client file system", () => {
   );
 });
 
+describe("AntigravityAdapter audio attachments", () => {
+  it.effect(
+    "omits native audio prompt blocks on third-party models and keeps them on Gemini models",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const host = yield* ProviderHost.ProviderHost;
+        const audio = ChatFileAttachment.make({
+          type: "file",
+          id: "thread-00000000-0000-4000-8000-000000000099-wav",
+          name: "Voice.wav",
+          mimeType: "audio/wav",
+          sizeBytes: 4,
+        });
+        const audioPath = host.resolveAttachmentPath(audio)!;
+        const audioBytes = Buffer.from("RIFF");
+        yield* fileSystem.writeFile(audioPath, audioBytes);
+
+        const mixedModels = [
+          { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
+        ] as const;
+        const mixedConfigOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption> = [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            type: "select",
+            currentValue: "gemini-4-neon",
+            options: mixedModels.map((m) => ({ value: m.modelId, name: m.name })),
+          },
+        ];
+
+        const prompts: Array<Omit<EffectAcpSchema.PromptRequest, "sessionId">> = [];
+        const agy = yield* openAgyHarness({
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("antigravity-test"),
+            model: "claude-opus-5-5",
+          },
+          runtime: {
+            initializeResult: agyInit("1.5.11", {
+              agentCapabilities: {
+                loadSession: true,
+                promptCapabilities: { image: true, audio: true, embeddedContext: true },
+              },
+            }),
+            configOptions: mixedConfigOptions,
+            models: { currentModelId: "gemini-4-neon", availableModels: [...mixedModels] },
+            onPrompt: (req) => {
+              prompts.push(req);
+              return Effect.succeed(END_TURN);
+            },
+          },
+        });
+
+        const thirdPartyTurn = yield* agy.thread.startTurn("Listen to this", {
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("antigravity-test"),
+            model: "claude-opus-5-5",
+          },
+          attachments: [audio],
+        });
+        assert.equal((yield* thirdPartyTurn.awaitTerminal()).status, "completed");
+
+        const geminiTurn = yield* agy.thread.startTurn("Listen to this", {
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("antigravity-test"),
+            model: "gemini-4-neon",
+          },
+          attachments: [audio],
+        });
+        assert.equal((yield* geminiTurn.awaitTerminal()).status, "completed");
+
+        assert.equal(prompts.length, 2);
+        assert.deepEqual(
+          prompts[0]!.prompt.filter((b) => b.type === "audio"),
+          [],
+        );
+        assert.isTrue(
+          prompts[0]!.prompt.some((b) => b.type === "text" && b.text.includes(audioPath)),
+        );
+        assert.deepEqual(
+          prompts[1]!.prompt.filter((b) => b.type === "audio"),
+          [{ type: "audio", data: audioBytes.toString("base64"), mimeType: "audio/wav" }],
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+});
+
 describe("AntigravityAdapter workspace changes", () => {
   it.effect("confines file requests to the workspace of the turn in progress", () =>
     Effect.gen(function* () {
@@ -3352,6 +3441,59 @@ describe("AntigravityAdapter runtime mode ceiling", () => {
         "auto_edit",
         "default",
       ]);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("asks about T3 tools under Auto while the session lacks agy's own Auto", () =>
+    Effect.gen(function* () {
+      const t3ToolCall = Effect.fn("t3ToolCall")(function* (nativeAuto: boolean) {
+        const reply = yield* Deferred.make<EffectAcpSchema.RequestPermissionResponse>();
+        const modes = agyModes();
+        const agy = yield* openAgyHarness({
+          runtimeMode: "auto",
+          runtime: {
+            modes: nativeAuto
+              ? {
+                  ...modes,
+                  availableModes: [...modes.availableModes, { id: "auto", name: "Auto" }],
+                }
+              : modes,
+            onSetMode: () => Effect.succeed({}),
+            onPrompt: (_payload, _options, ctrl) =>
+              ctrl
+                .requestPermission({
+                  sessionId: SESSION_ID,
+                  toolCall: {
+                    toolCallId: "t3-call",
+                    title: "Run mcp_t3-code_t3_thread_list?",
+                    kind: "execute",
+                    status: "pending",
+                  },
+                  options: [
+                    { optionId: "allow", name: "Allow", kind: "allow_once" },
+                    { optionId: "deny", name: "Deny", kind: "reject_once" },
+                  ],
+                })
+                .pipe(
+                  Effect.flatMap((response) => Deferred.succeed(reply, response)),
+                  Effect.as(END_TURN),
+                ),
+          },
+        });
+        const turn = yield* agy.thread.startTurn("list threads");
+        const asked = yield* Effect.raceFirst(
+          turn.awaitRequest().pipe(Effect.as(true)),
+          Deferred.await(reply).pipe(Effect.as(false)),
+        );
+        if (asked) {
+          const request = yield* turn.awaitRequest();
+          yield* turn.respond({ requestId: request.id, decision: "decline" });
+        }
+        yield* turn.awaitTerminal();
+        return asked;
+      });
+      assert.isTrue(yield* t3ToolCall(false));
+      assert.isFalse(yield* t3ToolCall(true));
     }).pipe(Effect.provide(layerSession)),
   );
 

@@ -1,4 +1,5 @@
 import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 import { type M, mSource, msg, plural, part } from "gt-react";
 import {
   selectRetainedTurnFoldAssistantIds,
@@ -869,7 +870,16 @@ interface SupersededAttemptFold {
   readonly hiddenEntryIds: ReadonlySet<string>;
 }
 
-// Only an explicit final phase proves a reply cut short by steering was an answer.
+function workEntryStartedAt(
+  entry: Extract<TimelineEntry, { kind: "work" }>,
+): DateTime.Utc | undefined {
+  return (
+    entry.entry.projectedItem?.item.startedAt ??
+    Option.getOrUndefined(DateTime.make(entry.createdAt))
+  );
+}
+
+// Only an explicit final phase or the attempt's last pre-steer output proves a reply was an answer.
 function retainedAssistantReplyEntryIds(
   timelineEntries: ReadonlyArray<TimelineEntry>,
 ): ReadonlySet<string> {
@@ -904,6 +914,22 @@ function retainedAssistantReplyEntryIds(
           ? entry.projectedItem?.item.ordinal
           : undefined;
     if (deferredEnd !== undefined && ordinal !== undefined && deferredEnd > ordinal) continue;
+    if (entry.kind === "work" && entry.entry.projectedItem?.item.deferredWork === undefined) {
+      const workStart = workEntryStartedAt(entry);
+      const supersededAt = entry.attempt.completedAt;
+      const previousItem =
+        previous?.kind === "message" && previous.projectedItem?.item.type === "assistant_message"
+          ? previous.projectedItem.item
+          : undefined;
+      if (
+        workStart !== undefined &&
+        ((supersededAt !== null && !DateTime.isLessThan(workStart, supersededAt)) ||
+          (previousItem?.completedAt != null &&
+            DateTime.isLessThan(workStart, previousItem.completedAt)))
+      ) {
+        continue;
+      }
+    }
     lastOutputByAttemptId.set(entry.attempt.id, entry);
   }
   for (const entry of lastOutputByAttemptId.values()) {
@@ -941,7 +967,7 @@ function deriveSupersededAttemptFolds(
   for (const entry of timelineEntries) {
     if (
       entry.attempt?.status !== "superseded" ||
-      retainedAttemptIds.has(entry.attempt.id) ||
+      retainedReplyEntryIds.has(entry.id) ||
       unfoldedRunIds.has(entry.attempt.runId) ||
       (entry.kind === "message" && entry.message.role === "user") ||
       (entry.kind === "event" && entry.projectedItem.item.type === "handoff") ||
@@ -951,7 +977,10 @@ function deriveSupersededAttemptFolds(
       entry.kind === "sent-message" ||
       timelineEntryIsPersistentResourceCard(entry) ||
       liveSubagentEntryIds.has(entry.id) ||
-      (entry.kind === "work" && entry.entry.itemType === "system_notice")
+      (entry.kind === "work" &&
+        (entry.entry.itemType === "system_notice" ||
+          // An answered question stays next to the reply it led to.
+          (entry.entry.questionAnswer !== undefined && retainedAttemptIds.has(entry.attempt.id))))
     ) {
       continue;
     }

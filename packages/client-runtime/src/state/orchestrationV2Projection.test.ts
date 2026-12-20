@@ -973,6 +973,23 @@ describe("provider-thread.updated", () => {
     } as OrchestrationV2DomainEvent);
     expect(next?.thread.activeProviderThreadId).toBe(ProviderThreadId.make("provider-thread-next"));
 
+    const lateRoster = applyOrchestrationV2ProjectionEvent(next, {
+      id: "event-late-roster",
+      type: "provider-thread.updated",
+      threadId,
+      occurredAt: now,
+      backgroundRosterOnly: true,
+      payload: providerThread("provider-thread-previous", {
+        pendingBackgroundTasks: [{ taskId: "command", kind: "command", awaited: true }],
+      }),
+    } as OrchestrationV2DomainEvent);
+    expect(lateRoster?.thread.activeProviderThreadId).toBe(
+      ProviderThreadId.make("provider-thread-next"),
+    );
+    expect(lateRoster?.providerThreads[0]?.pendingBackgroundTasks).toMatchObject([
+      { taskId: "command", awaited: true },
+    ]);
+
     const renamed = applyOrchestrationV2ProjectionEvent(next, {
       id: "event-stale-branch",
       type: "thread.metadata-updated",

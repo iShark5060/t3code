@@ -3,6 +3,7 @@ import {
   CheckpointScopeId,
   type CommandId,
   isIntermediateCheckpointBaseline,
+  isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
   type OrchestrationV2DomainEvent,
   ProviderThreadId,
@@ -30,6 +31,7 @@ import {
 } from "../workspace/workspaceLease.ts";
 import {
   isCheckpointRestoreIsolated,
+  managedRestoreRoot,
   SHARED_WORKSPACE_RESTORE_MESSAGE,
 } from "./CheckpointRestoreSafety.ts";
 import { CheckpointRestoreError, CheckpointServiceV2 } from "./CheckpointService.ts";
@@ -293,11 +295,17 @@ export const layer: Layer.Layer<
         };
       }
 
-      const isolated = isCheckpointRestoreIsolated(context.thread, scope, taskFolder, {
-        fileSystem,
-        projections,
-        projects,
-        path,
+      const isolated = Effect.gen(function* () {
+        const managedWorktree =
+          worktreePath !== null &&
+          (yield* isManagedWorktreePath(managedRestoreRoot(worktreePath, taskFolder)));
+        return yield* isCheckpointRestoreIsolated(context.thread, scope, taskFolder, {
+          fileSystem,
+          projections,
+          projects,
+          path,
+          managedWorktree,
+        });
       });
       const sharedWorkspace = () =>
         new CheckpointRollbackExecutionError({
@@ -640,6 +648,78 @@ export const layer: Layer.Layer<
                 },
               }),
             );
+          }
+          // An answer can arrive while the provider rewinds. Read pending requests under
+          // the thread lock, after the provider and file restore have succeeded.
+          const { runtimeRequests } = yield* projections.getThreadRecords(
+            input.threadId,
+            ["runtimeRequests"],
+            { runtimeRequestStatuses: ["pending"] },
+          );
+          if (runtimeRequests.length > 0) {
+            const discardedRuns = new Set(freshContext.runsToRollback.map((run) => run.id));
+            const { nodes, turnItems } = yield* projections.getThreadRecords(
+              input.threadId,
+              ["nodes", "turnItems"],
+              {
+                nodeIds: runtimeRequests.map((request) => request.nodeId),
+                turnItemRequestIds: runtimeRequests.map((request) => request.id),
+                turnItemTypes: ["user_input_request", "approval_request"],
+                turnItemStatuses: ["pending", "running", "waiting"],
+              },
+            );
+            const nodesById = new Map(nodes.map((node) => [node.id, node]));
+            const cards = new Map(
+              turnItems
+                .filter(
+                  (item) => item.type === "user_input_request" || item.type === "approval_request",
+                )
+                .map((item) => [item.requestId, item]),
+            );
+            for (const request of runtimeRequests) {
+              const node = nodesById.get(request.nodeId);
+              if (node?.runId == null || !discardedRuns.has(node.runId)) continue;
+              const base = {
+                threadId: input.threadId,
+                runId: node.runId,
+                nodeId: node.id,
+                occurredAt: now,
+              };
+              events.push(
+                yield* makeEvent({
+                  ...base,
+                  type: "runtime-request.updated",
+                  payload: {
+                    ...request,
+                    status: "cancelled",
+                    responseCapability: {
+                      type: "not_resumable",
+                      reason: "The run was rolled back.",
+                    },
+                    resolvedAt: now,
+                  },
+                }),
+              );
+              if (isOrchestrationV2WorkActive(node.status)) {
+                events.push(
+                  yield* makeEvent({
+                    ...base,
+                    type: "node.updated",
+                    payload: { ...node, status: "cancelled", completedAt: now },
+                  }),
+                );
+              }
+              const card = cards.get(request.id);
+              if (card !== undefined) {
+                events.push(
+                  yield* makeEvent({
+                    ...base,
+                    type: "turn-item.updated",
+                    payload: { ...card, status: "cancelled", completedAt: now, updatedAt: now },
+                  }),
+                );
+              }
+            }
           }
           const rootNodesById = new Map(freshContext.rootNodes.map((node) => [node.id, node]));
           for (const run of freshContext.runsToRollback) {
