@@ -224,6 +224,12 @@ const INFORMATIONAL_NOTIFICATIONS = new Set([
   "usage/changed",
 ]);
 const TOOLS_WITH_NATIVE_ROWS = new Set(["write_todos", "request_user_input", "workflow"]);
+const UNANSWERED_QUESTION_OUTCOMES = new Set<unknown>([
+  "cancelled",
+  "interrupted",
+  "timedOut",
+  "aborted",
+]);
 // Reminder children and other runtime items can start while the model is still retrying.
 const MODEL_OUTPUT_KINDS = new Set(["agentMessage", "reasoning", "toolCall"]);
 // Loading saved history can exceed the ordinary command deadline.
@@ -1575,7 +1581,12 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                   owner: "adapter",
                   value: { decision: native, resolvedAt: yield* DateTime.now },
                 };
-              yield* resolvePending(entry, "resolved");
+              yield* resolvePending(
+                entry,
+                method === "userInput/settled" && UNANSWERED_QUESTION_OUTCOMES.has(params.outcome)
+                  ? "cancelled"
+                  : "resolved",
+              );
             }
             if (![...pending.values()].some((candidate) => candidate.shown))
               yield* updateSession(active ? "running" : "ready");

@@ -66,24 +66,33 @@ const decodeSingleAnswer = Schema.decodeUnknownOption(
 );
 const decodeToolCallContent = Schema.decodeUnknownOption(AcpWireSchema.ToolCallContent);
 
-// agy keeps its own `schedule` call in progress until the wake fires, then replies by itself.
+// agy keeps its own `schedule` call in progress until the wake fires and its `run_workflow` call
+// in progress until the workflow ends, then replies by itself.
 const ANTIGRAVITY_SCHEDULE_TITLES = new Set(["Run schedule", "Running schedule"]);
+const ANTIGRAVITY_SELF_REPORTING_TITLES = new Set([
+  ...ANTIGRAVITY_SCHEDULE_TITLES,
+  "Run run_workflow",
+]);
 
 export function isAntigravityScheduleTool(toolCall: AcpToolCallState): boolean {
   return toolCall.title !== undefined && ANTIGRAVITY_SCHEDULE_TITLES.has(toolCall.title);
 }
 
+function isAntigravitySelfReportingTool(toolCall: AcpToolCallState): boolean {
+  return toolCall.title !== undefined && ANTIGRAVITY_SELF_REPORTING_TITLES.has(toolCall.title);
+}
+
 /**
- * The agent goes on running a command or a scheduled wake after its prompt ends, and replies by
- * itself when it finishes. A daemon may never finish.
+ * The agent goes on running a command, a workflow or a scheduled wake after its prompt ends, and
+ * replies by itself when it finishes. A daemon may never finish.
  */
 export function antigravityToolOutlivesPrompt(toolCall: AcpToolCallState): boolean {
-  return isAntigravityScheduleTool(toolCall) || antigravityCommandOutlivesPrompt(toolCall);
+  return isAntigravitySelfReportingTool(toolCall) || antigravityCommandOutlivesPrompt(toolCall);
 }
 
 /** A non-daemon command the agent awaits; unlike a schedule, it reports progress while it runs. */
 export function antigravityCommandOutlivesPrompt(toolCall: AcpToolCallState): boolean {
-  if (isAntigravityScheduleTool(toolCall)) return false;
+  if (isAntigravitySelfReportingTool(toolCall)) return false;
   const input = toolCall.data.rawInput;
   return toolCall.kind === "execute" && !(Predicate.isObject(input) && input.IsDaemon === true);
 }
