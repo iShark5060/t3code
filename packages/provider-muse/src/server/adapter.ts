@@ -1145,15 +1145,27 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         seenTerminals.add(turn.nativeId);
         const completedAt = yield* DateTime.now;
         for (const item of turn.items.values()) {
+          const running = itemStatus(item) === "running";
+          // A subagent without a childSessionId never launched (e.g. a failed subagent_spawn), so
+          // nothing will ever finish it once its turn has.
+          const launched =
+            item.kind === "workflow" || (item.kind === "subagent" && Boolean(item.childSessionId));
           if (
-            item.status === "inProgress" &&
+            running &&
             disposition === "reusable" &&
-            (backgroundTasks.has(item.itemId) ||
-              ((item.kind === "subagent" || item.kind === "workflow") && status === "completed"))
+            (backgroundTasks.has(item.itemId) || (launched && status === "completed"))
           )
             continue;
-          if (turn.dirty.has(item.itemId) || item.status === "inProgress")
-            yield* publishItem(turn, item, item.status === "inProgress" ? status : undefined);
+          if (turn.dirty.has(item.itemId) || running)
+            yield* publishItem(
+              turn,
+              item,
+              running
+                ? item.kind === "subagent" && status === "completed"
+                  ? "failed"
+                  : status
+                : undefined,
+            );
         }
         turn.dirty.clear();
         // A failed turn has its own failure row; its retry rows only record that retrying stopped.

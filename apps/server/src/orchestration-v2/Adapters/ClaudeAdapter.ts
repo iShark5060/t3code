@@ -103,6 +103,7 @@ import {
   claudeMcpToolPrefix,
   MCP_APP_OUTPUT_KEY,
   mcpAppToolResourceUri,
+  mcpToolResultClosesApp,
 } from "@t3tools/shared/mcpApp";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as LaunchedChild from "../../process/launchedChild.ts";
@@ -9852,7 +9853,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
           if (subagent.childThread === null) {
             const childThread = makeSubagentChildThread({
-              parentThread: input.context.input.appThread,
+              // A nested subagent's thread hangs under the subagent that launched it; its task
+              // record stays on the session thread, which owns the run.
+              parentThread: input.owner?.childThread ?? input.context.input.appThread,
               childThreadId,
               parentNodeId: nodeId,
               activeProviderThreadId: null,
@@ -10497,10 +10500,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             readonly output: ClaudeNativeToolOutput;
           }) {
             const { liveQuery, toolCall } = input;
+            const result = claudeMcpCallToolResult(claudeNativeToolOutputValue(input.output));
             if (
               !toolCall.toolName.startsWith("mcp__") ||
               toolCall.toolName.startsWith("mcp__t3-code__") ||
-              !claudeSupportsMcpApps(liveQuery.capabilities)
+              !claudeSupportsMcpApps(liveQuery.capabilities) ||
+              mcpToolResultClosesApp(result) ||
+              // With images in the tool_result, `result` nests the raw tool_use_result under structuredContent.
+              (input.output.type === "structured_tool_use_result" &&
+                mcpToolResultClosesApp(input.output.value))
             ) {
               return undefined;
             }
@@ -13737,10 +13745,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               if (message.tool_use_id !== undefined) {
                 pendingSubagentLaunchesByToolUseId.delete(message.tool_use_id);
               }
+              // The launcher's Agent frame can reach us after this task_started; parent_task_id cannot.
               const owner =
-                launch?.ownerToolUseId === undefined
+                (message.parent_task_id === undefined
                   ? undefined
-                  : yield* resolveSubagentByToolUseId(context, launch.ownerToolUseId);
+                  : (yield* Ref.get(sessionSubagentsByTaskId)).get(message.parent_task_id)) ??
+                (launch?.ownerToolUseId === undefined
+                  ? undefined
+                  : yield* resolveSubagentByToolUseId(context, launch.ownerToolUseId));
               // Nested subagents default to their owner's model.
               const model = launch?.model ?? owner?.task.model ?? undefined;
               if (

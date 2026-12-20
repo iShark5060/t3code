@@ -12,6 +12,7 @@ import { assert, it, describe } from "@effect/vitest";
 import { afterAll, vi } from "vite-plus/test";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
 import * as Duration from "effect/Duration";
@@ -2893,6 +2894,81 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           assert.deepEqual(locales, ["C"]);
           assert.notProperty(error, "stderr");
           assert.notProperty(error, "args");
+        }),
+    );
+
+    it.effect.each([
+      {
+        label: "a full disk",
+        stderr: "fatal: could not write to '$destination/.git': No space left on device",
+        detail:
+          "Git ran out of disk space. Free space on the filesystem containing the worktree destination or the repository, then retry.",
+      },
+      {
+        label: "a disk that fills during checkout",
+        stderr: [
+          "error: unable to write file big.bin",
+          "fatal: Could not reset index file to revision 'HEAD'.",
+        ].join("\n"),
+        detail:
+          "Git could not write the worktree files. Check free space and write permissions on the worktree destination, then retry.",
+      },
+      {
+        label: "a permission error",
+        stderr: "error: unable to create file $destination/file: Permission denied",
+        detail:
+          "Git could not write the worktree. Check write permissions on the worktree destination and the repository, then retry.",
+      },
+      {
+        label: "a prefixed hook failure",
+        stderr: "error: post-checkout: $destination: No space left on device",
+        detail: "git worktree add failed",
+      },
+      {
+        label: "an SSH refusal alongside a filesystem diagnostic",
+        stderr: [
+          "git@example.invalid: Permission denied (publickey).",
+          "fatal: Could not read from remote repository.",
+          "fatal: cannot create directory at '$destination': No space left on device",
+        ].join("\n"),
+        detail: "git worktree add failed",
+        reason: "authentication_failed",
+      },
+    ])(
+      "reports a worktree add failure for $label with redacted diagnostics",
+      ({ stderr, detail, reason }) =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          const path = yield* Path.Path;
+          const destination = path.join(cwd, "private-worktree-destination");
+          const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const spawner = ChildProcessSpawner.make((command) =>
+            ChildProcess.isStandardCommand(command) &&
+            command.args.includes("worktree") &&
+            command.args.includes(destination)
+              ? Effect.succeed(makeFailedHandle(stderr.replace("$destination", destination)))
+              : delegate.spawn(command),
+          );
+          const driver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          );
+
+          const error = yield* driver
+            .createWorktree({
+              cwd,
+              refName: initialBranch,
+              newRefName: "t3/new-thread",
+              path: destination,
+            })
+            .pipe(Effect.flip);
+
+          assert.deepInclude(error, { operation: "GitVcsDriver.createWorktree", detail });
+          assert.equal(error.reason, reason);
+          assert.include(error.message, detail);
+          assert.notInclude(error.message, destination);
+          assert.notInclude(yield* encodeGitCommandError(error), destination);
+          assert.notProperty(error, "stderr");
         }),
     );
 
@@ -8114,6 +8190,101 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
   });
 
   describe("worktree operations", () => {
+    it.effect.each(["swapped", "locked"] as const)(
+      "keeps the index readable after a background worktree refresh (%s)",
+      (scenario) =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "refresh");
+          const refreshed = yield* Deferred.make<void>();
+          const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const spawner = ChildProcessSpawner.make((command) =>
+            Effect.gen(function* () {
+              const handle = yield* delegate.spawn(command);
+              const index =
+                ChildProcess.isStandardCommand(command) && command.options.env?.GIT_INDEX_FILE;
+              if (typeof index !== "string" || !index.endsWith(".t3-refresh")) return handle;
+              return ChildProcessSpawner.makeHandle({
+                ...handle,
+                exitCode: handle.exitCode.pipe(Effect.tap(() => fs.utimes(index, 1, 1))),
+              });
+            }),
+          );
+          const driver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              // Keep the checkout and initial refresh in the same second.
+              stat: (file) =>
+                fs.stat(file).pipe(
+                  Effect.map((info) =>
+                    path.basename(file) === "index"
+                      ? {
+                          ...info,
+                          mtime: Option.some(DateTime.toDateUtc(DateTime.makeUnsafe(0))),
+                        }
+                      : info,
+                  ),
+                ),
+              copyFile: (from, to) =>
+                fs
+                  .copyFile(from, to)
+                  .pipe(
+                    Effect.tap(() =>
+                      scenario === "locked" && to.endsWith(".t3-refresh")
+                        ? fs.writeFileString(from + ".lock", "held by Git")
+                        : Effect.void,
+                    ),
+                  ),
+              remove: (file, options) =>
+                Effect.gen(function* () {
+                  const suffix = ".t3-refresh";
+                  if (!file.endsWith(suffix)) return yield* fs.remove(file, options);
+                  const index = file.slice(0, -suffix.length);
+                  // Simulate the affected virtiofs share invalidating the remaining hard link.
+                  if (
+                    (yield* fs.exists(file)) &&
+                    NodeFS.statSync(file, { bigint: true }).ino ===
+                      NodeFS.statSync(index, { bigint: true }).ino
+                  ) {
+                    yield* fs.remove(index);
+                  }
+                  yield* fs.remove(file, options);
+                  yield* Deferred.succeed(refreshed, undefined);
+                }),
+            }),
+            Effect.provide(layerServerConfig),
+          );
+          yield* TestClock.setTime(0);
+          yield* driver.createWorktree({
+            cwd,
+            path: worktreePath,
+            refName: initialBranch,
+            newRefName: "feature/refresh",
+          });
+          yield* TestClock.adjust("2 seconds");
+          yield* Deferred.await(refreshed);
+
+          const indexPath = path.resolve(
+            worktreePath,
+            yield* git(worktreePath, ["rev-parse", "--git-path", "index"]),
+          );
+          assert.isFalse(yield* fs.exists(indexPath + ".t3-refresh"));
+          if (scenario === "locked") {
+            assert.equal(yield* fs.readFileString(indexPath + ".lock"), "held by Git");
+            yield* fs.remove(indexPath + ".lock");
+          } else {
+            assert.isFalse(yield* fs.exists(indexPath + ".lock"));
+            assert.equal(NodeFS.statSync(indexPath).mtimeMs, 1_000);
+          }
+          assert.equal(yield* git(worktreePath, ["status", "--porcelain"]), "");
+          assert.equal(yield* git(worktreePath, ["show", ":README.md"]), "# test");
+        }),
+    );
+
     it.effect.each(["main", "linked"] as const)(
       "removes its worktree and branch when cancelled before the claim (%s)",
       (checkout) =>

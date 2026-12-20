@@ -55,6 +55,7 @@ import {
 import {
   resolveDiscoveredServerUrl,
   resolveExternalServerUrl,
+  systemBrowserPreviewUrl,
 } from "~/browser/browserTargetResolver";
 import { useEnvironmentSupportsServerBrowser } from "~/state/entities";
 import {
@@ -481,7 +482,7 @@ export function PreviewView({
     if (!localApi || !url) return;
     // Every tab's localhost is the environment's; the system browser needs its own route there.
     const externalUrl = resolveExternalServerUrl(threadRef.environmentId, url);
-    void localApi.shell.openExternal(externalUrl).catch(() => undefined);
+    void localApi.shell.openExternal(systemBrowserPreviewUrl(externalUrl)).catch(() => undefined);
   };
 
   const moveTarget = alternatePreviewRuntime(

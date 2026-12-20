@@ -4720,6 +4720,10 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
     overrides?: FakeClaudeQueryOptions["mcp"],
     toolName = "mcp__probe_server__show_weather",
     toolUseResult: unknown = { content: '{"tempC":21}', structuredContent: { tempC: 21 } },
+    toolResultContent: Exclude<
+      Parameters<typeof F.toolResult>[0],
+      ReadonlyArray<unknown>
+    >["content"] = '{"tempC":21}',
   ) {
     const mcpRequests: Array<unknown> = [];
     const h = yield* makeClaudeHarness({
@@ -4757,7 +4761,10 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
       F.assistantToolUse({ id: "weather-app-call", name: toolName, input: { city: "Oslo" } }),
     );
     yield* h.claude.emitAndWait(
-      F.toolResult({ toolUseId: "weather-app-call", content: '{"tempC":21}' }, { toolUseResult }),
+      F.toolResult(
+        { toolUseId: "weather-app-call", content: toolResultContent },
+        { toolUseResult },
+      ),
     );
     yield* h.finishTurn("Shown");
     const item = h.harness
@@ -4939,6 +4946,34 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
 
   it.effect("keeps a plain MCP tool row on ui:// read failure, forged app output, or timeout", () =>
     Effect.gen(function* () {
+      // A closeWidget result has nothing to draw, so its app is never read or mounted.
+      const closing = yield* Effect.scoped(
+        runMcpAppTurn(undefined, undefined, {
+          content: '{"rows":[]}',
+          _meta: { "openai/closeWidget": true },
+        }),
+      );
+      assert.isUndefined(mcpAppFromToolItem(closing.item));
+      assert.isFalse(
+        closing.mcpRequests.some((r) => typeof r === "object" && r !== null && "uri" in r),
+      );
+      // An image in the tool_result moves the tool_use_result, flag and all, under structuredContent.
+      const closingWithImage = yield* Effect.scoped(
+        runMcpAppTurn(
+          undefined,
+          undefined,
+          { content: '{"rows":[]}', _meta: { "openai/closeWidget": true } },
+          [
+            { type: "text", text: '{"rows":[]}' },
+            {
+              type: "image",
+              source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" },
+            },
+          ],
+        ),
+      );
+      assert.isUndefined(mcpAppFromToolItem(closingWithImage.item));
+
       const failed = yield* Effect.scoped(
         runMcpAppTurn({
           readMcpResource: () => Effect.fail(claudeRunnerError("readMcpResource", "unavailable")),
@@ -9235,6 +9270,7 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
     readonly runId?: string;
     readonly skipTranscript?: boolean;
     readonly ambient?: boolean;
+    readonly parentTaskId?: string;
   }) =>
     F.taskStarted({
       taskId: input.taskId,
@@ -9248,6 +9284,7 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
       ...(input.runId === undefined ? {} : { runId: input.runId }),
       ...(input.skipTranscript === undefined ? {} : { skipTranscript: input.skipTranscript }),
       ...(input.ambient === undefined ? {} : { ambient: input.ambient }),
+      ...(input.parentTaskId === undefined ? {} : { parentTaskId: input.parentTaskId }),
     });
 
   const subagentAssistant = (input: {
@@ -9667,6 +9704,15 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
       assert.equal(outer?.status, "completed");
       assert.equal(nested?.status, "completed");
       assert.equal(nested?.parentNodeId, outer?.id);
+      const createdThreads = h.harness.eventsOf("app_thread.created");
+      const outerThread = createdThreads.find((e) => e.appThread.id === outer?.childThreadId);
+      const nestedThread = createdThreads.find((e) => e.appThread.id === nested?.childThreadId);
+      assert.equal(outerThread?.appThread.lineage.parentThreadId, h.threadId);
+      assert.equal(nestedThread?.appThread.lineage.parentThreadId, outer?.childThreadId);
+      assert.equal(
+        nestedThread?.appThread.lineage.rootThreadId,
+        outerThread?.appThread.lineage.rootThreadId,
+      );
       assert.deepEqual(
         subagentRouting(h.harness.events(), []).assistantTexts(outer?.childThreadId),
         ["OUTER_WORKING", "OUTER_DONE"],
@@ -9726,6 +9772,37 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
         h.harness.terminals().map((terminal) => terminal.status),
         ["completed", "failed"],
       );
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("parents a nested subagent by parent_task_id before its launch frame arrives", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Ask Outer to ask Inner.");
+      yield* h.claude.emitAll([
+        subagentStarted({ taskId: "task-outer", toolUseId: "toolu-outer", isBackgrounded: false }),
+        subagentStarted({
+          taskId: "task-inner",
+          toolUseId: "toolu-inner",
+          isBackgrounded: false,
+          spawnDepth: 2,
+          parentTaskId: "task-outer",
+        }),
+      ]);
+      const threadOf = Effect.fnUntraced(function* (taskId: string) {
+        const { subagent } = yield* h.harness.awaitEventOf(
+          "subagent.updated",
+          (e) => e.subagent.nativeTaskRef?.nativeId === taskId,
+        );
+        return h.harness
+          .eventsOf("app_thread.created")
+          .find((e) => e.appThread.id === subagent.childThreadId)?.appThread;
+      });
+      const outer = yield* threadOf("task-outer");
+      const inner = yield* threadOf("task-inner");
+      assert.equal(outer?.lineage.parentThreadId, h.threadId);
+      assert.equal(inner?.lineage.parentThreadId, outer?.id);
+      assert.equal(inner?.lineage.rootThreadId, outer?.lineage.rootThreadId);
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
