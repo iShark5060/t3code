@@ -13,6 +13,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as DesktopEarlyElectronStartup from "./DesktopEarlyElectronStartup.ts";
 import { trimmedString } from "./DesktopConfig.ts";
+import { resolveConfiguredT3Home } from "./DesktopStatePaths.ts";
 import { resolveDesktopAppBranding } from "./DesktopEnvironment.ts";
 import {
   appImageUrlHandlerPath,
@@ -39,11 +40,15 @@ function readCommandLineSwitchValue(
   return value.length > 0 ? value : null;
 }
 
+const earlyEnvironment = (t3Home: Option.Option<string>): NodeJS.ProcessEnv =>
+  Option.isSome(t3Home) ? { ...process.env, T3CODE_HOME: t3Home.value } : process.env;
+
 export const resolveEarlyLinuxElectronOptionsFromProcess = (
   homeDirectory: string,
+  t3Home: Option.Option<string>,
 ): DesktopEarlyElectronStartup.EarlyLinuxElectronOptions =>
   DesktopEarlyElectronStartup.resolveEarlyLinuxElectronOptions({
-    env: process.env,
+    env: earlyEnvironment(t3Home),
     homeDirectory,
     joinPath: NodePath.posix.join,
     readFileString: (path) => NodeFS.readFileSync(path, "utf8"),
@@ -76,12 +81,23 @@ export const make = Effect.gen(function* () {
       platform === "linux"
         ? readCommandLineSwitchValue(Electron.app.commandLine, "password-store")
         : null;
+    const t3Home = resolveConfiguredT3Home(
+      {
+        t3Home: linuxDesktopEntryConfig.t3Home,
+        appImagePath: linuxDesktopEntryConfig.appImagePath,
+        desktopLauncherPath: linuxDesktopEntryConfig.launcherPath,
+      },
+      { platform, isPackaged: Electron.app.isPackaged, homeDirectory },
+      NodePath.posix.resolve,
+    );
     const linux =
-      platform === "linux" ? resolveEarlyLinuxElectronOptionsFromProcess(homeDirectory) : null;
+      platform === "linux"
+        ? resolveEarlyLinuxElectronOptionsFromProcess(homeDirectory, t3Home)
+        : null;
 
     if (linux !== null) {
       DesktopEarlyElectronStartup.restoreEarlyLinuxDeviceScaleFactor({
-        env: process.env,
+        env: earlyEnvironment(t3Home),
         homeDirectory,
         joinPath: NodePath.posix.join,
         commandLine: Electron.app.commandLine,
@@ -159,7 +175,7 @@ export const make = Effect.gen(function* () {
                 appImagePath: appImagePath.value,
                 executablePath: process.execPath,
                 pid: process.pid,
-                t3Home: Option.map(linuxDesktopEntryConfig.t3Home, NodePath.posix.resolve),
+                t3Home: Option.map(t3Home, NodePath.posix.resolve),
               }),
               { encoding: "utf8", mode: 0o755 },
             );

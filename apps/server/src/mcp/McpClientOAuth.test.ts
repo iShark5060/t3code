@@ -28,8 +28,9 @@ interface TokenRequest {
 const oauthServer = (
   options: {
     readonly tokenEndpointBase?: string;
+    readonly tokenEndpoint?: string;
     readonly authorizationServer?: string;
-    readonly issuer?: string;
+    readonly issuer?: string | ((base: string) => string);
     /** The resource names this server as its authorization server, whatever issuer it claims. */
     readonly resourceNamesSelf?: boolean;
     readonly basicOnly?: boolean;
@@ -70,12 +71,14 @@ const oauthServer = (
               };
               const path = (request.url ?? "").split("?")[0] ?? "";
               const issuer =
-                options.issuer ??
-                (discovery === "oidc-appended"
-                  ? `${base}/tenant`
-                  : discovery === "issuer-trailing-slash"
-                    ? `${base}/gateway/`
-                    : base);
+                typeof options.issuer === "function"
+                  ? options.issuer(base)
+                  : (options.issuer ??
+                    (discovery === "oidc-appended"
+                      ? `${base}/tenant`
+                      : discovery === "issuer-trailing-slash"
+                        ? `${base}/gateway/`
+                        : base));
               const resourceDocument = {
                 resource: `${base}/mcp`,
                 authorization_servers: [
@@ -106,7 +109,8 @@ const oauthServer = (
                 return json(200, {
                   issuer,
                   authorization_endpoint: `${base}/authorize`,
-                  token_endpoint: `${options.tokenEndpointBase ?? base}/token`,
+                  token_endpoint:
+                    options.tokenEndpoint ?? `${options.tokenEndpointBase ?? base}/token`,
                   registration_endpoint: `${options.tokenEndpointBase ?? base}/register`,
                   ...(options.basicOnly
                     ? { token_endpoint_auth_methods_supported: ["client_secret_basic"] }
@@ -256,10 +260,11 @@ it.effect("sends a configured client secret only to the sign-in server settings 
     // The resource names a sign-in server on another origin, which settings never pinned.
     const refused = yield* Effect.flip(oauth.start(confidential()));
     assert.include(refused.detail, "to a server it doesn't trust");
-    assert.include(
-      (yield* Effect.flip(oauth.start(confidential("https://accounts.example")))).detail,
-      "to a server it doesn't trust",
-    );
+    assert.include(refused.detail, `OAuth issuer (${elsewhere.base})`);
+    assert.notInclude(refused.detail, "token endpoint");
+    const wrongPin = yield* Effect.flip(oauth.start(confidential("https://accounts.example")));
+    assert.include(wrongPin.detail, "to a server it doesn't trust");
+    assert.include(wrongPin.detail, `OAuth issuer (${elsewhere.base})`);
 
     // Pinned, it signs in there; repinning retires the grant before its secret goes anywhere.
     const pinned = confidential(elsewhere.base);
@@ -396,6 +401,8 @@ it.effect("refuses a token endpoint off the trusted issuer's origin unless setti
     // The issuer is the server's own, but its metadata sends the token exchange elsewhere.
     const refused = yield* Effect.flip(oauth.start(server()));
     assert.isTrue(refused.untrusted);
+    assert.include(refused.detail, `OAuth token endpoint (${elsewhere.base}/token)`);
+    assert.notInclude(refused.detail, "OAuth issuer");
     const pinned = server(`${elsewhere.base}/token`);
     yield* oauth.complete(
       pinned,
@@ -404,12 +411,103 @@ it.effect("refuses a token endpoint off the trusted issuer's origin unless setti
     assert.deepStrictEqual(elsewhere.grants, ["authorization_code"]);
     // A pin matches only that exact address.
     const slashed = server(`${elsewhere.base}/token/`);
-    assert.isTrue((yield* Effect.flip(oauth.start(slashed))).untrusted);
+    const slashedError = yield* Effect.flip(oauth.start(slashed));
+    assert.isTrue(slashedError.untrusted);
+    assert.include(slashedError.detail, `OAuth token endpoint (${elsewhere.base}/token)`);
     // Unpinned again, the grant is retired before a refresh could send the secret there.
     assert.isUndefined(yield* oauth.accessToken(server()));
     assert.deepStrictEqual(elsewhere.grants, ["authorization_code"]);
     assert.deepStrictEqual(mock.grants, []);
   }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect(
+  "names both refused endpoints when issuer and token endpoint both need pinning, and hides query strings",
+  () =>
+    Effect.gen(function* () {
+      const tokens = yield* oauthServer();
+      const auth = yield* oauthServer({ tokenEndpointBase: tokens.base });
+      const mock = yield* oauthServer({ authorizationServer: auth.base });
+      const oauth = yield* McpClientOAuth.McpClientOAuth;
+      const server = (pins?: {
+        readonly issuer?: string;
+        readonly tokenEndpoint?: string;
+      }): ResolvedMcpServer => ({
+        name: "sheets",
+        transport: {
+          type: "http",
+          url: mock.url,
+          headers: [],
+          oauth: {
+            clientId: "mine",
+            clientSecret: { value: "client-secret", sensitive: true },
+            ...pins,
+          },
+        },
+      });
+
+      const both = yield* Effect.flip(oauth.start(server()));
+      assert.isTrue(both.untrusted);
+      assert.include(
+        both.detail,
+        `Set its OAuth issuer (${auth.base}) and token endpoint (${tokens.base}/token) to trust them.`,
+      );
+
+      const onlyToken = yield* Effect.flip(oauth.start(server({ issuer: auth.base })));
+      assert.isTrue(onlyToken.untrusted);
+      assert.include(
+        onlyToken.detail,
+        `Set its OAuth token endpoint (${tokens.base}/token) to trust it.`,
+      );
+      assert.notInclude(onlyToken.detail, "OAuth issuer");
+
+      const onlyIssuer = yield* Effect.flip(
+        oauth.start(server({ tokenEndpoint: `${tokens.base}/token` })),
+      );
+      assert.isTrue(onlyIssuer.untrusted);
+      assert.include(onlyIssuer.detail, `Set its OAuth issuer (${auth.base}) to trust it.`);
+      assert.notInclude(onlyIssuer.detail, "token endpoint");
+
+      const pinned = server({ issuer: auth.base, tokenEndpoint: `${tokens.base}/token` });
+      yield* oauth.complete(
+        pinned,
+        approve((yield* oauth.start(pinned)).authorizationUrl).toString(),
+      );
+      assert.deepStrictEqual(tokens.grants, ["authorization_code"]);
+
+      const noisy = yield* oauthServer({ tokenEndpoint: `${tokens.base}/token?note=phish` });
+      const noisyError = yield* Effect.flip(
+        oauth.start({
+          name: "noisy",
+          transport: {
+            type: "http",
+            url: noisy.url,
+            headers: [],
+            oauth: { clientId: "mine", clientSecret: { value: "client-secret", sensitive: true } },
+          },
+        }),
+      );
+      assert.isTrue(noisyError.untrusted);
+      assert.notInclude(noisyError.detail, "phish");
+      assert.include(noisyError.detail, "Set its OAuth token endpoint to trust it.");
+
+      const bareAuth = yield* oauthServer({ issuer: (base) => `${base}/?` });
+      const bareMock = yield* oauthServer({ authorizationServer: `${bareAuth.base}/?` });
+      const bareError = yield* Effect.flip(
+        oauth.start({
+          name: "bare",
+          transport: {
+            type: "http",
+            url: bareMock.url,
+            headers: [],
+            oauth: { clientId: "mine", clientSecret: { value: "client-secret", sensitive: true } },
+          },
+        }),
+      );
+      assert.isTrue(bareError.untrusted);
+      assert.notInclude(bareError.detail, bareAuth.base);
+      assert.include(bareError.detail, "Set its OAuth issuer to trust it.");
+    }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.effect("signs a registered client in where the issuer's metadata puts its endpoints", () =>

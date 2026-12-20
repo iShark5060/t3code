@@ -110,6 +110,7 @@ const REGISTRATION_ERROR_CODES: ReadonlySet<string> = new Set([
 const DISCOVERY_TTL_MS = 10 * 60_000;
 /** Metadata and token responses are small JSON; a larger body is not one T3 will hold. */
 const MAX_RESPONSE_BYTES = 256 * 1024;
+const MAX_SHOWN_URL_LENGTH = 256;
 /**
  * Token errors that mean the grant itself is gone. A refused client (`invalid_client`,
  * `unauthorized_client`) is a settings problem: fixing the client recovers the same grant.
@@ -158,6 +159,16 @@ function parsePasted(text: string): URL | undefined {
 /** Equal as identifiers: RFC 8414 and 9728 compare them exactly, a trailing slash aside. */
 const sameIdentifier = (left: string, right: string) =>
   left.replace(/\/$/, "") === right.replace(/\/$/, "");
+
+/** A discovered URL safe to show as a pin target: never carries a query, fragment or huge path. */
+const urlToPin = (raw: string, options?: { readonly stripRootSlash?: boolean }) => {
+  if (!URL.canParse(raw)) return undefined;
+  const parsed = new URL(raw);
+  if (parsed.href.includes("?") || parsed.href.includes("#")) return undefined;
+  const formatted =
+    options?.stripRootSlash && parsed.href === `${parsed.origin}/` ? parsed.origin : parsed.href;
+  return formatted.length <= MAX_SHOWN_URL_LENGTH ? formatted : undefined;
+};
 
 const resourceCovers = (named: string, url: string) => {
   if (sameIdentifier(named, url)) return true;
@@ -336,12 +347,30 @@ const make = Effect.gen(function* () {
     `${urlOf(server) ?? ""}\u0000${configuredOAuth(server)?.issuer ?? ""}`;
   const fail = (server: ResolvedMcpServer, detail: string) =>
     new McpClientOAuthError({ server: server.name, detail });
-  const refuseTrust = (server: ResolvedMcpServer) =>
-    new McpClientOAuthError({
+  const refuseTrust = (
+    server: ResolvedMcpServer,
+    discovery: Discovery,
+    untrusted: { readonly issuer: boolean; readonly tokenEndpoint: boolean },
+  ) => {
+    const issuer = untrusted.issuer
+      ? urlToPin(discovery.issuer, { stripRootSlash: true })
+      : undefined;
+    const tokenEndpoint = untrusted.tokenEndpoint ? urlToPin(discovery.tokenEndpoint) : undefined;
+    const issuerLabel = issuer === undefined ? "OAuth issuer" : `OAuth issuer (${issuer})`;
+    const tokenLabel =
+      tokenEndpoint === undefined ? "token endpoint" : `token endpoint (${tokenEndpoint})`;
+    const guidance =
+      untrusted.issuer && untrusted.tokenEndpoint
+        ? `Set its ${issuerLabel} and ${tokenLabel} to trust them.`
+        : untrusted.issuer
+          ? `Set its ${issuerLabel} to trust it.`
+          : `Set its OAuth ${tokenLabel} to trust it.`;
+    return new McpClientOAuthError({
       server: server.name,
-      detail: `${server.name} sends its sign-in to a server it doesn't trust. Set its OAuth issuer and token endpoint to trust them.`,
+      detail: `${server.name} sends its sign-in to a server it doesn't trust. ${guidance}`,
       untrusted: true,
     });
+  };
   const randomText = (bytes: number) =>
     random.randomBytes(bytes).pipe(Effect.map(Base64Url.encode));
 
@@ -554,11 +583,21 @@ const make = Effect.gen(function* () {
     if (discovery === null) {
       return yield* fail(server, `${server.name} doesn't offer an OAuth sign-in.`);
     }
-    if (!tokenEndpointTrusted(server, discovery.issuer, discovery.tokenEndpoint)) {
-      return yield* refuseTrust(server);
-    }
     const registered =
       server.transport.type === "http" ? server.transport.oauth?.clientId : undefined;
+    const untrustedIssuer =
+      registered !== undefined && !configuredIssuerAllowed(server, discovery.issuer);
+    const untrustedTokenEndpoint = !tokenEndpointTrusted(
+      server,
+      discovery.issuer,
+      discovery.tokenEndpoint,
+    );
+    if (untrustedIssuer || untrustedTokenEndpoint) {
+      return yield* refuseTrust(server, discovery, {
+        issuer: untrustedIssuer,
+        tokenEndpoint: untrustedTokenEndpoint,
+      });
+    }
     // Nothing listens here: the user pastes back the address the browser was sent to.
     // Clients we register get localhost: some firewalls refuse a literal 127.0.0.1 (Typeform
     // answers 403). Configured clients keep 127.0.0.1, the loopback address users registered.
@@ -566,7 +605,6 @@ const make = Effect.gen(function* () {
     const redirectUri = `http://${registered === undefined ? "localhost" : "127.0.0.1"}:${port}/callback`;
     let client: { readonly clientId: string; readonly issuedClientSecret: string | undefined };
     if (registered !== undefined) {
-      if (!configuredIssuerAllowed(server, discovery.issuer)) return yield* refuseTrust(server);
       client = { clientId: registered, issuedClientSecret: undefined };
     } else if (discovery.registrationEndpoint !== undefined) {
       client = yield* register(server, discovery.registrationEndpoint, redirectUri);

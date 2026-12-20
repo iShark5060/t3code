@@ -67,13 +67,6 @@ type SidebarUpdatePopoverChangeDetails = Parameters<
 >[1];
 type SidebarUpdatePopoverHandle = ReturnType<typeof PopoverCreateHandle>;
 
-function shouldUseSidebarUpdateReleaseNotesPopover(
-  showUpdateDetails: boolean,
-  state: DesktopUpdateState | null,
-): boolean {
-  return showUpdateDetails && (state?.releaseNotes.length ?? 0) > 0;
-}
-
 function handleSidebarUpdateReleaseNotesPopoverOpenChange(
   _open: boolean,
   details: Pick<SidebarUpdatePopoverChangeDetails, "reason" | "cancel">,
@@ -368,8 +361,11 @@ function SidebarUpdateControl() {
         ? isDesktopUpdateButtonDisabled(state)
         : !canCheckForUpdate(state);
   const isInteractionDisabled = disabled || isActionPending || isRunningEverything;
-  const showReleaseNotesPopover =
-    !isRunningEverything && shouldUseSidebarUpdateReleaseNotesPopover(showUpdateDetails, state);
+  const releaseNotes =
+    showUpdateDetails && state?.releaseNotes.length ? (
+      <SidebarUpdateReleaseNotes shell={window.desktopBridge} state={state} />
+    ) : null;
+  const showReleaseNotesPopover = !isRunningEverything && releaseNotes !== null;
 
   const [releaseNotesOpen, setReleaseNotesOpen] = useState(false);
   const [releaseNotesTriggerFocusVisible, setReleaseNotesTriggerFocusVisible] = useState(false);
@@ -551,6 +547,7 @@ function SidebarUpdateControl() {
             run={run}
             current={everything.machines}
             local={local}
+            releaseNotes={local?.status === "downloading" ? releaseNotes : null}
             icon={statusIcon}
             {...(run.localVersion === null &&
             action === "install" &&
@@ -680,7 +677,7 @@ function SidebarUpdateControl() {
                 </TooltipPopup>
               ) : null}
             </Tooltip>
-            {showReleaseNotesPopover && state ? (
+            {showReleaseNotesPopover ? (
               <PopoverPopup
                 align="center"
                 aria-label={gt`Update release notes`}
@@ -697,7 +694,7 @@ function SidebarUpdateControl() {
                 side="top"
                 tooltipStyle
               >
-                <SidebarUpdateReleaseNotes shell={window.desktopBridge} state={state} />
+                {releaseNotes}
               </PopoverPopup>
             ) : null}
           </Popover>

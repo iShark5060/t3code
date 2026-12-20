@@ -68,7 +68,11 @@ export function AppRouteModal({
     () =>
       router.subscribe("onBeforeLoad", ({ pathChanged }) => {
         const focused = document.activeElement;
-        if (pathChanged && focused?.matches("input, textarea, [contenteditable]")) {
+        // Clearing a search target from the URL can fire after the next page has focused its filter.
+        if (
+          pathChanged &&
+          focused?.matches("input:not([data-settings-page-search]), textarea, [contenteditable]")
+        ) {
           blurFocusedWithin(popupRef.current);
         }
       }),
@@ -103,6 +107,16 @@ export function AppRouteModal({
           !popupRef.current?.contains(target)
         ) {
           return eventDetails.cancel();
+        }
+        if (
+          eventDetails.reason === "escape-key" &&
+          target instanceof HTMLInputElement &&
+          target.value === "" &&
+          target.getAttribute("role") === "searchbox"
+        ) {
+          eventDetails.cancel();
+          popupRef.current?.focus({ preventScroll: true });
+          return;
         }
         if (eventDetails.reason === "escape-key" && onEscapeBack) {
           eventDetails.cancel();

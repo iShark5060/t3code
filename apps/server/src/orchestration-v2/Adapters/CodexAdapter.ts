@@ -431,7 +431,7 @@ function toProtocolError(
 }
 
 const CODEX_THREAD_IN_USE_MESSAGE =
-  "This conversation is open in another Codex client, such as the Codex app, the Codex CLI, or an IDE extension. Codex lets one client write to a conversation at a time. Quit that client, then send your message again.";
+  "This conversation is open in another Codex client. Your message hasn’t been sent. Quit the other client, then choose Resume to send it here.";
 
 const isCodexAppServerRequestError = Schema.is(CodexErrors.CodexAppServerRequestError);
 
@@ -1776,6 +1776,7 @@ interface DeferredCodexRootTerminal {
 }
 
 interface CodexSubagentThreadContext {
+  readonly resumableChild: boolean;
   parentContext: ActiveCodexTurnContext;
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly childThread: OrchestrationV2AppThread;
@@ -4290,6 +4291,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             yield* emitProviderEvent({
               type: "provider_thread.updated",
               driver: CODEX_PROVIDER,
+              ...(subagent.resumableChild && { resumableChild: true }),
               providerThread: {
                 ...subagent.providerThread,
                 status: "active",
@@ -4426,6 +4428,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             readonly reasoningEffort?: string | null | undefined;
             readonly ordinal: number;
             readonly emitInitialPrompt: boolean;
+            readonly resumableChild: boolean;
             readonly resumed?: boolean;
           }) {
             const registeredSubagents = yield* Ref.get(subagentThreads);
@@ -4535,6 +4538,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             });
             const subagent = {
               parentContext: input.context,
+              resumableChild: input.resumableChild,
               providerThread,
               childThread,
               subagentNodeId,
@@ -4744,6 +4748,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 reasoningEffort: input.item.reasoningEffort,
                 ordinal: index + 1,
                 emitInitialPrompt: true,
+                resumableChild: false,
               });
             }
           });
@@ -4782,6 +4787,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 model: null,
                 ordinal,
                 emitInitialPrompt: false,
+                resumableChild: true,
                 resumed,
               });
               return;
@@ -8647,6 +8653,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 yield* emitProviderEvent({
                   type: "provider_thread.updated",
                   driver: CODEX_PROVIDER,
+                  ...(input.context.subagent.resumableChild && { resumableChild: true }),
                   providerThread: {
                     ...input.context.providerThread,
                     status: "idle",
@@ -10184,11 +10191,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               ...(yield* Ref.get(activeTurns)).values(),
               ...(yield* Ref.get(settledTurns)).values(),
             ];
-            const roots = contexts.filter(
-              (context) => context.providerThread.id === providerThread.id,
-            );
             for (const context of contexts) {
-              if (!roots.some((root) => context === root || isDescendantCodexTurn(context, root)))
+              // A child's own turn can leave both maps before a nested worker finishes.
+              if (
+                context.providerThread.id !== providerThread.id &&
+                !isSubagentOfProviderThread(context, providerThread.id)
+              )
                 continue;
               if (yield* turnHasRetainedBackgroundWork(context.nativeTurnId)) return true;
               if (
@@ -10196,6 +10204,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 (yield* Ref.get(activeTurns)).has(context.nativeTurnId)
               )
                 return true;
+            }
+            const nativeId = providerThread.nativeThreadRef?.nativeId;
+            if (
+              nativeId != null &&
+              client.windowsShellThreads !== undefined &&
+              (yield* Ref.get(subagentThreads)).get(nativeId)?.resumableChild
+            ) {
+              return (yield* client.windowsShellThreads).includes(nativeId);
             }
             return false;
           }),

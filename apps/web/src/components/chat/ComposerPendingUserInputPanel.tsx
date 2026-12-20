@@ -43,6 +43,7 @@ interface PendingUserInputPanelProps {
   /** False when the option could not be taken; the panel then neither selects nor advances. */
   onToggleOption: (questionId: string, optionValue: string) => boolean;
   onAdvance: () => void;
+  onReveal?: (() => void) | undefined;
   onDismiss: (requestId: RuntimeRequestId) => void;
 }
 
@@ -56,6 +57,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
   questionIndex,
   onToggleOption,
   onAdvance,
+  onReveal,
   onDismiss,
 }: PendingUserInputPanelProps) {
   if (pendingUserInputs.length === 0) return null;
@@ -74,6 +76,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
       questionIndex={questionIndex}
       onToggleOption={onToggleOption}
       onAdvance={onAdvance}
+      onReveal={onReveal}
       onDismiss={onDismiss}
     />
   );
@@ -89,6 +92,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   questionIndex,
   onToggleOption,
   onAdvance,
+  onReveal,
   onDismiss,
 }: {
   prompt: PendingUserInput;
@@ -100,6 +104,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   questionIndex: number;
   onToggleOption: (questionId: string, optionValue: string) => boolean;
   onAdvance: () => void;
+  onReveal?: (() => void) | undefined;
   onDismiss: (requestId: RuntimeRequestId) => void;
 }) {
   const gt = useGT();
@@ -124,7 +129,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     (option) =>
       !customAnswerActive && progress.selectedOptionValues.includes(option.value ?? option.label),
   );
-  const isCollapsed = collapsedQuestionId !== null && collapsedQuestionId === activeQuestion?.id;
+  const isCollapsed =
+    !!onReveal || (collapsedQuestionId !== null && collapsedQuestionId === activeQuestion?.id);
 
   if (
     optimisticSingleSelect &&
@@ -252,6 +258,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       open={!isCollapsed}
       data-pending-user-input-options={shortcutOptionCount > 0 ? shortcutOptionCount : undefined}
       onOpenChange={(open) => {
+        if (open) onReveal?.();
         setCollapsedQuestionId(open ? null : activeQuestion.id);
       }}
     >
@@ -262,6 +269,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
             ? gt`Show the question and its options`
             : gt`Hide the question and its options`
         }
+        // Keep blur from expanding the held question before the click toggles it.
+        onMouseDown={onReveal ? (event) => event.preventDefault() : undefined}
         data-pending-user-input-toggle={isCollapsed ? "collapsed" : "expanded"}
         className="px-4 py-1.5"
       >

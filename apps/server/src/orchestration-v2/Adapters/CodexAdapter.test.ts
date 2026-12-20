@@ -4431,6 +4431,17 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
       expectedCode: "invalid_encrypted_content",
       expectedMessage: "encrypted conversation history",
     },
+    {
+      name: "image-count-limit",
+      error: {
+        message:
+          '{"error":{"message":"Exceeded maximum number of images (50) allowed in the request.","type":"invalid_request_error","param":"input","code":null}}',
+        codexErrorInfo: "other",
+      },
+      expectedClass: "provider_error" as const,
+      expectedCode: "image_count_exceeded",
+      expectedMessage: "fresh session",
+    },
   ])("classifies terminal Codex failure ($name)", (testCase) =>
     Effect.gen(function* () {
       const { thread } = yield* openCodexHarness({
@@ -6219,8 +6230,17 @@ describe("CodexAdapter subagents, rollback, fork & unconfirmed Stop", () => {
         assert.include(continuationRequests[0]?.detail, "NATIVE_CHILD_DONE");
         assert.equal(continuationRequests[0]?.delivery, "message_text");
         const pending = harness.session.hasPendingBackgroundWork!;
+        const child = harness
+          .eventsOf("provider_thread.updated")
+          .find((event) => event.resumableChild && event.providerThread.status === "idle");
+        assert.equal(child?.providerThread.nativeThreadRef?.nativeId, childThreadId);
+        const childPending = harness.session.hasPendingBackgroundWorkForThread!(
+          child!.providerThread,
+        );
+        assert.isTrue(yield* childPending);
         assert.isTrue(yield* pending);
         yield* Ref.set(workers, []);
+        assert.isFalse(yield* childPending);
         assert.isFalse(yield* pending);
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );

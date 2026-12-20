@@ -19,6 +19,7 @@ import * as WorkflowAgentThreads from "../workflows/WorkflowAgentThreads.ts";
 import { WorkflowAgents } from "../workflows/WorkflowAgents.ts";
 import { WorkflowForge, unavailable as unavailableForge } from "../workflows/WorkflowForge.ts";
 import * as ThreadIssueService from "./ThreadIssueService.ts";
+import { makeRun, runEvent, turnItemUpdatedEvent } from "../../testkit/PersistenceFixtures.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -5615,6 +5616,9 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
     "archive",
     "stop",
     "manual-snooze",
+    "wake-same-limit",
+    "wake-new-work",
+    "wake-other-provider",
     "auto-settle",
     "auto-settle-disabled",
   ] as const)("guards a scheduled usage-limit continuation against %s", (scenario) =>
@@ -5801,6 +5805,55 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         armedShell = (yield* orchestrator.getShellSnapshot()).threads.find(
           (thread) => thread.id === threadId,
         )!;
+      }
+      if (scenario.startsWith("wake-")) {
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`recovery:opt-out:${scenario}`),
+          threadId,
+          limitRecovery: { runId: run.id, resetAt, autoResume: false },
+        });
+        const instanceId =
+          scenario === "wake-other-provider" ? alternateInstanceId : run.providerInstanceId;
+        const next = makeRun(threadId, RunId.make(`next:${scenario}`), now, {
+          ordinal: run.ordinal + 1,
+          providerInstanceId: instanceId,
+          modelSelection: { ...modelSelection, instanceId },
+          rootNodeId: NodeId.make(`next:${scenario}`),
+          status: "failed",
+          completedAt: now,
+          ...(scenario === "wake-new-work" ? {} : { workStartedAt: run.requestedAt }),
+        });
+        const error = (yield* orchestrator.getThreadProjection(threadId)).turnItems.find(
+          (item) => item.type === "error",
+        );
+        assert(error?.type === "error");
+        yield* events.write({
+          events: [
+            runEvent(`next-run:${scenario}`, "run.created", next),
+            turnItemUpdatedEvent(`next-error:${scenario}`, {
+              ...error,
+              id: TurnItemId.make(`next-error:${scenario}`),
+              ordinal: 3,
+              runId: next.id,
+              nodeId: next.rootNodeId,
+              failure: { ...error.failure, resetAt },
+            }),
+          ],
+        });
+        yield* orchestrator.autoArmLimitRecovery({
+          commandId: CommandId.make(`recovery:rearm:${scenario}`),
+          threadId,
+          limitRecovery: { runId: next.id, resetAt, autoResume: true },
+        });
+        assert.deepInclude(
+          (yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery,
+          {
+            runId: next.id,
+            autoResume: scenario !== "wake-same-limit",
+          },
+        );
+        return;
       }
       if (scenario === "manual-snooze") {
         yield* orchestrator.dispatch({

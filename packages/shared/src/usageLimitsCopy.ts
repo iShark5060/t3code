@@ -93,7 +93,8 @@ export function collectLimitNotices(
       if (
         !limits ||
         (limits.unavailable?.reason === "unsupported" &&
-          (!limits.unavailable.message || limits.externalUsage)) ||
+          (!limits.unavailable.message ||
+            (limits.externalUsage && provider.auth.status !== "unauthenticated"))) ||
         (!limits.unavailable && !limits.needsUsageAccess && limits.windows.length === 0)
       ) {
         continue;

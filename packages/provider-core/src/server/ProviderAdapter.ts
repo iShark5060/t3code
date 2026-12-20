@@ -149,6 +149,8 @@ export const ProviderAdapterEvent = Schema.Union([
     type: Schema.Literal("provider_thread.updated"),
     driver: ProviderDriverKind,
     providerThread: OrchestrationV2ProviderThread,
+    /** A native child the provider can reload for a follow-up while its parent stays live. */
+    resumableChild: Schema.optional(Schema.Literal(true)),
     /** Work remaining at this point in the event stream, including native continuations. */
     pendingBackgroundWork: Schema.optional(Schema.Boolean),
     /** A roster snapshot does not claim ownership of the app thread. */
