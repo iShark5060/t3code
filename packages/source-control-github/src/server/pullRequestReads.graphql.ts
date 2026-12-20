@@ -305,6 +305,9 @@ export interface PullRequestCoreFieldsLabelsNodesLabel extends Schema.Struct.Typ
 
 /** The connection type for Label. */
 export const PullRequestCoreFieldsLabelsLabelConnection = Schema.Struct({
+  pageInfo: Schema.Struct({
+    hasNextPage: Schema.Boolean,
+  }),
   /** A list of nodes. */
   nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PullRequestCoreFieldsLabelsNodesLabel)))
 })

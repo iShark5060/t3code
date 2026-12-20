@@ -222,6 +222,7 @@ export const ClaudeSdkFrames = {
       readonly modelUsage?: SDKResultMessage["modelUsage"];
       readonly userMessageUuid?: string;
       readonly localCommand?: string;
+      readonly durationApiMs?: number;
       readonly totalCostUsd?: number;
     } = {},
   ): SDKMessage =>
@@ -229,7 +230,7 @@ export const ClaudeSdkFrames = {
       type: "result",
       subtype: o.subtype ?? "success",
       duration_ms: 10,
-      duration_api_ms: 10,
+      duration_api_ms: o.durationApiMs ?? 10,
       is_error: o.isError ?? false,
       num_turns: o.numTurns ?? 1,
       result: o.result ?? "Done.",

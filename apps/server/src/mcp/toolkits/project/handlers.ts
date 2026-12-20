@@ -27,6 +27,7 @@ import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
+import * as HandoffGit from "../../../peer/handoff/HandoffGit.ts";
 import { resolveTarget } from "../../../pullRequest/pullRequestTarget.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
@@ -812,6 +813,34 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         return group === undefined ? launched : { ...launched, group };
       }).pipe(Effect.orElseSucceed(() => launched)),
   ),
+  t3_handoff_branch_check: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      if (scope.client?.linked !== true)
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Only a linked environment moving a thread here can check its branch.",
+        });
+      const projects = yield* access;
+      const project = yield* projects
+        .getById(input.projectId)
+        .pipe(Effect.mapError(unavailable), Effect.map(Option.getOrUndefined));
+      if (project === undefined)
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "The project was not found.",
+        });
+      const git = yield* HandoffGit.HandoffGit;
+      return yield* git
+        .branchState({ repoRoot: project.workspaceRoot, branch: input.branch })
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
+          ),
+        );
+    }),
+  ),
   t3_thread_import: McpToolAccess.startsThreads(
     (input) => input,
     (input, { runtimeMode, interactionMode, linkOrigin }) =>
@@ -993,6 +1022,15 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             code: "invalid_request",
             message:
               "Creating a project does not set its default model; set defaultModelSelection afterwards with t3_project_update.",
+          });
+        // A linked worktree of a project's repository belongs under that project.
+        const owner = yield* projects
+          .linkedWorktreeOwner(workspaceRoot)
+          .pipe(Effect.mapError(unavailable));
+        if (Option.isSome(owner))
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `This folder is a git worktree of project "${owner.value.title}" (${owner.value.id}). No project was created. Start work there with t3_thread_launch, projectId "${owner.value.id}" and workspaceStrategy {type: "existing_worktree", worktreePath}.`,
           });
         const commandId = yield* newCommandId();
         const created = yield* projects

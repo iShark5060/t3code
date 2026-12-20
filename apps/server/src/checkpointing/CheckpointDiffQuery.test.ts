@@ -20,7 +20,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
-import { checkpointRefForScopeOrdinal } from "../orchestration-v2/CheckpointService.ts";
+import {
+  checkpointRefForScopeOrdinal,
+  checkpointStartRefForScopeOrdinal,
+} from "../orchestration-v2/CheckpointService.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -103,6 +106,7 @@ function layerProjectionRuntime() {
 function queryLayer(input: {
   readonly diffCheckpoints?: CheckpointStore.CheckpointStore["Service"]["diffCheckpoints"];
   readonly authoredPaths?: ReadonlySet<string>;
+  readonly hasStartRef?: boolean;
 }) {
   const baseLayer = layerProjectionRuntime();
   return Layer.merge(
@@ -113,6 +117,8 @@ function queryLayer(input: {
           baseLayer,
           checkpointStoreTestLayer({
             diffCheckpoints: input.diffCheckpoints ?? (() => Effect.succeed("diff")),
+            hasCheckpointRef: ({ checkpointRef }) =>
+              Effect.succeed(input.hasStartRef === true && checkpointRef.includes("/start-")),
             listAuthoredPaths: () => Effect.succeed(input.authoredPaths ?? null),
           }),
         ),
@@ -204,6 +210,46 @@ function makeStoppedRunSeed(stoppedRunCheckpoint: boolean): SeedCheckpointThread
     ],
   };
 }
+
+it.effect("diffs a single turn from its start snapshot when one exists", () => {
+  const calls: Array<CheckpointStore.DiffCheckpointsInput> = [];
+  const layer = queryLayer({
+    diffCheckpoints: (input) =>
+      Effect.sync(() => {
+        calls.push(input);
+        return "diff --git a/file b/file";
+      }),
+    hasStartRef: true,
+  });
+
+  return Effect.gen(function* () {
+    yield* seedCheckpointThread(defaultSeed());
+    const query = yield* CheckpointDiffQuery.CheckpointDiffQuery;
+    const singleTurn = yield* query.getTurnDiff({ threadId, fromTurnCount: 1, toTurnCount: 2 });
+    const fullThread = yield* query.getFullThreadDiff({ threadId, toTurnCount: 2 });
+    const startRef = yield* checkpointStartRefForScopeOrdinal({
+      scopeId: secondScopeId,
+      ordinalWithinScope: 1,
+    });
+    const threadBaseline = yield* checkpointRefForScopeOrdinal({
+      scopeId: firstScopeId,
+      ordinalWithinScope: 0,
+    });
+
+    assert.strictEqual(singleTurn.diff, "diff --git a/file b/file");
+    assert.strictEqual(fullThread.diff, "diff --git a/file b/file");
+    assert.deepEqual(
+      calls.map((input) => ({
+        from: input.fromCheckpointRef,
+        to: input.toCheckpointRef,
+      })),
+      [
+        { from: startRef, to: secondRef },
+        { from: threadBaseline, to: secondRef },
+      ],
+    );
+  }).pipe(Effect.provide(layer));
+});
 
 it.effect.each([false, true])(
   "diffs a stopped run and the turn after it from their checkpoints (stopped run captured: %s)",

@@ -283,13 +283,15 @@ function onlyOpenStatsChanged(
 }
 
 function cachedThreadState(value: EnvironmentThreadState): EnvironmentThreadState {
+  const status =
+    value.status === "deleted" || (value.status === "live" && Option.isSome(value.data))
+      ? value.status
+      : statusWithoutLiveData(value.data);
   return {
     ...value,
     data: Option.map(value.data, restoreCachedProjectionVisibility),
-    status:
-      value.status === "deleted" || (value.status === "live" && Option.isSome(value.data))
-        ? value.status
-        : statusWithoutLiveData(value.data),
+    status,
+    resuming: status === "live",
     error: Option.none(),
     history: { ...value.history, loading: false, error: null },
   };
@@ -1096,9 +1098,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       yield* SubscriptionRef.updateSome(state, (current) =>
         Option.isSome(current.data) &&
         current.status !== "deleted" &&
-        current.status !== "live" &&
-        Option.isNone(current.error)
-          ? Option.some({ ...current, status: "live" as const })
+        Option.isNone(current.error) &&
+        (current.status !== "live" || current.resuming === true)
+          ? Option.some({ ...current, status: "live" as const, resuming: false })
           : Option.none(),
       );
       return;

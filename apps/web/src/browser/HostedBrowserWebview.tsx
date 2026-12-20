@@ -1,12 +1,17 @@
 import type {
+  DesktopPreviewAuthChallenge,
   DesktopPreviewColorScheme,
+  DesktopPreviewDialog,
   PreviewViewportSetting,
   ScopedThreadRef,
 } from "@t3tools/contracts";
+import { T, useGT } from "gt-react";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { previewBridge } from "~/components/preview/previewBridge";
+import { Button } from "~/components/ui/button";
+import { Input } from "~/components/ui/input";
 import {
   preventThumbButtonFocus,
   takeThumbButtonNavigation,
@@ -115,7 +120,10 @@ export function HostedBrowserWebview(props: {
   );
   const recordingActive = useActiveBrowserRecordingTabIds().has(runtimeTabId);
   usePreviewBridge({ threadRef, tabId, runtimeTabId, serverDriven });
-  const viewerSize = useThreadPreviewState(threadRef).desktopByTabId[tabId]?.viewerSize ?? null;
+  const desktopState = useThreadPreviewState(threadRef).desktopByTabId[tabId];
+  const viewerSize = desktopState?.viewerSize ?? null;
+  const authChallenge = desktopState?.authChallenge;
+  const pageDialog = desktopState?.dialog;
 
   const serverColorScheme = serverRendering?.colorScheme;
   const serverZoomFactor = serverRendering?.zoomFactor;
@@ -152,7 +160,7 @@ export function HostedBrowserWebview(props: {
   const [recoverySrc, setRecoverySrc] = useState(initialSrc);
   const active = presentation.visible && presentation.rect !== null;
   const shown = active || pictureInPicture;
-  const reportedShown = useEffectEvent(() => serverDriven && shown);
+  const reportedShown = useEffectEvent(() => shown);
   const remountCrashedWebview = useEffectEvent(() => {
     setRecoverySrc(initialUrl ?? initialSrc);
     setWebviewGeneration((generation) => generation + 1);
@@ -330,10 +338,10 @@ export function HostedBrowserWebview(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Report the mounted webview's visibility to the desktop host.
   useEffect(() => {
     const bridge = window.desktopBridge?.preview;
-    if (!clientSettingsHydrated || !bridge || !serverDriven) return;
+    if (!clientSettingsHydrated || !bridge) return;
     withDesktopTab(runtimeTabId, () => bridge.setShown(runtimeTabId, shown));
     return () => withDesktopTab(runtimeTabId, () => bridge.setShown(runtimeTabId, false));
-  }, [clientSettingsHydrated, runtimeTabId, serverDriven, shown]);
+  }, [clientSettingsHydrated, runtimeTabId, shown]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a guest outside the panel, hidden or in picture-in-picture, enters the host's top layer on HTML fullscreen and covers the app, so the host exits it
   useEffect(() => {
@@ -493,6 +501,97 @@ export function HostedBrowserWebview(props: {
             ) : null}
           </>
         ) : null}
+      </div>
+      {active && pageDialog ? (
+        <DesktopPageDialog
+          key={pageDialog.id}
+          dialog={pageDialog}
+          answer={(accept) => void previewBridge?.answerDialog(runtimeTabId, pageDialog.id, accept)}
+        />
+      ) : null}
+      {active && authChallenge ? (
+        <DesktopAuthPrompt
+          key={authChallenge.id}
+          challenge={authChallenge}
+          respond={(credentials) =>
+            void previewBridge?.respondToAuth(runtimeTabId, authChallenge.id, credentials)
+          }
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/** The desktop counterpart of the server browser's HTTP sign-in card. */
+function DesktopAuthPrompt(props: {
+  readonly challenge: DesktopPreviewAuthChallenge;
+  readonly respond: (
+    credentials: { readonly username: string; readonly password: string } | null,
+  ) => void;
+}) {
+  const gt = useGT();
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  return (
+    <form
+      className="absolute inset-x-2 top-2 z-50 flex flex-col gap-2 rounded-lg border border-border bg-background p-3 shadow-lg"
+      role="dialog"
+      aria-label={gt`Browser dialog`}
+      onSubmit={(event) => {
+        event.preventDefault();
+        props.respond({ username, password });
+      }}
+    >
+      <p className="break-words text-sm">{props.challenge.message}</p>
+      <Input
+        autoFocus
+        aria-label={gt`Username`}
+        placeholder={gt`Username`}
+        autoComplete="off"
+        value={username}
+        onChange={(event) => setUsername(event.target.value)}
+      />
+      <Input
+        aria-label={gt`Password`}
+        placeholder={gt`Password`}
+        type="password"
+        autoComplete="off"
+        value={password}
+        onChange={(event) => setPassword(event.target.value)}
+      />
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="outline" size="sm" onClick={() => props.respond(null)}>
+          <T>Dismiss</T>
+        </Button>
+        <Button type="submit" size="sm">
+          <T>Accept</T>
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function DesktopPageDialog(props: {
+  readonly dialog: DesktopPreviewDialog;
+  readonly answer: (accept: boolean) => void;
+}) {
+  const gt = useGT();
+  return (
+    <div
+      className="absolute inset-x-2 top-2 z-50 flex flex-col gap-2 rounded-lg border border-border bg-background p-3 shadow-lg"
+      role="dialog"
+      aria-label={gt`Browser dialog`}
+    >
+      <p className="break-words text-sm">{props.dialog.message}</p>
+      <div className="flex justify-end gap-2">
+        {props.dialog.type === "alert" ? null : (
+          <Button type="button" variant="outline" size="sm" onClick={() => props.answer(false)}>
+            <T>Dismiss</T>
+          </Button>
+        )}
+        <Button type="button" size="sm" onClick={() => props.answer(true)}>
+          <T>Accept</T>
+        </Button>
       </div>
     </div>
   );

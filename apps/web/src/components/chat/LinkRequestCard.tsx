@@ -14,6 +14,7 @@ import {
   staleLinkChoices,
   linkRequestTarget,
   linkRequestTargetName,
+  originOf,
   rankMachinesByHint,
 } from "@t3tools/client-runtime/link-request";
 import {
@@ -259,15 +260,18 @@ function LinkRequestDialog(props: {
   if (stale.pasteChosen) setManualFor(null);
   const canMint = pairing.kind === "mint";
   const waiting = pairing.kind === "checking" || pairing.kind === "unavailable" ? pairing : null;
-  // An address the agent gave is already filled in; only one the user must type is asked for.
-  const asksAddress = needsAddress && item.url === undefined;
+  // An address the agent gave is already filled in; the user is asked only for a missing or unusable one.
+  const asksAddress =
+    needsAddress && (item.url === undefined || originOf(item.url.trim()) === undefined);
   const useExisting = target.kind === "machine" && target.linked;
   // A named machine with an address it answers at has nothing to choose before access.
   const steps: ReadonlyArray<LinkStep> =
     pickMachine || asksAddress ? ["machine", "access"] : ["access"];
   const current: LinkStep = steps.includes(step) ? step : "access";
-  const machineReady =
-    target.kind !== "none" && (useExisting || !needsAddress || address.trim().length > 0);
+  // The server links only an http or https address; say so here, before the user fetches a code.
+  const addressValid = originOf(address.trim()) !== undefined;
+  const addressInvalid = address.trim().length > 0 && !addressValid;
+  const machineReady = target.kind !== "none" && (useExisting || !needsAddress || addressValid);
   const ready = machineReady && (useExisting || canMint || pairingCode.trim().length > 0);
 
   const reset = () => {
@@ -408,7 +412,13 @@ function LinkRequestDialog(props: {
                       disabled={busy}
                       nativeInput
                       spellCheck={false}
+                      aria-invalid={addressInvalid || undefined}
                     />
+                    {addressInvalid ? (
+                      <span className="block text-xs text-destructive">
+                        <T>That address is not an http or https address.</T>
+                      </span>
+                    ) : null}
                     {target.kind === "machine" ? (
                       <span className="block text-xs text-muted-foreground">
                         {unnamed ? (

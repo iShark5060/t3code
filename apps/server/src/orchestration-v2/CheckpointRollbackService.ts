@@ -682,20 +682,27 @@ export const layer: Layer.Layer<
       const staleScopeCheckpoints = committed.staleCheckpoints.filter(
         (stale) => stale.scopeId === scope.id && stale.status !== "missing",
       );
-      if (staleScopeCheckpoints.length > 0) {
-        yield* checkpoints.deleteStaleRefs({ scope, checkpoints: staleScopeCheckpoints }).pipe(
-          Effect.catch((cause) =>
-            Effect.logWarning("Edit from here kept stale checkpoint refs", {
-              threadId: input.threadId,
-              cause,
-            }),
-          ),
-        );
+      const rolledBackOrdinals = committed.runsToRollback.map((run) => run.ordinal);
+      if (staleScopeCheckpoints.length > 0 || rolledBackOrdinals.length > 0) {
+        yield* checkpoints
+          .deleteStaleRefs({
+            scope,
+            checkpoints: staleScopeCheckpoints,
+            staleOrdinals: rolledBackOrdinals,
+          })
+          .pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Edit from here kept stale checkpoint refs", {
+                threadId: input.threadId,
+                cause,
+              }),
+            ),
+          );
       }
       yield* checkpoints.discardRepositorySnapshots({
         rootScope: scope,
         thread: committed.thread,
-        ordinals: committed.runsToRollback.map((run) => run.ordinal),
+        ordinals: rolledBackOrdinals,
       });
     }, Effect.scoped);
 

@@ -155,6 +155,7 @@ export function cursorMcpServers(
       url: session.endpoint,
       headers: {
         Authorization: session.authorizationHeader,
+        [McpProviderSession.MCP_TOOL_EXPOSURE_HEADER]: "deferred-proxy",
       },
     },
   };
@@ -952,8 +953,10 @@ interface ActiveCursorTurn {
   /** The agent's latest turn ended and no new work has started since. */
   turnEnded: boolean;
   readonly session: CursorAgentSdk.CursorAgentSdkSession;
-  /** What Cursor billed for this run, summed over its turn-ended updates. */
+  /** What Cursor billed for this run: its turn-ended updates summed, then the run result's total. */
   usage: CursorTurnUsage | undefined;
+  /** The model the SDK ran this turn on; absent while running and when Cursor picked it. */
+  model: string | undefined;
 }
 
 type CursorTurnUsage = NonNullable<Extract<InteractionUpdate, { type: "turn-ended" }>["usage"]>;
@@ -2568,6 +2571,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           status: input.status,
           startedAt: input.context.startedAt,
           completedAt: input.completedAt,
+          ...(input.context.model === undefined ? {} : { model: input.context.model }),
           ...(input.tokenUsage === undefined ? {} : { tokenUsage: input.tokenUsage }),
           ...(input.promptDropped === true ? { promptDropped: true as const } : {}),
           ...(input.completedAt === null || input.context.usage === undefined
@@ -2584,6 +2588,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   ...(input.context.usage.reasoningTokens === undefined
                     ? {}
                     : { reasoningTokens: input.context.usage.reasoningTokens }),
+                  ...(input.context.model === undefined ? {} : { models: [input.context.model] }),
                   hasSubagents: input.context.subagents.size > 0,
                 },
               }),
@@ -2840,6 +2845,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               options,
               threadId: openInput.threadId,
               providerSessionId: input.providerSessionId,
+              env: adapterOptions.environment,
             })
             .pipe(
               // The SDK session lives until this session closes it, not until the caller's scope ends.
@@ -3056,6 +3062,15 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             const pendingUpdates: Array<InteractionUpdate> = [];
             let context: ActiveCursorTurn | null = null;
             let starting = true;
+            const signInNoticeServers = new Set<string>();
+            const onMcpSignInNeeded = (server: string) => {
+              if (context === null || signInNoticeServers.has(server)) return Effect.void;
+              signInNoticeServers.add(server);
+              return emitNotice(
+                context,
+                `The ${server} MCP server needs a sign-in, so Grok Build runs without it. Enable Settings → Labs → MCP gateway so T3 Code can sign in for Grok Build.`,
+              );
+            };
             // The message depends on which servers run, so a retry without blocked servers rebuilds it.
             const sendWithout = Effect.fnUntraced(function* (blocked: ReadonlySet<string>) {
               const mcpServers = blocked.has(T3_MCP_SERVER)
@@ -3124,6 +3139,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   },
                   onBackgroundShell: (shell) => onBackgroundShell(turnInput, shell),
                   onStartupPhase: (phase) => (starting ? emitStartupPhase(phase) : Effect.void),
+                  onMcpSignInNeeded,
                 })
                 .pipe(Effect.mapError(classifyCursorModelRejection(turnInput.modelSelection)));
               return {
@@ -3229,6 +3245,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               turnEnded: false,
               session: agent.session,
               usage: undefined,
+              model: undefined,
             };
             yield* Ref.set(activeTurn, context);
             latestRunId = turnInput.runId;
@@ -3286,6 +3303,12 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                     );
                   }
                   if (context !== null) {
+                    // "default" is the SDK's name for letting Cursor pick, not a model.
+                    if (result.model !== undefined && result.model.id !== "default") {
+                      context.model = result.model.id;
+                    }
+                    // The result also counts the model calls of a turn that never ended.
+                    context.usage = result.usage ?? context.usage;
                     const transportFailure = context.assistantReply.failure;
                     const status =
                       transportFailure === undefined ? terminalStatus(context, result) : "failed";

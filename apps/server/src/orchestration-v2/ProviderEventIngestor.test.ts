@@ -10,12 +10,17 @@ import {
   ProviderSessionId,
   RunId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2PlanArtifact,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
+import { toolOutputImages } from "@t3tools/shared/toolOutput";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -49,7 +54,7 @@ const layer = (() => {
     ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer)),
   ).pipe(Layer.provide(database));
   const git = GitVcsDriver.layer.pipe(
-    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "ingest-plan-" })),
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "ingest-plan-" })),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
   return ProviderEventIngestor.layer.pipe(
@@ -127,6 +132,96 @@ describe("ProviderEventIngestor plan updates", () => {
       yield* createThread;
       assert.equal(yield* reportedBy(laterRunId), laterRunId);
       assert.equal(yield* reportedBy(originRunId), originRunId);
+    }).pipe(Effect.provide(layer)),
+  );
+});
+
+describe("ProviderEventIngestor tool image bytes", () => {
+  it.effect("stores served tool image bytes as attachment files, not in SQLite", () =>
+    Effect.gen(function* () {
+      yield* createThread;
+      const now = yield* DateTime.now;
+      const eventStore = yield* EventStore.EventStoreV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: instanceId,
+        threadId,
+      });
+      const readBase64 = Buffer.alloc(30_000, 7).toString("base64");
+      const screenshotBase64 = Buffer.alloc(20_000, 9).toString("base64");
+      const item = (id: string, toolName: string, output: unknown): OrchestrationV2TurnItem => ({
+        id: TurnItemId.make(id),
+        threadId,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "completed",
+        title: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "dynamic_tool",
+        toolName,
+        input: {},
+        output,
+      });
+      const readItem = item("read-image", "Read", {
+        type: "image",
+        file: { base64: readBase64, type: "image/png", originalSize: 30_000 },
+      });
+      const screenshot = item("screenshot", "mcp__t3-code__device_screenshot", {
+        content: [
+          {
+            type: "image",
+            source: { type: "base64", media_type: "image/png", data: screenshotBase64 },
+          },
+        ],
+      });
+
+      for (const turnItem of [readItem, screenshot]) {
+        yield* ingestor.ingestNormalized({
+          providerSessionId,
+          providerInstanceId: instanceId,
+          threadId,
+          event: { type: "turn_item.updated", driver: ProviderDriverKind.make("acp"), turnItem },
+        });
+      }
+
+      const storedEvents = yield* eventStore
+        .read({ threadId, eventType: "turn-item.updated" })
+        .pipe(Stream.runCollect);
+      const storedJson = JSON.stringify(Array.from(storedEvents, (stored) => stored.event));
+      const projectedRead = yield* projectionStore.getTurnItem({
+        threadId,
+        itemId: readItem.id,
+      });
+      const projectedScreenshot = yield* projectionStore.getTurnItem({
+        threadId,
+        itemId: screenshot.id,
+      });
+
+      assert.equal(storedJson.includes(readBase64), false);
+      assert.equal(storedJson.includes(screenshotBase64), false);
+      assert.deepEqual(projectedRead?.type === "dynamic_tool" ? projectedRead.output : null, {
+        type: "image",
+        file: { type: "image/png", originalSize: 30_000, sizeBytes: 30_000 },
+      });
+      const [stored] = toolOutputImages(
+        projectedScreenshot?.type === "dynamic_tool" ? projectedScreenshot.output : null,
+      );
+      assert.equal(stored?.data, undefined);
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const storedBytes = yield* fs.readFile(
+        `${config.attachmentsDir}/${stored?.attachmentId ?? "missing"}.png`,
+      );
+      assert.equal(Buffer.from(storedBytes).toString("base64"), screenshotBase64);
     }).pipe(Effect.provide(layer)),
   );
 });

@@ -55,6 +55,7 @@ import {
   PULL_REQUEST_WATCH_NO_CHECKS_MS,
   pullRequestWatchEndMessage,
   pullRequestWatchMessage,
+  type PullRequestWatchRemarkScope,
 } from "./pullRequestWatch.ts";
 
 /**
@@ -140,6 +141,8 @@ interface LastRead {
   readonly inFlight: boolean;
   readonly pendingChecks?: string;
   readonly remarksComplete: boolean;
+  /** The host could not list every review thread, so only top-level remarks were read. */
+  readonly inlineUnread: boolean;
   readonly watches: ReadonlySet<string>;
   readonly status: string | null;
   readonly remarks: string | null;
@@ -244,7 +247,7 @@ function planRead(
   const activity =
     last.remarks !== fingerprint.remarks ||
     !last.remarksComplete ||
-    now - last.at >= FINGERPRINT_REREAD_MS;
+    now - last.at >= (last.inlineUnread ? QUIET_REREAD_MS : FINGERPRINT_REREAD_MS);
   return {
     detail:
       activity ||
@@ -273,6 +276,8 @@ function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatc
     (left.approvalAnnounced ?? false) === (right.approvalAnnounced ?? false) &&
     left.remarksThrough === right.remarksThrough &&
     left.remarkIds.join("\n") === right.remarkIds.join("\n") &&
+    left.topLevelRemarkCursor?.through === right.topLevelRemarkCursor?.through &&
+    left.topLevelRemarkCursor?.ids.join("\n") === right.topLevelRemarkCursor?.ids.join("\n") &&
     left.conflicting === right.conflicting &&
     left.rebaseRequired === right.rebaseRequired &&
     left.mergeQueueRemovalId === right.mergeQueueRemovalId &&
@@ -523,7 +528,10 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         visibleThrough,
         tails,
       });
-      return remarks.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+      return {
+        remarks: remarks.sort((left, right) => left.createdAt.localeCompare(right.createdAt)),
+        scope: "all" as const,
+      };
     },
     (effect, key) =>
       effect.pipe(
@@ -815,10 +823,16 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       ? Option.getOrUndefined(activityRead.value)
       : undefined;
     let remarks: ReadonlyArray<PullRequestComment> | null = null;
+    let remarkScope: PullRequestWatchRemarkScope = "all";
     let reread = false;
     let deferredThrough = last?.deferredThrough;
-    // Only top-level remarks have continuation cursors. Missing threads require a fresh read.
-    if (page && (!page.commentsTruncated || page.reviewThreadsTruncated === false)) {
+    // Missing threads hide inline comments, not the issue comments and reviews listed apart
+    // from them, so those are still reported.
+    if (page?.reviewThreadsTruncated === true) {
+      threadTails.delete(group.key);
+      remarks = page.comments;
+      remarkScope = "top-level";
+    } else if (page && (!page.commentsTruncated || page.reviewThreadsTruncated === false)) {
       const next = page.nextRemarks;
       const stamp = fingerprint?.remarks ?? group.fingerprint;
       if (next && !pending) {
@@ -864,7 +878,10 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         );
         if (Exit.isFailure(result)) yield* readFailed(result.cause);
         else if (result.value === null) pending = undefined;
-        else remarks = result.value;
+        else {
+          remarks = result.value.remarks;
+          remarkScope = result.value.scope;
+        }
         if (pending && remarks) {
           // A newer tail must not advance past an edit to a page read in an earlier sweep.
           const { startedAt } = pending;
@@ -906,12 +923,13 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       remarksComplete: plan.activity
         ? remarks !== null && !reread
         : (last?.remarksComplete ?? false),
+      inlineUnread: plan.activity ? remarkScope === "top-level" : (last?.inlineUnread ?? false),
       watches: new Set(targets.map(watchKey)),
       status: fingerprint?.status ?? null,
       remarks: fingerprint?.remarks ?? null,
     });
     yield* eachTarget({ ...group, targets }, (target) => {
-      const report = evaluatePullRequestWatch(target.watch, detail, remarks, now);
+      const report = evaluatePullRequestWatch(target.watch, detail, remarks, now, remarkScope);
       if (report.changes.length > 0) {
         const wake = {
           ...pullRequestWatchMessage({

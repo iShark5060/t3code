@@ -1355,6 +1355,86 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
     }),
   );
 
+  it.effect(
+    "reports top-level remarks while review threads are unreadable, on a calm cadence",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { threadId } = yield* createWatchedThread("threads-unreadable");
+        const projectId = ProjectId.make(`${threadId}-project`);
+        const remark = (id: string, kind: PullRequestComment["kind"], second: number) =>
+          ({
+            id,
+            kind,
+            author: { login: "reviewer", name: null, avatarUrl: null },
+            body: `Remark ${id}.`,
+            createdAt: `2999-01-01T00:00:0${second}.000Z`,
+            url: null,
+            path: kind === "review-comment" ? "src/index.ts" : null,
+            reviewState: null,
+          }) satisfies PullRequestComment;
+        const topLevel = remark("top-level", "issue-comment", 2);
+        const inline = remark("inline", "review-comment", 1);
+        let threadsReadable = false;
+        let activityReads = 0;
+        const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              layerWatchSource({
+                detail: () =>
+                  Effect.succeed(
+                    watchedPullRequestDetail({
+                      projectId,
+                      number: 7,
+                      at: "2026-10-02T12:00:00.000Z",
+                    }),
+                  ),
+                activity: (input) =>
+                  Effect.sync(() => {
+                    if (input.projectId === projectId) activityReads += 1;
+                    return {
+                      comments: threadsReadable ? [inline, topLevel] : [topLevel],
+                      commentCount: threadsReadable ? 2 : 1,
+                      commentsTruncated: !threadsReadable,
+                      reviewThreadsTruncated: !threadsReadable,
+                      reviewThreads: [],
+                      commits: [],
+                    };
+                  }),
+                watchFingerprint: () => Effect.succeed({ status: "steady", remarks: "steady" }),
+              }),
+            ),
+          ),
+        );
+        const wakes = Effect.map(orchestrator.getThreadRecords(threadId, ["messages"]), (records) =>
+          records.messages.map((message) => message.text),
+        );
+
+        yield* reactor.sweep;
+        const first = yield* wakes;
+        assert.lengthOf(first, 1);
+        assert.include(first[0]!, topLevel.body);
+
+        yield* TestClock.adjust("2 minutes");
+        yield* reactor.sweep;
+        assert.equal(activityReads, 1);
+
+        threadsReadable = true;
+        yield* TestClock.adjust("8 minutes");
+        yield* reactor.sweep;
+        assert.equal(activityReads, 2);
+        const all = yield* wakes;
+        assert.lengthOf(all, 2);
+        assert.include(all[1]!, inline.body);
+        assert.notInclude(all[1]!, topLevel.body);
+        const watch = (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch;
+        assert.equal(watch?.remarksThrough, topLevel.createdAt);
+        assert.isUndefined(watch?.topLevelRemarkCursor);
+      }),
+  );
+
   const createWatchedThread = Effect.fnUntraced(function* (name: string, reopened = false) {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const threadId = ThreadId.make(`pr-wake-${name}`);

@@ -442,6 +442,41 @@ describe("source file focus", () => {
   });
 });
 
+describe("editable source select all", () => {
+  it("copies the whole file when Select All is followed immediately by copy", async () => {
+    using _settings = setup();
+    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
+    const contents = "const server = 1;\nconst port = 2;\n";
+    state.file = {
+      relativePath: "server.ts",
+      contents,
+      byteLength: contents.length,
+      truncated: false,
+    };
+    await using _screen = await render(filePreview("server.ts"));
+    const editor = await vi.waitFor(() => {
+      const content = [...document.querySelectorAll("*")]
+        .map((element) => element.shadowRoot?.querySelector<HTMLElement>("[data-content]"))
+        .find((node) => node != null);
+      expect(content).toBeDefined();
+      return content!;
+    });
+    editor.focus();
+    document.execCommand("selectAll");
+    // Copy in the same task, before the selectionchange that reports the native selection.
+    const clipboardData = new DataTransfer();
+    editor.dispatchEvent(
+      new ClipboardEvent("copy", {
+        clipboardData,
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      }),
+    );
+    expect(clipboardData.getData("text/plain")).toBe(contents);
+  });
+});
+
 describe("source file scroll", () => {
   it("returns a file tab to where it was scrolled after another file was shown", async () => {
     using _settings = setup();

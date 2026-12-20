@@ -18,6 +18,7 @@ import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NetService from "@t3tools/shared/Net";
 import { extractJsonObject, fromLenientJson } from "@t3tools/shared/schemaJson";
+import { isSshAuthFailure } from "@t3tools/shared/sshAuthFailure";
 import { satisfiesSemverRange } from "@t3tools/shared/semver";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -523,33 +524,123 @@ t3_runtime_ready() {
 if ! t3_runtime_ready; then
   mkdir -p "$HOME/.t3/runtime/versions"
   T3_LOCK="$HOME/.t3/runtime/versions/.$T3_ARCHIVE_VERSION.install.lock"
-  # uutils mkdir can report success on EEXIST, so use shell noclobber.
-  # An empty lock gets a short grace period for its owner to publish a PID.
+  T3_BREAK_LOCK="$T3_LOCK.break"
+  # uutils mkdir can report success on EEXIST, so publish the PID atomically with link(2).
+  # An empty lock (from an older version or crash) gets a short grace period.
+  t3_claim_lock() {
+    T3_LOCK_TMP="$1.tmp.$$"
+    if ! (umask 077; printf '%s\\n' "$$" >"$T3_LOCK_TMP") 2>/dev/null; then
+      rm -f "$T3_LOCK_TMP"
+      return 1
+    fi
+    if [ ! -d "$1" ]; then
+      if T3_LN_ERR="$(LC_ALL=C ln "$T3_LOCK_TMP" "$1" 2>&1)"; then
+        rm -f "$T3_LOCK_TMP"
+        return 0
+      fi
+      case "$T3_LN_ERR" in
+        *"Operation not supported"* | *"Not supported"* | *"Function not implemented"* | *"Operation not permitted"*)
+          if ! LC_ALL=C ln "$T3_LOCK_TMP" "$T3_LOCK_TMP.linkcheck" >/dev/null 2>&1; then
+            rm -f "$T3_LOCK_TMP.linkcheck" "$T3_LOCK_TMP"
+            printf 'Failed to create lock %s: %s\\n' "$1" "$T3_LN_ERR" >&2
+            return 2
+          fi
+          rm -f "$T3_LOCK_TMP.linkcheck"
+          ;;
+      esac
+    fi
+    rm -f "$T3_LOCK_TMP"
+    return 1
+  }
+  t3_release_owned_locks() {
+    rm -f "$T3_LOCK.tmp.$$" "$T3_BREAK_LOCK.tmp.$$"
+    for T3_OWNED_LOCK in "$T3_LOCK" "$T3_BREAK_LOCK"; do
+      if [ "$(cat "$T3_OWNED_LOCK" 2>/dev/null || true)" = "$$" ]; then
+        rm -f "$T3_OWNED_LOCK"
+      fi
+    done
+  }
+  t3_cleanup_install() {
+    if [ -n "\${T3_STAGING:-}" ]; then
+      rm -rf "$T3_STAGING"
+    fi
+    t3_release_owned_locks
+  }
+  t3_discard_stale_lock() {
+    t3_claim_lock "$T3_BREAK_LOCK" || return $?
+    T3_DISCARD_RC=0
+    if [ -d "$T3_LOCK" ]; then
+      if [ -z "$1" ]; then
+        rm -rf "$T3_LOCK" || T3_DISCARD_RC=1
+      fi
+    elif [ -e "$T3_LOCK" ] && T3_CURRENT_OWNER="$(cat "$T3_LOCK" 2>/dev/null)" && [ "$T3_CURRENT_OWNER" = "$1" ]; then
+      rm -f "$T3_LOCK" || T3_DISCARD_RC=1
+    fi
+    if [ "$(cat "$T3_BREAK_LOCK" 2>/dev/null || true)" = "$$" ]; then
+      rm -f "$T3_BREAK_LOCK"
+    fi
+    return "$T3_DISCARD_RC"
+  }
+  t3_pid_alive() {
+    case "$1" in "" | 0* | *[!0-9]*) return 1 ;; esac
+    kill -0 "$1" 2>/dev/null
+  }
+  trap t3_cleanup_install EXIT
+  T3_BREAK_UNOWNED=0
   T3_LOCK_WAITED=0
   T3_LOCK_UNOWNED=0
-  while ! (set -C; printf '%s\\n' "$$" > "$T3_LOCK") 2>/dev/null; do
+  while true; do
+    T3_CLAIM_RC=0
+    t3_claim_lock "$T3_LOCK" || T3_CLAIM_RC=$?
+    [ "$T3_CLAIM_RC" -eq 0 ] && break
+    [ "$T3_CLAIM_RC" -eq 2 ] && exit 1
     T3_LOCK_OWNER="$(cat "$T3_LOCK" 2>/dev/null || true)"
     if [ -n "$T3_LOCK_OWNER" ]; then
       T3_LOCK_UNOWNED=0
-      if ! kill -0 "$T3_LOCK_OWNER" 2>/dev/null; then
-        rm -rf "$T3_LOCK"
-        continue
-      fi
     else
       T3_LOCK_UNOWNED=$((T3_LOCK_UNOWNED + 1))
-      if [ "$T3_LOCK_UNOWNED" -ge 5 ]; then
-        rm -rf "$T3_LOCK"
+    fi
+    T3_BREAK_ABANDONED=0
+    if { [ -n "$T3_LOCK_OWNER" ] && ! t3_pid_alive "$T3_LOCK_OWNER"; } || [ "$T3_LOCK_UNOWNED" -ge 5 ]; then
+      T3_DISCARD_RC=0
+      t3_discard_stale_lock "$T3_LOCK_OWNER" || T3_DISCARD_RC=$?
+      if [ "$T3_DISCARD_RC" -eq 0 ]; then
+        T3_LOCK_UNOWNED=0
+        T3_BREAK_UNOWNED=0
         continue
       fi
+      if [ "$T3_DISCARD_RC" -eq 2 ]; then
+        exit 1
+      fi
+      if T3_BREAK_OWNER="$(cat "$T3_BREAK_LOCK" 2>/dev/null)"; then
+        if [ -n "$T3_BREAK_OWNER" ]; then
+          T3_BREAK_UNOWNED=0
+          if ! t3_pid_alive "$T3_BREAK_OWNER" && [ "$(cat "$T3_BREAK_LOCK" 2>/dev/null || true)" = "$T3_BREAK_OWNER" ]; then
+            T3_BREAK_ABANDONED=1
+          fi
+        else
+          T3_BREAK_UNOWNED=$((T3_BREAK_UNOWNED + 1))
+          if [ "$T3_BREAK_UNOWNED" -ge 5 ]; then
+            T3_BREAK_ABANDONED=1
+          fi
+        fi
+      else
+        T3_BREAK_UNOWNED=0
+      fi
+    else
+      T3_BREAK_UNOWNED=0
     fi
-    if [ "$T3_LOCK_WAITED" -ge @@T3_ARCHIVE_LOCK_WAIT_SECONDS@@ ]; then
-      printf 'Another t3 %s installation has held %s for too long.\\n' "$T3_ARCHIVE_VERSION" "$T3_LOCK" >&2
+    if [ "$T3_BREAK_ABANDONED" = "1" ] || [ "$T3_LOCK_WAITED" -ge @@T3_ARCHIVE_LOCK_WAIT_SECONDS@@ ]; then
+      if [ "$T3_BREAK_ABANDONED" = "1" ] || [ -e "$T3_BREAK_LOCK" ]; then
+        printf 'A t3 %s installation stopped while recovering %s. If no installation is running, delete %s.\\n' "$T3_ARCHIVE_VERSION" "$T3_LOCK" "$T3_BREAK_LOCK" >&2
+      else
+        printf 'Another t3 %s installation has held %s for too long.\\n' "$T3_ARCHIVE_VERSION" "$T3_LOCK" >&2
+      fi
       exit 1
     fi
     sleep 1
     T3_LOCK_WAITED=$((T3_LOCK_WAITED + 1))
   done
-  trap 'rm -rf "$T3_LOCK"' EXIT
 fi
 if ! t3_runtime_ready; then
   # Keep aligned with CLI_ARCHIVE_PLATFORM_KEYS in packages/shared/src/cliRelease.ts.
@@ -565,7 +656,6 @@ if ! t3_runtime_ready; then
     exit 1
   fi
   T3_STAGING="$(mktemp -d "$HOME/.t3/runtime/versions/.staging-XXXXXX")"
-  trap 'rm -rf "$T3_STAGING" "$T3_LOCK"' EXIT
   t3_fetch() {
     if command -v curl >/dev/null 2>&1; then curl -fsSL --connect-timeout 30 --max-time "$3" "$1" -o "$2"
     elif command -v wget >/dev/null 2>&1; then wget -q --timeout=30 --tries=1 "$1" -O "$2"
@@ -604,7 +694,7 @@ if ! t3_runtime_ready; then
   mv "$T3_STAGING" "$T3_RUNTIME_DIR"
 fi
 if [ -n "\${T3_LOCK:-}" ]; then
-  rm -rf "$T3_LOCK"
+  t3_release_owned_locks
   trap - EXIT
 fi
 exec "$T3_RUNTIME_DIR/t3" "$@"
@@ -676,7 +766,7 @@ mkdir -p "$STATE_DIR"
 # The state directory and log are for their owner only. A umask set here would reach the server.
 chmod 700 "$STATE_DIR"
 cleanup_launch() {
-  rm -f "$RUNNER_NEXT"
+  rm -f "$RUNNER_NEXT" "$LAUNCH_LOCK.tmp.$$" "$LAUNCH_BREAK_LOCK.tmp.$$"
   for OWNED_LOCK in "$LAUNCH_LOCK" "$LAUNCH_BREAK_LOCK"; do
     if [ "$(cat "$OWNED_LOCK" 2>/dev/null || true)" = "$$" ]; then
       rm -f "$OWNED_LOCK"
@@ -703,21 +793,47 @@ elif ! ensure_remote_node_path; then
   fi
   exit 1
 fi
-# Writing the owner runs only once noclobber has created the file, so a failed
-# write (a full disk) removes this launch's own empty lock and never another's.
+# Write the PID to a private temp file and link it into place, so a lock is
+# never visibly empty and a failed write (a full disk) never touches the lock.
 claim_launch_lock() {
-  (set -C; { printf '%s\\n' "$$" || { rm -f "$1"; exit 1; }; } >"$1") 2>/dev/null
+  LAUNCH_LOCK_TMP="$1.tmp.$$"
+  if ! (umask 077; printf '%s\\n' "$$" >"$LAUNCH_LOCK_TMP") 2>/dev/null; then
+    rm -f "$LAUNCH_LOCK_TMP"
+    return 1
+  fi
+  if [ ! -d "$1" ]; then
+    if LAUNCH_LN_ERR="$(LC_ALL=C ln "$LAUNCH_LOCK_TMP" "$1" 2>&1)"; then
+      rm -f "$LAUNCH_LOCK_TMP"
+      return 0
+    fi
+    case "$LAUNCH_LN_ERR" in
+      *"Operation not supported"* | *"Not supported"* | *"Function not implemented"* | *"Operation not permitted"*)
+        if ! LC_ALL=C ln "$LAUNCH_LOCK_TMP" "$LAUNCH_LOCK_TMP.linkcheck" >/dev/null 2>&1; then
+          rm -f "$LAUNCH_LOCK_TMP.linkcheck" "$LAUNCH_LOCK_TMP"
+          printf 'Failed to create lock %s: %s\\n' "$1" "$LAUNCH_LN_ERR" >&2
+          return 2
+        fi
+        rm -f "$LAUNCH_LOCK_TMP.linkcheck"
+        ;;
+    esac
+  fi
+  rm -f "$LAUNCH_LOCK_TMP"
+  return 1
 }
 # Recovery runs under its own lock and re-reads the owner there, so a waiter
 # that judged an earlier lock stale cannot remove its successor's lock. No
 # launch removes another's recovery lock: only SIGKILL inside these lines
 # leaves one behind, and the wait below then fails naming it.
 discard_stale_launch_lock() {
-  claim_launch_lock "$LAUNCH_BREAK_LOCK" || return 1
-  if [ "$(cat "$LAUNCH_LOCK" 2>/dev/null || true)" = "$1" ]; then
-    rm -f "$LAUNCH_LOCK"
+  claim_launch_lock "$LAUNCH_BREAK_LOCK" || return $?
+  DISCARD_LAUNCH_RC=0
+  if [ -e "$LAUNCH_LOCK" ] && CURRENT_LAUNCH_OWNER="$(cat "$LAUNCH_LOCK" 2>/dev/null)" && [ "$CURRENT_LAUNCH_OWNER" = "$1" ]; then
+    rm -f "$LAUNCH_LOCK" || DISCARD_LAUNCH_RC=1
   fi
-  rm -f "$LAUNCH_BREAK_LOCK"
+  if [ "$(cat "$LAUNCH_BREAK_LOCK" 2>/dev/null || true)" = "$$" ]; then
+    rm -f "$LAUNCH_BREAK_LOCK"
+  fi
+  return "$DISCARD_LAUNCH_RC"
 }
 launch_pid_alive() {
   case "$1" in "" | 0* | *[!0-9]*) return 1 ;; esac
@@ -730,7 +846,11 @@ launch_pid_alive() {
 LAUNCH_BREAK_UNOWNED=0
 LAUNCH_LOCK_WAITED=0
 LAUNCH_LOCK_UNOWNED=0
-while ! claim_launch_lock "$LAUNCH_LOCK"; do
+while true; do
+  LAUNCH_CLAIM_RC=0
+  claim_launch_lock "$LAUNCH_LOCK" || LAUNCH_CLAIM_RC=$?
+  [ "$LAUNCH_CLAIM_RC" -eq 0 ] && break
+  [ "$LAUNCH_CLAIM_RC" -eq 2 ] && exit 1
   LAUNCH_LOCK_OWNER="$(cat "$LAUNCH_LOCK" 2>/dev/null || true)"
   if [ -n "$LAUNCH_LOCK_OWNER" ]; then
     LAUNCH_LOCK_UNOWNED=0
@@ -739,10 +859,15 @@ while ! claim_launch_lock "$LAUNCH_LOCK"; do
   fi
   LAUNCH_BREAK_ABANDONED=0
   if { [ -n "$LAUNCH_LOCK_OWNER" ] && ! launch_pid_alive "$LAUNCH_LOCK_OWNER"; } || [ "$LAUNCH_LOCK_UNOWNED" -ge 5 ]; then
-    if discard_stale_launch_lock "$LAUNCH_LOCK_OWNER"; then
+    DISCARD_LAUNCH_RC=0
+    discard_stale_launch_lock "$LAUNCH_LOCK_OWNER" || DISCARD_LAUNCH_RC=$?
+    if [ "$DISCARD_LAUNCH_RC" -eq 0 ]; then
       LAUNCH_LOCK_UNOWNED=0
       LAUNCH_BREAK_UNOWNED=0
       continue
+    fi
+    if [ "$DISCARD_LAUNCH_RC" -eq 2 ]; then
+      exit 1
     fi
     if LAUNCH_BREAK_OWNER="$(cat "$LAUNCH_BREAK_LOCK" 2>/dev/null)"; then
       if [ -n "$LAUNCH_BREAK_OWNER" ]; then
@@ -1421,6 +1546,9 @@ export const launchOrReuseRemoteServer = Effect.fn("ssh/tunnel.launchOrReuseRemo
         ? REMOTE_LAUNCH_TIMEOUT_MS
         : REMOTE_ARCHIVE_LAUNCH_TIMEOUT_MS + 2 * REMOTE_MIGRATION_GRACE_MS,
       ...(input?.authSecret === undefined ? {} : { authSecret: input.authSecret }),
+      ...(input?.answeredPromptsPath === undefined
+        ? {}
+        : { answeredPromptsPath: input.answeredPromptsPath }),
       ...(input?.batchMode === undefined ? {} : { batchMode: input.batchMode }),
       ...(input?.interactiveAuth === undefined ? {} : { interactiveAuth: input.interactiveAuth }),
     });
@@ -1481,6 +1609,9 @@ export const issueRemotePairingToken = Effect.fn("ssh/tunnel.issueRemotePairingT
     stdin: buildRemotePairingScript(stateKey, runner),
     ...(isNodeScriptRunner(runner) ? {} : { timeoutMs: REMOTE_ARCHIVE_LAUNCH_TIMEOUT_MS }),
     ...(input?.authSecret === undefined ? {} : { authSecret: input.authSecret }),
+    ...(input?.answeredPromptsPath === undefined
+      ? {}
+      : { answeredPromptsPath: input.answeredPromptsPath }),
     ...(input?.batchMode === undefined ? {} : { batchMode: input.batchMode }),
     ...(input?.interactiveAuth === undefined ? {} : { interactiveAuth: input.interactiveAuth }),
   });
@@ -1533,6 +1664,9 @@ const stopRemoteServer = Effect.fn("ssh/tunnel.stopRemoteServer")(function* (
     remoteCommandArgs: ["sh", "-s"],
     stdin: buildRemoteStopScript(stateKey, validLauncherId(launcherId)),
     ...(input?.authSecret === undefined ? {} : { authSecret: input.authSecret }),
+    ...(input?.answeredPromptsPath === undefined
+      ? {}
+      : { answeredPromptsPath: input.answeredPromptsPath }),
     ...(input?.batchMode === undefined ? {} : { batchMode: input.batchMode }),
     ...(input?.interactiveAuth === undefined ? {} : { interactiveAuth: input.interactiveAuth }),
   });
@@ -1555,6 +1689,9 @@ const readRemoteServerLogTail = Effect.fn("ssh/tunnel.readRemoteServerLogTail")(
     stdin: buildRemoteLogTailScript(yield* remoteStateKey(target)),
     timeoutMs: 10_000,
     ...(input?.authSecret === undefined ? {} : { authSecret: input.authSecret }),
+    ...(input?.answeredPromptsPath === undefined
+      ? {}
+      : { answeredPromptsPath: input.answeredPromptsPath }),
     ...(input?.batchMode === undefined ? {} : { batchMode: input.batchMode }),
     ...(input?.interactiveAuth === undefined ? {} : { interactiveAuth: input.interactiveAuth }),
   });
@@ -1696,6 +1833,9 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
     ...(input.authOptions.authSecret === undefined
       ? {}
       : { authSecret: input.authOptions.authSecret }),
+    ...(input.authOptions.answeredPromptsPath === undefined
+      ? {}
+      : { answeredPromptsPath: input.authOptions.answeredPromptsPath }),
     ...(input.authOptions.interactiveAuth === undefined
       ? {}
       : { interactiveAuth: input.authOptions.interactiveAuth }),
@@ -1918,7 +2058,11 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
           net.canListenOnHost(input.localPort, "127.0.0.1"),
         );
         const remoteLogTailExit = yield* Effect.exit(
-          readRemoteServerLogTail(input.resolvedTarget, input.authOptions),
+          // The response that just signed in may be a one-time code; never send it again here.
+          readRemoteServerLogTail(input.resolvedTarget, {
+            batchMode: "yes",
+            interactiveAuth: false,
+          }),
         );
         const processRunning = Exit.isSuccess(processRunningExit) ? processRunningExit.value : null;
         const localPortAvailable = Exit.isSuccess(localPortAvailableExit)
@@ -2091,13 +2235,42 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     return password;
   });
 
+  // The prompt takes a password or a one-time code, and only what ssh then asks for tells them
+  // apart. A response typed for this attempt is kept for later connections only once it has
+  // answered nothing but password prompts.
+  const runWithTypedSecret = Effect.fn("ssh/tunnel.runWithTypedSecret")(function* <T>(
+    input: SshAuthOperationInput<T>,
+    authSecret: string,
+  ): Effect.fn.Return<T, SshEnvironmentEffectError, SshEnvironmentEffectContext | Scope.Scope> {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const answeredPromptsPath = yield* fileSystem
+      .makeTempFileScoped({ prefix: "t3code-ssh-prompts-" })
+      .pipe(Effect.orElseSucceed(() => undefined));
+    const result = yield* input.operation({
+      authSecret,
+      batchMode: "no",
+      interactiveAuth: true,
+      ...(answeredPromptsPath === undefined ? {} : { answeredPromptsPath }),
+    });
+    const answeredPrompts =
+      answeredPromptsPath === undefined
+        ? ""
+        : yield* fileSystem
+            .readFileString(answeredPromptsPath)
+            .pipe(Effect.orElseSucceed(() => ""));
+    if (SshAuth.answeredOnlyReusableSecretPrompts(answeredPrompts)) {
+      authSecrets.set(input.key, authSecret);
+    }
+    return result;
+  }, Effect.scoped);
+
   const handleSshAuthFailure = Effect.fn("ssh/tunnel.runWithSshAuthAttempt.handleFailure")(
     function* <T>(
       input: SshAuthAttemptInput<T> & {
         readonly error: SshEnvironmentEffectError;
       },
     ): Effect.fn.Return<T, SshEnvironmentEffectError, SshEnvironmentEffectContext> {
-      if (!SshAuth.isSshAuthFailure(input.error)) {
+      if (!isSshAuthFailure(input.error)) {
         return yield* input.error;
       }
 
@@ -2120,7 +2293,6 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
 
       const nextPromptCount = input.promptCount + 1;
       const nextAuthSecret = yield* promptForPassword(input.target, nextPromptCount);
-      authSecrets.set(input.key, nextAuthSecret);
       return yield* runWithSshAuthAttempt({
         ...input,
         promptCount: nextPromptCount,
@@ -2133,21 +2305,17 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     input: SshAuthAttemptInput<T>,
   ): Effect.fn.Return<T, SshEnvironmentEffectError, SshEnvironmentEffectContext> {
     const promptService = yield* SshAuth.SshPasswordPrompt;
-    const authOptions =
-      input.authSecret === null
-        ? {
-            batchMode: promptService.isAvailable ? ("yes" as const) : ("no" as const),
+    const { authSecret } = input;
+    const attempt =
+      authSecret === null
+        ? input.operation({
+            batchMode: promptService.isAvailable ? "yes" : "no",
             interactiveAuth: !promptService.isAvailable,
-          }
-        : {
-            authSecret: input.authSecret,
-            batchMode: "no" as const,
-            interactiveAuth: true,
-          };
-
-    return yield* input
-      .operation(authOptions)
-      .pipe(Effect.catch((error) => handleSshAuthFailure({ ...input, error })));
+          })
+        : input.promptCount === 0
+          ? input.operation({ authSecret, batchMode: "no", interactiveAuth: true })
+          : runWithTypedSecret(input, authSecret);
+    return yield* attempt.pipe(Effect.catch((error) => handleSshAuthFailure({ ...input, error })));
   });
 
   const runWithSshAuth = Effect.fn("ssh/tunnel.runWithSshAuth")(function* <T>(
@@ -2215,7 +2383,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
         // A fresh login cannot answer a second factor such as Duo, but the user's signed-in
         // ControlMaster already has. Without one, the auth failure goes on to the password prompt.
         return start(null).pipe(
-          Effect.catchIf(SshAuth.isSshAuthFailure, (error) =>
+          Effect.catchIf(isSshAuthFailure, (error) =>
             findLiveControlPath(input.resolvedTarget).pipe(
               Effect.flatMap((controlPath) =>
                 controlPath === null ? Effect.fail(error) : start(controlPath),

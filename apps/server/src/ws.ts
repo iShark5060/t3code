@@ -273,6 +273,7 @@ import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
 import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalWrites.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
+import { makeIsInsideManagedWorktreesDirectory } from "./worktreesDirectory.ts";
 import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
 import { readWorkflowScript } from "./orchestration-v2/workflowScriptQuery.ts";
@@ -2551,8 +2552,8 @@ export const layerServerConfigWsRpc = (options: {
               : input.reloadSecrets === true
                 ? providerRegistry.reloadSecretsAndRefresh(input.instanceId)
                 : input.instanceId !== undefined
-                  ? providerRegistry.refreshInstance(input.instanceId)
-                  : providerRegistry.refresh();
+                  ? providerRegistry.retryFailedAndRefresh(input.instanceId)
+                  : providerRegistry.retryFailedAndRefresh();
             if (input.refreshModels) {
               const instances = yield* providerInstances.listInstances;
               for (const instance of instances) {
@@ -3460,6 +3461,7 @@ const layerWsRpc = (
         const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
         const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
         const taskFolders = yield* TaskFolders.TaskFolders;
+        const isInsideManagedWorktreesDirectory = yield* makeIsInsideManagedWorktreesDirectory;
         const layoutCommandApprovalWrites =
           yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
         const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
@@ -3757,8 +3759,10 @@ const layerWsRpc = (
               ),
             ),
           [ORCHESTRATION_V2_WS_METHODS.getWorktreeThreadIds]: (input) =>
-            taskFolders.worktreeThreadIds(input.worktreePath).pipe(
-              Effect.map((threadIds) => ({ threadIds })),
+            Effect.all({
+              threadIds: taskFolders.worktreeThreadIds(input.worktreePath),
+              managed: isInsideManagedWorktreesDirectory(input.worktreePath),
+            }).pipe(
               Effect.mapError(
                 (cause) =>
                   new OrchestrationV2GetShellSnapshotError({
@@ -4924,33 +4928,48 @@ const layerWsRpc = (
               Effect.tap(() => refreshStatusForCwd(input.cwd)),
             ),
           [WS_METHODS.vcsRemoveWorktree]: (input) =>
-            taskFolders
-              .removeWorktree({
-                cwd: input.cwd,
-                path: input.path,
-                force: input.force === true,
-                projectCommands,
-              })
-              .pipe(
-                Effect.mapError((cause) =>
-                  cause._tag === "TaskFolderError"
-                    ? new GitCommandError({
-                        operation: "TaskFolders.remove",
-                        command: "git worktree remove",
-                        cwd: input.cwd,
-                        detail: cause.detail,
-                      })
-                    : cause,
-                ),
-                // No project-root refresh here: the client awaits vcs.refreshStatus right after, and a
-                // second refresh would queue behind this one and reread an unchanged repository.
-                // Subscribers of the removed checkout learn it is no longer a repository.
-                Effect.tap(() =>
-                  vcsStatusBroadcaster
-                    .refreshLocalStatus(input.path)
-                    .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
-                ),
+            // A checkout the user made is theirs, with whatever uncommitted work it holds.
+            isInsideManagedWorktreesDirectory(input.path).pipe(
+              Effect.filterOrFail(
+                (managed) => managed,
+                () =>
+                  new GitCommandError({
+                    operation: "GitWorkflowService.removeWorktree",
+                    command: "git worktree remove",
+                    cwd: input.cwd,
+                    detail: "T3 Code did not create this worktree, so it was kept.",
+                  }),
               ),
+              Effect.andThen(
+                taskFolders
+                  .removeWorktree({
+                    cwd: input.cwd,
+                    path: input.path,
+                    force: input.force === true,
+                    projectCommands,
+                  })
+                  .pipe(
+                    Effect.mapError((cause) =>
+                      cause._tag === "TaskFolderError"
+                        ? new GitCommandError({
+                            operation: "TaskFolders.remove",
+                            command: "git worktree remove",
+                            cwd: input.cwd,
+                            detail: cause.detail,
+                          })
+                        : cause,
+                    ),
+                    // No project-root refresh here: the client awaits vcs.refreshStatus right after, and a
+                    // second refresh would queue behind this one and reread an unchanged repository.
+                    // Subscribers of the removed checkout learn it is no longer a repository.
+                    Effect.tap(() =>
+                      vcsStatusBroadcaster
+                        .refreshLocalStatus(input.path)
+                        .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
+                    ),
+                  ),
+              ),
+            ),
           [WS_METHODS.vcsCreateRef]: (input) =>
             (input.switchRef
               ? captureBeforeCheckout("GitWorkflowService.createRef", input.cwd).pipe(
@@ -4977,6 +4996,7 @@ const layerWsRpc = (
               .pipe(Effect.tap(() => refreshStatusForCwd(input.cwd))),
           [WS_METHODS.reviewGetBranchCommits]: (input) => review.getBranchCommits(input),
           [WS_METHODS.reviewGetDiffFileContents]: (input) => review.getDiffFileContents(input),
+          [WS_METHODS.reviewFetchBase]: (input) => review.fetchBase(input),
           [WS_METHODS.previewOpen]: (input) => previewManager.open(input),
           [WS_METHODS.previewResize]: (input) => previewManager.resize(input),
           [WS_METHODS.previewAdjust]: (input) => previewManager.adjust(input),

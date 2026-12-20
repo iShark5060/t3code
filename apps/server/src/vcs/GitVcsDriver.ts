@@ -30,6 +30,7 @@ import {
   type ReviewBranchCommitsInput,
   type ReviewBranchCommitsResult,
   type ReviewDiffPreviewInput,
+  type ReviewFetchBaseInput,
   type ReviewDiffPreviewResult,
   type ReviewDiffFileContentsInput,
   type ReviewDiffFileContentsResult,
@@ -507,6 +508,8 @@ export class GitVcsDriver extends Context.Service<
     readonly getReviewDiffPreview: (
       input: ReviewDiffPreviewInput,
     ) => Effect.Effect<ReviewDiffPreviewResult, GitCommandError>;
+    /** Fetches the remote of the base a review diff compares against; a local base fetches nothing. */
+    readonly fetchReviewBase: (input: ReviewFetchBaseInput) => Effect.Effect<void, GitCommandError>;
     readonly getReviewDiffFileContents: (
       input: ReviewDiffFileContentsInput,
     ) => Effect.Effect<ReviewDiffFileContentsResult, GitCommandError>;
@@ -2212,40 +2215,44 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               );
 
         // Read once: it is both where a branch switch is replayed from and the turn's range.
-        const previousCheckpointRef = input.previousCheckpointRef;
-        const previous =
-          previousCheckpointRef === undefined
-            ? null
-            : yield* execute({
-                operation,
+        const readPrevious = (checkpointRef: string) =>
+          execute({
+            operation,
+            cwd: input.cwd,
+            args: [
+              "-c",
+              "log.showSignature=false",
+              "log",
+              "--no-walk",
+              "--format=%H %T %ct %P%n%B",
+              `${checkpointRef}^{commit}`,
+            ],
+            allowNonZeroExit: true,
+          }).pipe(
+            Effect.map((result) => {
+              if (result.exitCode !== 0) return null;
+              const [commit = "", tree = "", capturedAt = "", head = ""] = result.stdout
+                .slice(0, result.stdout.indexOf("\n"))
+                .split(" ");
+              return commit === "" || tree === ""
+                ? null
+                : { commit, tree, capturedAt, head, message: result.stdout };
+            }),
+            Effect.catch((cause) =>
+              Effect.logWarning("previous checkpoint lookup failed", {
                 cwd: input.cwd,
-                args: [
-                  "-c",
-                  "log.showSignature=false",
-                  "log",
-                  "--no-walk",
-                  "--format=%H %T %ct %P%n%B",
-                  `${previousCheckpointRef}^{commit}`,
-                ],
-                allowNonZeroExit: true,
-              }).pipe(
-                Effect.map((result) => {
-                  if (result.exitCode !== 0) return null;
-                  const [commit = "", tree = "", capturedAt = "", head = ""] = result.stdout
-                    .slice(0, result.stdout.indexOf("\n"))
-                    .split(" ");
-                  return commit === "" || tree === ""
-                    ? null
-                    : { commit, tree, capturedAt, head, message: result.stdout };
-                }),
-                Effect.catch((cause) =>
-                  Effect.logWarning("previous checkpoint lookup failed", {
-                    cwd: input.cwd,
-                    checkpointRef: previousCheckpointRef,
-                    errorTag: cause._tag,
-                  }).pipe(Effect.as(null)),
-                ),
-              );
+                checkpointRef,
+                errorTag: cause._tag,
+              }).pipe(Effect.as(null)),
+            ),
+          );
+        const previous =
+          input.previousCheckpointRef === undefined
+            ? null
+            : ((yield* readPrevious(input.previousCheckpointRef)) ??
+              (input.fallbackPreviousCheckpointRef === undefined
+                ? null
+                : yield* readPrevious(input.fallbackPreviousCheckpointRef)));
 
         // Switching branches rewrites files the turn never wrote, and only HEAD's reflog tells a
         // switch from a reset. The trailer marks where that reflog stood for the next checkpoint.

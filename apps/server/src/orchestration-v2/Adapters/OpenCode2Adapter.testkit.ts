@@ -83,6 +83,7 @@ const operationOf = (
   if (method === "POST" && path === "/api/session") return { type: "session.create", input: body };
   if (method === "GET" && path === "/api/session/active") return { type: "session.active" };
   if (method === "GET" && path === "/api/command") return { type: "command.list", input: query };
+  if (method === "GET" && path === "/api/mcp") return { type: "mcp.list", input: query };
   const mcp = /^\/api\/experimental\/mcp\/([^/]+)$/.exec(path);
   if (mcp !== null && method === "PUT") {
     return { type: "mcp.add", input: { server: mcp[1], ...query, ...(body as object) } };
@@ -172,7 +173,11 @@ const replayHttpClient = (
           request.body._tag === "Uint8Array"
             ? new TextDecoder().decode(request.body.body)
             : undefined;
-        const query = UrlParams.toRecord(UrlParams.fromInput(url.searchParams));
+        const located = request.headers["x-opencode-directory"];
+        const query = {
+          ...UrlParams.toRecord(UrlParams.fromInput(url.searchParams)),
+          ...(located === undefined ? {} : { directory: decodeURIComponent(located) }),
+        };
         const operation = operationOf(
           request.method,
           url.pathname,

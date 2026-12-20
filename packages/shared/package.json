@@ -590,6 +590,10 @@
       "types": "./src/hostClassification.ts",
       "import": "./src/hostClassification.ts"
     },
+    "./sshAuthFailure": {
+      "types": "./src/sshAuthFailure.ts",
+      "import": "./src/sshAuthFailure.ts"
+    },
     "./cliRelease": {
       "types": "./src/cliRelease.ts",
       "import": "./src/cliRelease.ts"

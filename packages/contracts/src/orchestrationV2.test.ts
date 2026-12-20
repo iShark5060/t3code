@@ -16,6 +16,7 @@ import {
 } from "./index.ts";
 import {
   latestProviderTurnForAttempt,
+  orchestrationV2SteerRejectionReason,
   repositoryRewindCheckpoint,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderThread,
@@ -715,5 +716,21 @@ describe("thread stream text-delta contract", () => {
       threadId: ThreadId.make("thread-1"),
       acceptTextDeltas: true,
     });
+  });
+});
+
+describe("orchestrationV2SteerRejectionReason", () => {
+  const image = { type: "image", id: "image", name: "a.png", mimeType: "image/png", sizeBytes: 1 };
+
+  it.each([
+    [" /COMPACT ", [], "Context compaction must run as a separate turn."],
+    ["/logout", [], "Signing out must run as a separate turn."],
+    ["/goal finish the refactor", [], null],
+    ["please /compact later", [], null],
+    ["/compact", [image], null],
+  ] as const)("%j with %j attachments", (text, attachments, reason) => {
+    expect(orchestrationV2SteerRejectionReason({ text, attachments: attachments as never })).toBe(
+      reason,
+    );
   });
 });

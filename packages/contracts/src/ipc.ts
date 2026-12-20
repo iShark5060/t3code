@@ -407,6 +407,12 @@ export const DesktopEnvironmentBootstrapSchema = Schema.Struct({
   bootstrapToken: Schema.optionalKey(Schema.String),
 });
 
+export const DesktopLocalEnvironmentBearerTokenOptionsSchema = Schema.Struct({
+  rejectedToken: Schema.optionalKey(Schema.String),
+});
+export type DesktopLocalEnvironmentBearerTokenOptions =
+  typeof DesktopLocalEnvironmentBearerTokenOptionsSchema.Type;
+
 export const DesktopSshEnvironmentTargetSchema = Schema.Struct({
   alias: Schema.String,
   hostname: Schema.String,
@@ -623,6 +629,13 @@ export interface DesktopPreviewFavicon {
   capturedAt: number;
 }
 
+export interface DesktopPreviewDialog {
+  id: number;
+  type: string;
+  message: string;
+  defaultValue: string;
+}
+
 export interface DesktopPreviewTabState {
   tabId: string;
   webContentsId: number | null;
@@ -641,7 +654,15 @@ export interface DesktopPreviewTabState {
   /** A streamed viewer's panel size, which a fill tab takes while no desktop window shows it. */
   viewerSize: { readonly width: number; readonly height: number } | null;
   favicon?: DesktopPreviewFavicon;
+  dialog?: DesktopPreviewDialog;
+  /** An HTTP sign-in the page is waiting on; answer it with `respondToAuth`. */
+  authChallenge?: DesktopPreviewAuthChallenge;
   updatedAt: string;
+}
+
+export interface DesktopPreviewAuthChallenge {
+  readonly id: string;
+  readonly message: string;
 }
 
 export const DesktopPreviewTabIdSchema = Schema.String.check(Schema.isTrimmed()).check(
@@ -1034,6 +1055,7 @@ export const DesktopPortForwardSchema = Schema.Struct({
 export type DesktopPortForward = typeof DesktopPortForwardSchema.Type;
 
 export const DesktopSharesLoopbackInputSchema = Schema.Struct({ environmentId: EnvironmentId });
+export const DesktopLoopbackBeaconInputSchema = Schema.Struct({ url: Schema.String });
 
 export const DesktopPortForwardInputSchema = Schema.Struct({
   environmentId: EnvironmentId,
@@ -1071,6 +1093,19 @@ export const DesktopPreviewSetAudioMutedInputSchema = Schema.Struct({
 export const DesktopPreviewSetShownInputSchema = Schema.Struct({
   tabId: DesktopPreviewTabIdSchema,
   shown: Schema.Boolean,
+});
+
+export const DesktopPreviewRespondToAuthInputSchema = Schema.Struct({
+  tabId: DesktopPreviewTabIdSchema,
+  challengeId: Schema.String,
+  /** Null cancels the sign-in, which shows the page's own 401 response. */
+  credentials: Schema.NullOr(Schema.Struct({ username: Schema.String, password: Schema.String })),
+});
+
+export const DesktopPreviewAnswerDialogInputSchema = Schema.Struct({
+  tabId: DesktopPreviewTabIdSchema,
+  dialogId: Schema.Number,
+  accept: Schema.Boolean,
 });
 
 export const DesktopPreviewSetCaptureDrawnInputSchema = Schema.Struct({
@@ -1184,7 +1219,9 @@ export interface DesktopBridge {
   readLocalThemeBackground?: (
     themeId: string,
   ) => Promise<{ readonly mime: string; readonly base64: string } | null>;
-  getLocalEnvironmentBearerToken: () => Promise<string>;
+  getLocalEnvironmentBearerToken: (
+    options?: DesktopLocalEnvironmentBearerTokenOptions,
+  ) => Promise<string>;
   getClientSettings: () => Promise<ClientSettings | null>;
   setClientSettings: (settings: ClientSettings) => Promise<void>;
   getConnectionCatalog: () => Promise<string | null>;
@@ -1394,6 +1431,12 @@ export interface DesktopPreviewBridge {
   goForward: (tabId: string) => Promise<void>;
   refresh: (tabId: string) => Promise<void>;
   stopLoading: (tabId: string) => Promise<void>;
+  respondToAuth: (
+    tabId: string,
+    challengeId: string,
+    credentials: { readonly username: string; readonly password: string } | null,
+  ) => Promise<void>;
+  answerDialog: (tabId: string, dialogId: number, accept: boolean) => Promise<void>;
   zoomIn: (tabId: string) => Promise<void>;
   zoomOut: (tabId: string) => Promise<void>;
   resetZoom: (tabId: string) => Promise<void>;
@@ -1407,7 +1450,6 @@ export interface DesktopPreviewBridge {
     options: { forward: boolean; newSession: boolean },
   ) => Promise<void>;
   stopFindInPage: (tabId: string) => Promise<void>;
-  /** Tells the tab's server whether its webview is on screen. */
   setShown: (tabId: string, shown: boolean) => Promise<void>;
   /** Tells the tab's server whether its webview is drawn at full detail for a capture. */
   setCaptureDrawn: (tabId: string, drawn: boolean) => Promise<void>;
@@ -1430,6 +1472,10 @@ export interface DesktopPreviewBridge {
   listPortForwards: () => Promise<ReadonlyArray<DesktopPortForward>>;
   /** Whether the environment runs on this machine, where its ports need no forward. */
   sharesLoopback: (environmentId: EnvironmentId) => Promise<boolean>;
+  /** A one-off URL on this machine's loopback; only a server on this machine can request it. */
+  openLoopbackBeacon: () => Promise<string>;
+  /** Whether a request for the beacon URL arrived, waiting a few seconds; closes the beacon. */
+  loopbackBeaconReached: (url: string) => Promise<boolean>;
   onPortForwards: (listener: (forwards: ReadonlyArray<DesktopPortForward>) => void) => () => void;
   listBrowserImportSources: () => Promise<ReadonlyArray<BrowserImportSource>>;
   importBrowserCookies: (input: {

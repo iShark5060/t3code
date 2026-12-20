@@ -32,6 +32,7 @@ import {
   CommandId,
   type GuestMessageId,
   isCompactionCommandMessage,
+  orchestrationV2SteerRejectionReason,
   isDeliveredProviderTurn,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
@@ -190,7 +191,9 @@ import {
   delegatedTaskResultRun,
   delegatedTaskRuns,
   isRestartContinuationSource,
+  isRestartNoteSource,
   latestRestartContinuation,
+  restartContinuationBlockReason,
   runOutcome,
 } from "./RestartBackgroundNote.ts";
 import {
@@ -5941,6 +5944,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             snoozedUntil: null,
             snoozedAt: null,
             lastSnoozeWakeAt: alreadyAwake ? thread.lastSnoozeWakeAt : now,
+            limitRecovery: thread.limitRecovery ? { ...thread.limitRecovery, snooze: false } : null,
             updatedAt: alreadyAwake ? thread.updatedAt : now,
           };
         }
@@ -5970,6 +5974,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             snoozedUntil: null,
             snoozedAt: null,
             lastSnoozeWakeAt: thread.snoozedUntil == null ? thread.lastSnoozeWakeAt : now,
+            limitRecovery: thread.limitRecovery ? { ...thread.limitRecovery, snooze: false } : null,
             updatedAt: alreadyPinned && !promotes ? thread.updatedAt : now,
           };
         }
@@ -7464,14 +7469,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     message: Pick<OrchestrationV2ConversationMessage, "text" | "attachments" | "context">,
   ) {
     yield* ensureWithinTurnInputLimit(command, message.text);
-    if (isNativeMaintenanceCommand(message)) {
+    const rejectionReason = orchestrationV2SteerRejectionReason(message);
+    if (rejectionReason !== null) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
-        cause:
-          message.text.trim().toLowerCase() === "/compact"
-            ? "Context compaction must run as a separate turn. Queue it or wait for the active turn to finish."
-            : "Signing out must run as a separate turn. Queue it or wait for the active turn to finish.",
+        cause: `${rejectionReason} Queue it or wait for the active turn to finish.`,
       });
     }
     if (parseGoalCommand(message) !== null) {
@@ -8546,14 +8549,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (command.restartContinuationOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.restartContinuationOfRunId);
+      const now = yield* DateTime.now;
       if (
         !source ||
         !(
           isRestartContinuationSource(source, projection.providerTurns) ||
           continuationFailedBeforePrompt(source, projection.providerTurns)
         ) ||
-        projection.thread.archivedAt !== null ||
-        projection.thread.deletedAt !== null ||
         projection.thread.providerInstanceId !== source.providerInstanceId ||
         projection.runs.some(
           (run) =>
@@ -8562,6 +8564,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             !cancelledBeforeStart(run) &&
             runRanAfter(run, source),
         ) ||
+        restartContinuationBlockReason(
+          {
+            ...projection,
+            // readCommandProjection omits secret_request items, so read this source run's directly.
+            turnItems: (yield* projectionStore
+              .getThreadRecords(command.threadId, ["turnItems"], {
+                turnItemTypes: ["secret_request"],
+                turnItemRunId: source.id,
+              })
+              .pipe(mapDispatchError(command))).turnItems,
+          },
+          source,
+          now,
+          isRestartNoteSource(source, projection.providerTurns),
+        ) !== undefined ||
         (yield* stopReachedRun(command, command.threadId, source.id))
       ) {
         // Preserve the current row so stale automatic deliveries receive an
@@ -8572,7 +8589,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         )({
           type: "thread.metadata-updated",
           threadId: command.threadId,
-          occurredAt: yield* DateTime.now,
+          occurredAt: now,
           payload: projection.thread,
         });
         return;
@@ -15005,6 +15022,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           state.run.startedAt !== null ||
           state.preparationItem.status !== "interrupted"
         : failureItem === undefined) ||
+      (command.workLocally === true &&
+        (state.run.workspacePreparation.type !== "worktree" ||
+          projection.thread.worktreePath !== null)) ||
       projection.thread.archivedAt !== null ||
       projection.thread.deletedAt !== null
     ) {
@@ -15068,7 +15088,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     yield* emitEvent({
       ...scope,
       type: "run.updated",
-      payload: { ...state.run, status: "preparing", completedAt: null },
+      payload: {
+        ...state.run,
+        status: "preparing",
+        completedAt: null,
+        ...(command.workLocally ? { workspacePreparation: { type: "root" } } : {}),
+      },
     });
     // Messages held by this preparation follow the run again. A later run's hold stays in place.
     const preparationOwnsQueue = latestExecutedRun(projection.runs)?.id === state.run.id;

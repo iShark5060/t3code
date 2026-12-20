@@ -1,9 +1,10 @@
 import { Persistence } from "@t3tools/client-runtime/platform";
 import { EnvironmentQueryStore } from "@t3tools/client-runtime/state/query-persistence";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as TestClock from "effect/testing/TestClock";
 
 import { makeThreadProjectionFixture } from "../test-fixtures";
 import * as ConnectionStorage from "./storage";
@@ -41,6 +42,38 @@ describe("IndexedDB thread cache", () => {
       expect(yield* sequenceAfter(11)).toEqual(Option.some(12));
       expect(yield* sequenceAfter(13)).toEqual(Option.some(13));
       yield* cache.clear(environmentId);
+    }).pipe(Effect.provide(ConnectionStorage.layer)),
+  );
+
+  it.effect("keeps only the 64 most recently saved threads", () =>
+    Effect.gen(function* () {
+      const cache = yield* Persistence.EnvironmentCacheStore;
+      const environmentId = EnvironmentId.make("thread-bounded");
+      const ids = Array.from({ length: 70 }, (_, index) => `thread-${index}`);
+      yield* Effect.forEach(ids, (id) => {
+        const projection = makeThreadProjectionFixture();
+        const threadId = ThreadId.make(id);
+        return cache
+          .saveThread(environmentId, {
+            snapshotSequence: 1,
+            projection: {
+              ...projection,
+              thread: {
+                ...projection.thread,
+                id: threadId,
+                title: id,
+                lineage: { ...projection.thread.lineage, rootThreadId: threadId },
+              },
+            },
+          })
+          .pipe(Effect.andThen(TestClock.adjust("1 millis")));
+      });
+      const kept = yield* Effect.forEach(ids, (id) =>
+        cache.loadThread(environmentId, ThreadId.make(id)).pipe(Effect.map(Option.isSome)),
+      );
+      expect(kept.filter(Boolean)).toHaveLength(64);
+      expect(kept.slice(0, 6)).toEqual(Array(6).fill(false));
+      expect(kept.at(-1)).toBe(true);
     }).pipe(Effect.provide(ConnectionStorage.layer)),
   );
 });

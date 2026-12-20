@@ -441,7 +441,9 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           makeRun({ id: activeRunId, ordinal: 1, status: "running" }),
           makeRun({ id: cancelledRunId, ordinal: 2, status: "cancelled" }),
         ];
-        const currentProjection = () => makeProjection(baseParentShell, { runs: currentRuns });
+        let currentTurnItems: OrchestrationV2ThreadProjection["turnItems"] = [];
+        const currentProjection = () =>
+          makeProjection(baseParentShell, { runs: currentRuns, turnItems: currentTurnItems });
 
         const layer = layerService({
           getTimelinePage: () =>
@@ -545,7 +547,34 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           expect(awaiting.thread.status).toBe("waiting");
           expect(awaiting.thread.latestRunId).toBe(activeRunId);
 
+          const usageLimit = {
+            class: "usage_limit" as const,
+            message: "You have reached your quota for this period.",
+            code: null,
+            retryable: false,
+            resetAt: "2026-08-05T00:00:00.000Z",
+          };
           currentRuns = [makeRun({ id: activeRunId, ordinal: 1, status: "failed" })];
+          currentTurnItems = [
+            {
+              id: TurnItemId.make("item-mcp-usage-limit"),
+              threadId: parentThreadId,
+              runId: activeRunId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              type: "error",
+              failure: usageLimit,
+              status: "failed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          ];
           shellState = {
             status: "failed",
             latestRunId: activeRunId,
@@ -554,6 +583,12 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           };
           const failed = yield* service.readThread(makeScope(), { threadId: parentThreadId });
           expect(failed.thread.status).toBe("failed");
+          // A workflow in another environment reads why the run failed, to back off on a usage limit.
+          expect(failed.recentRuns[0]?.failure).toEqual({
+            class: "usage_limit",
+            message: usageLimit.message,
+            resetAt: usageLimit.resetAt,
+          });
 
           currentRuns = [makeRun({ id: cancelledRunId, ordinal: 2, status: "cancelled" })];
           shellState = {
@@ -1547,6 +1582,64 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         });
         expect(sends).toEqual([delegatedChildId]);
       }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("readThread reports the provider failure that ended a failed run", () =>
+    Effect.gen(function* () {
+      const usageLimit = {
+        class: "usage_limit" as const,
+        message: "You have reached your quota for this period.",
+        code: null,
+        retryable: false,
+        resetAt: "2026-08-05T00:00:00.000Z",
+      };
+      const shell = makeShell({
+        threadId: parentThreadId,
+        title: "Parent",
+        status: "failed",
+        activeRunId: null,
+      });
+      const projection = makeProjection(shell, {
+        runs: [makeRun({ id: activeRunId, ordinal: 1, status: "failed" })],
+        turnItems: [
+          {
+            id: TurnItemId.make("item-mcp-usage-limit"),
+            threadId: parentThreadId,
+            runId: activeRunId,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            type: "error",
+            failure: usageLimit,
+            status: "failed",
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
+        ],
+      });
+      const layer = layerService({
+        getTimelinePage: () =>
+          Effect.succeed({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
+        getThreadRecords: () => Effect.succeed(projection),
+        getThreadShell: () => Effect.succeed(shell),
+        getProjectThreadRecords: () => Effect.succeed(projection),
+        getRunCount: () => Effect.succeed(1),
+      });
+      const failed = yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.readThread(makeScope(), { threadId: parentThreadId });
+      }).pipe(Effect.provide(layer));
+      expect(failed.recentRuns[0]?.failure).toEqual({
+        class: "usage_limit",
+        message: usageLimit.message,
+        resetAt: usageLimit.resetAt,
+      });
     }),
   );
 });

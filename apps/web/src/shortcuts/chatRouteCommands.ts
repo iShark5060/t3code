@@ -248,8 +248,10 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
       },
       onKeyDown: (event) => {
         if (event.key !== "Escape") return false;
+        if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
         const selection = useThreadSelectionStore.getState();
         if (selection.selectedThreadKeys.size === 0) return false;
+        if (event.isComposing || event.keyCode === 229) return false;
         event.preventDefault();
         selection.clearSelection();
       },

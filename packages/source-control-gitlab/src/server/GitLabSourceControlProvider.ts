@@ -11,6 +11,7 @@ import {
 import * as GitLabCli from "./GitLabCli.ts";
 import * as GitLabChangeRequestTemplate from "./gitLabChangeRequestTemplate.ts";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
+import { makeKeyringCliProcess } from "@t3tools/source-control-core/server/keyringCliProcess";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import {
   combinedAuthOutput,
@@ -196,7 +197,8 @@ export const discovery = {
 
 export const make = Effect.gen(function* () {
   const gitlab = yield* GitLabCli.GitLabCli;
-  const { git, process } = yield* SourceControlHost.SourceControlHost;
+  const { git } = yield* SourceControlHost.SourceControlHost;
+  const process = yield* makeKeyringCliProcess;
 
   const publishHost = Effect.fn("GitLabSourceControlProvider.publishHost")(
     function* ({ cwd }: { readonly cwd: string }) {

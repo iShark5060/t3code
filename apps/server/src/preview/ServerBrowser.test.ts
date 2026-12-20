@@ -399,6 +399,11 @@ const shownDesktopTabs = new (class extends Set<string> {
   }
 })();
 const releasedDesktopTabs: Array<string> = [];
+const desktopAuthResponses: Array<{
+  readonly tabId: string;
+  readonly challengeId: string;
+  readonly credentials: { readonly username: string; readonly password: string } | null;
+}> = [];
 const desktopConnections: Array<{
   endpoint: string;
   context: ReturnType<typeof makeContext>;
@@ -476,6 +481,27 @@ const dependencies = Layer.mergeAll(
             return Effect.sync(() => desktopDetaches.off("shown", onShown));
           }).pipe(Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.succeed(false) })),
     loadFailure: () => undefined,
+    authChallenge: () => undefined,
+    authChallenges: Stream.callback<{
+      key: { threadId: string; tabId: string };
+      challenge: DesktopChannel.DesktopAuthChallenge | null;
+    }>((queue) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          const onAuth = (change: {
+            key: { threadId: string; tabId: string };
+            challenge: DesktopChannel.DesktopAuthChallenge | null;
+          }) => Queue.offerUnsafe(queue, change);
+          desktopDetaches.on("auth", onAuth);
+          return onAuth;
+        }),
+        (onAuth) => Effect.sync(() => desktopDetaches.off("auth", onAuth)),
+      ),
+    ),
+    respondToAuth: (key, challengeId, credentials) =>
+      Effect.sync(() => {
+        desktopAuthResponses.push({ tabId: key.tabId, challengeId, credentials });
+      }),
     endpoint: (key) =>
       Effect.acquireRelease(Effect.succeed(`ws://desktop/${key.tabId}`), () =>
         Effect.sync(() => {
@@ -562,6 +588,7 @@ beforeEach(() => {
   desktopDetachReady = Promise.withResolvers<void>();
   desktopReleased = Promise.withResolvers<void>();
   releasedDesktopTabs.length = 0;
+  desktopAuthResponses.length = 0;
   desktopConnections.length = 0;
 });
 
@@ -592,7 +619,9 @@ it.effect("preview_open reports its navigation timeout instead of the request bu
         _tag: "PreviewAutomationTimeoutError",
         timeoutMs: 15_000,
       });
-      expect(error.message).toBe("Preview automation open timed out after 15000ms.");
+      expect(error.message).toBe(
+        "Preview automation open exceeded the browser's operation deadline. The browser responded; check preview_status.tabs for the opened or reused tab and use its tabId before retrying.",
+      );
       // The failed open returned no tabId, so its tab must not linger and block later opens.
       const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
       expect(sessions.map((session) => session.tabId)).toEqual([tabId]);
@@ -745,6 +774,46 @@ it.effect("a tab the desktop does not draw is marked headless, so the desktop st
 
       expect(headlessOf(tabId)).toBe(true);
       expect(headlessOf(desktopTab.tabId)).toBeUndefined();
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a desktop tab whose window stops painting moves to headless at the same page", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const manager = yield* Manager.PreviewManager;
+      yield* ready;
+      desktopRendersNext = true;
+      desktopPageUrl = "https://example.com/account";
+      const { tabId } = yield* manager.open({
+        threadId: scope.thread.threadId,
+        runtime: "server",
+        url: desktopPageUrl,
+      });
+      yield* manager.reportStatus({
+        threadId: scope.thread.threadId,
+        tabId,
+        navStatus: { _tag: "Success", url: desktopPageUrl, title: "Account" },
+        canGoBack: false,
+        canGoForward: false,
+        serverControlled: true,
+      });
+      // A Wayland window on a hidden workspace answers no capture at all.
+      heldStill = () => new Promise(() => {});
+      const stalled = yield* browser.attachViewer(viewerInput(tabId, true));
+      let end = yield* Queue.take(stalled.output);
+      while (end._tag !== "reconnect") end = yield* Queue.take(stalled.output);
+      heldStill = null;
+      const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
+      expect(sessions.find((session) => session.tabId === tabId)?.headless).toBe(true);
+
+      yield* browser.attachViewer(viewerInput(tabId, true));
+      expect(desktopConnections).toHaveLength(1);
+      expect(contexts.at(-1)!.page.goto).toHaveBeenCalledWith(
+        "https://example.com/account",
+        expect.objectContaining({ waitUntil: "commit" }),
+      );
     }),
   ).pipe(Effect.provide(layer)),
 );
@@ -2664,6 +2733,68 @@ it.effect("an HTTP Basic challenge asks for credentials and sends them to Chromi
       );
     }),
   ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "a desktop tab's sign-in shows in status and an agent's dismissal reaches the desktop",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { broker } = yield* ready;
+        const manager = yield* Manager.PreviewManager;
+        desktopRendersNext = true;
+        const opened = yield* manager.open({ threadId: scope.thread.threadId, runtime: "server" });
+        const tabId = PreviewTabId.make(opened.tabId);
+        yield* broker.invoke({ scope, tabId, operation: "status", input: {} });
+        const page = desktopConnections[0]!.context.page;
+        const key = { threadId: scope.thread.threadId, tabId };
+        const challenge = {
+          id: "desktop-1",
+          message: "http://127.0.0.1:18714 asks you to sign in. It says: test",
+        };
+        const answered = Promise.withResolvers<void>();
+        yield* Effect.addFinalizer(() => Effect.sync(() => answered.resolve()));
+        // The desktop holds the navigation until someone answers its sign-in.
+        page.goto.mockImplementationOnce(async () => {
+          desktopDetaches.emit("auth", { key, challenge });
+          await answered.promise;
+        });
+        yield* broker.invoke({
+          scope,
+          tabId,
+          operation: "navigate",
+          input: { url: "http://127.0.0.1:18714/" },
+        });
+        const pending = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          tabId,
+          operation: "status",
+          input: {},
+        });
+        expect(pending.dialog).toMatchObject({
+          type: "auth",
+          authChallengeId: "desktop-1",
+          message: challenge.message,
+        });
+
+        yield* broker.invoke({
+          scope,
+          tabId,
+          operation: "dialog",
+          input: { accept: false, authChallengeId: "desktop-1" },
+        });
+        expect(desktopAuthResponses).toEqual([
+          { tabId, challengeId: "desktop-1", credentials: null },
+        ]);
+        const settled = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          tabId,
+          operation: "status",
+          input: {},
+        });
+        expect(settled.dialog).toBeFalsy();
+      }),
+    ).pipe(Effect.provide(layer)),
 );
 
 it.effect("closing a tab with an unsaved-changes guard still closes it", () =>

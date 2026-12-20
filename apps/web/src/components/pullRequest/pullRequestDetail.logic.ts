@@ -348,7 +348,6 @@ export function describePullRequestChecks(
   ).length;
   const pending = checks.filter((check) => check.status === "pending").length;
   const actionRequired = checks.filter((check) => check.status === "action-required").length;
-  const passed = checks.filter((check) => check.status === "success").length;
   const parts: string[] = [];
   const total = checks.length;
   if (pending > 0) parts.push(resolve(msg`${{ pending }} of ${{ total }} running`));
@@ -362,11 +361,7 @@ export function describePullRequestChecks(
         : resolve(msg`${{ failed }} of ${{ total }} failing`),
     );
   }
-  if (parts.length === 0) {
-    return passed === total
-      ? resolve(msg("All checks passed"))
-      : resolve(msg`${{ passed }} of ${{ total }} passing`);
-  }
+  if (parts.length === 0) return resolve(msg("All checks passed"));
   return parts.join(" · ");
 }
 
@@ -1253,7 +1248,9 @@ export function buildFixFindingsHandoff(input: {
             `The conversation was truncated; more review comments may exist on ${sourceControlClients.hostLabelForChangeRequestUrl(input.url)}.`,
           ]
         : []),
-      ...(omitted > 0 ? [`${omitted} further findings were omitted.`] : []),
+      ...(omitted > 0
+        ? [`${omitted} further ${omitted === 1 ? "finding was" : "findings were"} omitted.`]
+        : []),
       ...(includedThreads.length === 0 &&
       includedChecks.length === 0 &&
       includedRemarks.length === 0
@@ -1487,7 +1484,9 @@ function remarkText(remark: string, review: ReadonlyArray<string>): string {
   end = graphemeCutIndex(characters, end);
   const kept = trimCutPrefix(characters.slice(0, end).join(""), characters[end] ?? "");
   const omitted = remark.length - kept.length;
-  return `${kept}\n… ${omitted} more characters of the review summary are omitted; read it at the review link.\n\n${after}`;
+  const noun =
+    omitted === 1 ? "character of the review summary is" : "characters of the review summary are";
+  return `${kept}\n… ${omitted} more ${noun} omitted; read it at the review link.\n\n${after}`;
 }
 
 /** A GitHub review summary's link and the line comments it posted, which live in other threads. */

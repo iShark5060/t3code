@@ -216,12 +216,21 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
                   sensitive: true,
                 })),
               );
+  // The tool can't set where a client signs in, so a save keeps the saved client's endpoints.
+  const savedOAuth =
+    transport?.type === "http" && transport.oauth?.clientId === server.oauth?.clientId
+      ? transport.oauth
+      : undefined;
   const oauth =
     server.oauth === undefined
       ? {}
       : {
           oauth: {
             clientId: server.oauth.clientId,
+            ...(savedOAuth?.issuer === undefined ? {} : { issuer: savedOAuth.issuer }),
+            ...(savedOAuth?.tokenEndpoint === undefined
+              ? {}
+              : { tokenEndpoint: savedOAuth.tokenEndpoint }),
             ...(clientSecret === undefined ? {} : { clientSecret }),
           },
         };
@@ -249,7 +258,12 @@ const projectServerEntry = Effect.fn("EnvironmentToolkit.projectServerEntry")(fu
   if (server.command !== undefined || server.url !== undefined) {
     return yield* mcpServerConfig(server, existing, projectId);
   }
-  if (server.args !== undefined || server.env !== undefined || server.headers !== undefined) {
+  if (
+    server.args !== undefined ||
+    server.env !== undefined ||
+    server.headers !== undefined ||
+    server.oauth !== undefined
+  ) {
     return yield* invalid(
       "Give `command` or `url`, or only `enabled` to switch the environment's.",
     );

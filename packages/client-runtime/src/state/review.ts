@@ -219,6 +219,10 @@ export function createReviewEnvironmentAtoms<R, E>(
       staleTimeMs: 5_000,
     }),
     diffPreview,
+    fetchBase: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:review:fetch-base",
+      tag: WS_METHODS.reviewFetchBase,
+    }),
     /**
      * Call before refreshing a preview for a user Refresh: once it settles, its loaded patches
      * re-read even if unchanged.

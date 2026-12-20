@@ -59,7 +59,6 @@ import type * as ProviderContinuationRequests from "@t3tools/provider-core/serve
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { PROMPT_SUGGESTION_INSTRUCTION } from "@t3tools/provider-core/server/promptSuggestion";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
-
 import { resolveAttachmentPath, resolveAttachmentPathById } from "../../attachmentStore.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ModelManifest from "../../provider/ModelManifest.ts";
@@ -255,7 +254,7 @@ describe("CodexAdapter runtime policy", () => {
         granular: {
           mcp_elicitations: true,
           request_permissions: false,
-          rules: false,
+          rules: true,
           sandbox_approval: false,
           skill_approval: false,
         },
@@ -780,6 +779,17 @@ describe("CodexAdapter session lifecycle & initialize", () => {
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("declares managed human command approval support on initialize", () =>
+    Effect.gen(function* () {
+      const { controller } = yield* openCodexHarness({ scenario: "human-command-capability" });
+      const initialize = controller.requests().find((request) => request.method === "initialize");
+      assert.deepInclude(
+        (initialize?.params as { readonly capabilities?: object } | undefined)?.capabilities,
+        { experimentalApi: true, requiredHumanApproval: true },
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("sends one initialize when two threads start on a fresh session at once", () =>
     Effect.gen(function* () {
       const initializeAwaiting = yield* Deferred.make<void>();
@@ -1268,16 +1278,23 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
   );
 
   it.effect.each([
-    { name: "dangerous command", networkApprovalContext: undefined, asks: false },
+    { name: "dangerous command", networkApprovalContext: undefined, kind: undefined, asks: false },
     {
       name: "managed-network command",
       networkApprovalContext: { host: "example.com", protocol: "https" },
+      kind: undefined,
       asks: true,
     },
-  ] as const)("full access asks about a $name: $asks", ({ networkApprovalContext, asks }) =>
+    {
+      name: "managed human command",
+      networkApprovalContext: undefined,
+      kind: "humanCommand",
+      asks: true,
+    },
+  ] as const)("full access asks about a $name: $asks", ({ networkApprovalContext, kind, asks }) =>
     Effect.gen(function* () {
       const { harness, thread } = yield* openCodexHarness({
-        scenario: `full-access-command-${asks}`,
+        scenario: `full-access-command-${kind ?? "command"}-${asks}`,
         client: {
           onTurnStart: ({ threadId, turnId, controller }) =>
             Effect.gen(function* () {
@@ -1288,6 +1305,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
                 command: "/bin/bash -lc 'rm -rf ./node_modules'",
                 startedAtMs: 0,
                 ...(networkApprovalContext === undefined ? {} : { networkApprovalContext }),
+                ...(kind === undefined ? {} : { kind }),
               });
               yield* controller.completeTurn({ threadId, turnId, status: "completed" });
             }),
@@ -1306,6 +1324,136 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       yield* turn.respond({ requestId: request.id, decision: "accept" });
       assert.equal((yield* turn.awaitTerminal()).status, "completed");
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("starts the turn on the managed default when policy disallows the mode's profile", () =>
+    Effect.gen(function* () {
+      let starts = 0;
+      const { thread, controller } = yield* openCodexHarness({
+        scenario: "codex-managed-permission-profile",
+        client: {
+          onRequest: (method, params, _ctrl, fallback) => {
+            if (method !== "turn/start") return fallback();
+            starts += 1;
+            if (starts === 1) {
+              return Effect.fail(
+                codexRpcError(
+                  method,
+                  -32600,
+                  "managed requirements do not allow `:danger-full-access`",
+                ),
+              );
+            }
+            assert.notProperty(params as object, "sandboxPolicy");
+            return fallback();
+          },
+        },
+      });
+      const turn = yield* thread.startTurn("Reply OK.", {
+        runtimePolicy: { runtimeMode: "full-access" },
+      });
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      assert.equal(starts, 2);
+      assert.equal(
+        controller.requests().filter((request) => request.method === "turn/start").length,
+        2,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each(
+    (["auto", "auto-accept-edits"] as const).flatMap((runtimeMode) =>
+      (
+        [
+          {
+            name: "a project-limited profile",
+            sandbox: { type: "workspaceWrite", writableRoots: [], networkAccess: false },
+            retries: true,
+          },
+          {
+            name: "full access",
+            sandbox: { type: "dangerFullAccess" },
+            retries: false,
+          },
+          {
+            name: "a profile with network access",
+            sandbox: { type: "workspaceWrite", writableRoots: [], networkAccess: true },
+            retries: false,
+          },
+          {
+            name: "a profile writing outside the workspace",
+            sandbox: { type: "workspaceWrite", writableRoots: ["/home"], networkAccess: false },
+            retries: false,
+          },
+          {
+            name: "a profile writing a backslash-named sibling",
+            sandbox: {
+              type: "workspaceWrite",
+              writableRoots: ["/workspace\\outside"],
+              networkAccess: false,
+            },
+            retries: false,
+          },
+          {
+            name: "a profile writing Codex's protected folder",
+            sandbox: {
+              type: "workspaceWrite",
+              writableRoots: ["/workspace/.codex"],
+              networkAccess: false,
+            },
+            retries: false,
+          },
+        ] as const
+      ).map((entry) => ({ runtimeMode, ...entry })),
+    ),
+  )(
+    "$runtimeMode keeps the managed sandbox only when it fits the workspace: $name",
+    ({ runtimeMode, sandbox, retries }) =>
+      Effect.gen(function* () {
+        let starts = 0;
+        const rejection = "managed requirements do not allow `:workspace`";
+        const { thread } = yield* openCodexHarness({
+          scenario: `codex-managed-permission-profile-${runtimeMode}`,
+          runtimePolicy: { runtimeMode },
+          client: {
+            onRequest: (method, params, _ctrl, fallback) => {
+              if (method === "thread/start") {
+                return fallback().pipe(
+                  Effect.map((response) =>
+                    typeof response === "object" && response !== null
+                      ? { ...response, sandbox }
+                      : response,
+                  ),
+                );
+              }
+              if (method !== "turn/start") return fallback();
+              starts += 1;
+              if (starts === 1) return Effect.fail(codexRpcError(method, -32600, rejection));
+              assert.notProperty(params as object, "sandboxPolicy");
+              return fallback();
+            },
+          },
+        });
+        const started = thread.startTurn("Reply OK.", { runtimePolicy: { runtimeMode } });
+        if (retries) {
+          const turn = yield* started;
+          assert.equal((yield* turn.awaitTerminal()).status, "completed");
+          assert.equal(starts, 2);
+        } else {
+          const error = yield* Effect.flip(started);
+          let cause: unknown = error;
+          let found = false;
+          while (cause !== null && typeof cause === "object") {
+            if ("errorMessage" in cause && String(cause.errorMessage).includes(rejection)) {
+              found = true;
+              break;
+            }
+            cause = "cause" in cause ? cause.cause : undefined;
+          }
+          assert.isTrue(found);
+          assert.equal(starts, 1);
+        }
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect.each([
@@ -4824,6 +4972,49 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("lets the agent mark a background command it waits on as awaited", () =>
+    Effect.gen(function* () {
+      const { adapter, harness, thread } = yield* openCodexHarness({
+        scenario: "codex-bg-await",
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              yield* controller.emitCommand({
+                threadId,
+                turnId,
+                id: "bg-cmd",
+                command: BG_COMMAND,
+                processId: "4242",
+                status: "inProgress",
+              });
+              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+            }),
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "thread/backgroundTerminals/list"
+              ? Effect.succeed({ data: [{ processId: "4242" }], nextCursor: null })
+              : fallback(),
+        },
+      });
+      yield* thread.turn("Run the tests in the background and wait for the result.");
+      const command = harness
+        .eventsOf("turn_item.updated")
+        .flatMap((e) => (e.turnItem.type === "command_execution" ? [e.turnItem] : []))
+        .at(-1);
+      const taskId = command?.nativeItemRef?.nativeId ?? String(command?.id);
+      const capabilities = yield* adapter.getCapabilities();
+      assert.isTrue(capabilities.tools.supportsBackgroundWait === true);
+      assert.isDefined(harness.session.awaitBackgroundTasks);
+      assert.deepEqual(
+        yield* harness.session.awaitBackgroundTasks!({
+          providerThread: thread.currentProviderThread(),
+          taskIds: [taskId],
+          awaited: true,
+        }),
+        { matched: [taskId] },
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect.each([
     { stop: "onStop" as const, woken: ["CODEX_BG_OTHER_DONE"] },
     { stop: "onStopAbandoned" as const, woken: ["CODEX_BG_OTHER_DONE", "CODEX_BG_WAKE_DONE"] },
@@ -7319,5 +7510,55 @@ describe("CodexAdapter file-change approval paths", () => {
         assert.equal(seen[0]?.kind, "file-change");
         assert.equal(seen[4]?.kind, "file-read");
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("asks fresh for every managed human command, offering only one-time decisions", () =>
+    Effect.gen(function* () {
+      const decisions: Array<[string, unknown]> = [];
+      const { harness, thread } = yield* openCodexHarness({
+        scenario: "codex-human-command-approvals",
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              const ask = (itemId: string, kind?: "humanCommand") =>
+                controller
+                  .sendServerRequest("item/commandExecution/requestApproval", {
+                    threadId,
+                    turnId,
+                    itemId,
+                    startedAtMs: 1,
+                    command: "gog gmail send",
+                    ...(kind === undefined ? {} : { kind }),
+                  })
+                  .pipe(Effect.tap((res) => Effect.sync(() => decisions.push([itemId, res]))));
+              yield* ask("command");
+              yield* ask("human-1", "humanCommand");
+              yield* ask("human-2", "humanCommand");
+              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+            }),
+        },
+      });
+      const turn = yield* thread.startTurn("Send the mail.", {
+        runtimePolicy: { runtimeMode: "approval-required" },
+      });
+      const command = yield* turn.awaitRequest();
+      assert.isUndefined(approvalItem(harness, command)?.options);
+      yield* turn.respond({ requestId: command.id, decision: "acceptForSession" });
+      const human = yield* turn.awaitRequest((r) => r.id !== command.id);
+      assert.deepEqual(
+        approvalItem(harness, human)?.options?.map((option) => option.decision),
+        ["cancel", "decline", "accept"],
+      );
+      yield* turn.respond({ requestId: human.id, decision: "acceptForSession" });
+      const again = yield* turn.awaitRequest((r) => r.id !== command.id && r.id !== human.id);
+      yield* turn.respond({ requestId: again.id, decision: "decline" });
+      yield* turn.awaitTerminal();
+
+      assert.deepEqual(decisions, [
+        ["command", { decision: "acceptForSession" }],
+        ["human-1", { decision: "accept" }],
+        ["human-2", { decision: "decline" }],
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 });

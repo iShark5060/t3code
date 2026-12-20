@@ -484,7 +484,8 @@ it.effect("copies the baseline of a repository whose uncommitted work a turn lef
           checkpointStoreTestLayer({
             isGitRepository: () => Effect.succeed(true),
             resolveCleanHead: () => Effect.succeed(null),
-            hasCheckpointRef: () => Effect.succeed(true),
+            hasCheckpointRef: ({ checkpointRef }) =>
+              Effect.succeed(!checkpointRef.includes("/start-")),
             copyCheckpointRefIfUnchanged: ({ fromCheckpointRef, toCheckpointRef, excludePaths }) =>
               record(
                 `copy ${ordinal(fromCheckpointRef)} to ${ordinal(toCheckpointRef)} without ${excludePaths?.join()}`,

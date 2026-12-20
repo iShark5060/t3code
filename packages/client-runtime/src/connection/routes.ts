@@ -175,7 +175,10 @@ export function isDirectUploadConnection(
   const tag = connection?.target._tag;
   if (tag !== "PrimaryConnectionTarget" && tag !== "BearerConnectionTarget") return false;
   try {
-    const kind = directAddressKind(new URL(connection!.httpBaseUrl).hostname, tailscalePeer);
+    const hostname = new URL(connection!.httpBaseUrl).hostname;
+    // Browsers resolve every `.localhost` name to loopback (RFC 6761).
+    if (hostname.endsWith(".localhost")) return true;
+    const kind = directAddressKind(hostname, tailscalePeer);
     return kind === "loopback" || kind === "tailnet" || kind === "vpn";
   } catch {
     return false;
@@ -400,10 +403,11 @@ export function mergeLearnedRoutes(input: {
   }
   const signature = (routes: ReadonlyArray<ConnectionRoute>) =>
     routes
-      .map(
-        (route) =>
-          `${connectionRouteId(route.target)} ${routeHttpBaseUrl(route) ?? ""} ${connectionRouteKind(route)}`,
-      )
+      .map((route) => {
+        const profile = Option.getOrNull(route.profile);
+        const network = profile?._tag === "BearerConnectionProfile" ? (profile.network ?? "") : "";
+        return `${connectionRouteId(route.target)} ${routeHttpBaseUrl(route) ?? ""} ${connectionRouteKind(route)} ${network}`;
+      })
       .join("\n");
   return signature(saved) === signature(next) ? null : next;
 }

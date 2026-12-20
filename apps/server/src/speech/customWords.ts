@@ -14,11 +14,11 @@ export function makeSpeechTextCorrector(
   const MATCH_THRESHOLD = 0.18;
 
   const ASCII_SIMPLE = /^[a-z0-9]+$/i;
-  const NON_ALNUM = /[^\p{L}\p{N}]+/gu;
+  const NON_ALNUM = /[^\p{L}\p{M}\p{N}]+/gu;
   const matchKey = (value: string) =>
     ASCII_SIMPLE.test(value)
       ? value.toLocaleLowerCase()
-      : value.replace(NON_ALNUM, "").toLocaleLowerCase();
+      : value.normalize("NFC").replace(NON_ALNUM, "").toLocaleLowerCase();
 
   const isAsciiKey = (value: string) => ASCII_SIMPLE.test(value);
 
@@ -281,7 +281,15 @@ export function makeSpeechTextCorrector(
     for (const match of text.matchAll(pattern)) {
       output += apply(text.slice(cursor, match.index));
       const matched = normalizeWord(match[0]).toLocaleLowerCase();
-      const term = lookup.get(matched) ?? foldedLookup.get(foldApostrophes(matched)) ?? match[0];
+      const exact = lookup.get(matched) ?? foldedLookup.get(foldApostrophes(matched));
+      // Unicode `iv` uses simple case folding, which can differ from toLocaleLowerCase() (e.g. ς/σ, ſ/s).
+      const folded =
+        exact === undefined
+          ? spellings.find(({ spelling }) =>
+              new RegExp(`^(?:${escapeSpelling(match[0])})$`, "iv").test(spelling),
+            )?.term
+          : undefined;
+      const term = exact ?? folded ?? match[0];
       // An all-lowercase term has no casing to impose, so the spoken capitals stay.
       output += lowercaseTerms.has(foldApostrophes(matched)) ? match[0] : term;
       cursor = match.index + match[0].length;

@@ -329,15 +329,83 @@ describe("CursorAdapter", () => {
         cachedInputTokens: 0,
         cacheCreationTokens: 31_955,
         outputTokens: 181,
+        models: ["claude-fable-5"],
       },
       contextFill: { usedTokens: 8_304, maxTokens: 200_000 },
     },
+    {
+      reason: "the usage of a run cancelled before its turn ended",
+      wait: Effect.succeed(
+        cursorRunResult("cancelled", {
+          model: { id: "claude-fable-5" },
+          usage: {
+            inputTokens: 1_200,
+            outputTokens: 80,
+            cacheReadTokens: 1_000,
+            cacheWriteTokens: 0,
+            totalTokens: 1_280,
+            reasoningTokens: 25,
+          },
+        }),
+      ),
+      failure: null,
+      status: "cancelled" as const,
+      usage: {
+        usageStatus: "partial" as const,
+        inputTokens: 1_200,
+        cachedInputTokens: 1_000,
+        cacheCreationTokens: 0,
+        outputTokens: 80,
+        reasoningTokens: 25,
+        models: ["claude-fable-5"],
+      },
+    },
+    {
+      reason: "the run's total usage and no model when Cursor picked it",
+      updates: [
+        {
+          type: "turn-ended",
+          usage: { inputTokens: 500, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        },
+      ] satisfies ReadonlyArray<InteractionUpdate>,
+      wait: Effect.succeed(
+        cursorRunResult("finished", {
+          model: { id: "default" },
+          usage: {
+            inputTokens: 900,
+            outputTokens: 45,
+            cacheReadTokens: 300,
+            cacheWriteTokens: 0,
+            totalTokens: 945,
+          },
+        }),
+      ),
+      failure: null,
+      usage: {
+        usageStatus: "complete" as const,
+        inputTokens: 900,
+        cachedInputTokens: 300,
+        cacheCreationTokens: 0,
+        outputTokens: 45,
+      },
+    },
   ])(
     "ends the turn with $reason",
-    ({ updates = [], runError, rejectCause, resultText, failure, answers, usage, contextFill }) =>
+    ({
+      updates = [],
+      runError,
+      rejectCause,
+      resultText,
+      failure,
+      answers,
+      usage,
+      wait: waitOverride,
+      ...expected
+    }) =>
       Effect.gen(function* () {
         const wait =
-          rejectCause !== undefined
+          waitOverride ??
+          (rejectCause !== undefined
             ? Effect.fail(
                 new CursorAgentSdk.CursorAgentSdkRunnerError({
                   method: "run.wait",
@@ -350,18 +418,21 @@ describe("CursorAdapter", () => {
                   ...(runError ? { error: runError } : {}),
                   ...(resultText ? { result: resultText } : {}),
                 }),
-              );
+              ));
         const { harness, thread } = yield* openCursorHarness({
           model: "claude-fable-5",
           agentId: "native-cursor-failure",
-          readContextUsage: Effect.succeed(contextFill),
+          readContextUsage: Effect.succeed(expected.contextFill),
           onSend: Effect.fn("CursorOutcome.onSend")(function* ({ emitDelta, agentId }) {
             for (const update of updates) yield* emitDelta(update);
             return { agentId, runId: "native-cursor-run", wait, cancel: Effect.void };
           }),
         });
         const { terminal } = yield* thread.turn("hi");
-        assert.equal(terminal.status, failure === null ? "completed" : "failed");
+        assert.equal(
+          terminal.status,
+          expected.status ?? (failure === null ? "completed" : "failed"),
+        );
         assert.equal(terminal.failure?.class, failure?.class);
         assert.equal(terminal.failure?.message, failure?.message);
         if (answers !== undefined) {
@@ -377,7 +448,11 @@ describe("CursorAdapter", () => {
           const completed = harness.providerTurns().find((t) => t.completedAt !== null);
           assert.isDefined(completed);
           assert.deepInclude(completed.turnTokenUsage, usage);
-          assert.deepInclude(completed.tokenUsage, contextFill);
+          assert.deepEqual(completed.turnTokenUsage?.models, usage.models);
+          assert.equal(completed.model, usage.models?.[0]);
+          if (expected.contextFill !== undefined) {
+            assert.deepInclude(completed.tokenUsage, expected.contextFill);
+          }
         }
       }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );

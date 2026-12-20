@@ -5,7 +5,10 @@ import {
   type ProviderApprovalOption,
   type RuntimeRequestId,
 } from "@t3tools/contracts";
-import { PROJECT_APPROVAL_LABEL } from "@t3tools/client-runtime/state/thread-requests";
+import {
+  localizeApprovalOptions,
+  PROJECT_APPROVAL_LABEL,
+} from "@t3tools/client-runtime/state/thread-requests";
 import { msg, useGT, useMessages } from "gt-react";
 import { memo } from "react";
 import { EllipsisIcon, TriangleAlertIcon } from "lucide-react";
@@ -57,23 +60,25 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
   const gt = useGT();
   const m = useMessages();
   const canRememberApproval = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
-  // Provider options carry server-authored labels; only the built-in defaults are translated.
-  const options: ReadonlyArray<ProviderApprovalOption> =
-    providerOptions ??
-    DEFAULT_APPROVAL_OPTIONS.map((option) => ({ ...option, label: m(option.label) }));
+  const options: ReadonlyArray<ProviderApprovalOption> = providerOptions
+    ? localizeApprovalOptions(providerOptions, m)
+    : DEFAULT_APPROVAL_OPTIONS.map((option) => ({ ...option, label: m(option.label) }));
   const primaryOptions = options.filter(
     (option) => option.decision === "decline" || option.decision === "accept",
   );
-  const moreOptions = options.filter(
+  const secondaryOptions = options.filter(
     (option) =>
       option.decision !== "decline" &&
       option.decision !== "accept" &&
       (option.scope !== "project" || canRememberApproval),
   );
+  const inlineOptions =
+    secondaryOptions.length <= 1 ? [...primaryOptions, ...secondaryOptions] : primaryOptions;
+  const moreOptions = secondaryOptions.length > 1 ? secondaryOptions : [];
 
   return (
     <>
-      {primaryOptions.map((option) => {
+      {inlineOptions.map((option) => {
         const buttonProps = {
           disabled: disabled || isResponding || !canRespond,
           "aria-description": option.warning,

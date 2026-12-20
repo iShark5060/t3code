@@ -264,69 +264,67 @@ describe("Regressions: Provider Event Ingestion", () => {
     );
   });
 
-  it.effect(
-    "[#16647] stores tool image bytes only where a tool-output-image asset serves them",
-    () => {
-      const t1 = Thread.ref("tool-image-bytes");
-      const readBase64 = Buffer.alloc(30_000, 7).toString("base64");
-      const screenshotBase64 = Buffer.alloc(20_000, 9).toString("base64");
-      return story(
-        Story.runningTurn(t1, "look at these"),
-        Story.emit(
-          Provider.turnItem(t1, {
-            id: "read-image",
-            type: "dynamic_tool",
-            status: "completed",
-            toolName: "Read",
-            input: {},
-            output: {
-              type: "image",
-              file: { base64: readBase64, type: "image/png", originalSize: 30_000 },
-            },
-          }),
-        ),
-        Story.emit(
-          Provider.turnItem(t1, {
-            id: "screenshot",
-            type: "dynamic_tool",
-            status: "completed",
-            toolName: "mcp__t3-code__device_screenshot",
-            input: {},
-            output: {
-              content: [
-                {
-                  type: "image",
-                  source: { type: "base64", media_type: "image/png", data: screenshotBase64 },
-                },
-              ],
-            },
-          }),
-        ),
-        Story.events(t1, (events) => {
-          const json = events
-            .filter((event) => event.type === "turn-item.updated")
-            .map((event) => JSON.stringify(event))
-            .join("\n");
-          assert.isFalse(json.includes(readBase64));
-          assert.isTrue(json.includes(screenshotBase64));
-        }),
-        Story.projection(t1, (p) => {
-          const output = (id: string) => {
-            const item = p.turnItems.find((candidate) => candidate.id === id);
-            return item?.type === "dynamic_tool" ? item.output : null;
-          };
-          assert.deepEqual(output("read-image"), {
+  it.effect("[#16647] stores served tool image bytes as attachment files, not in SQLite", () => {
+    const t1 = Thread.ref("tool-image-bytes");
+    const readBase64 = Buffer.alloc(30_000, 7).toString("base64");
+    const screenshotBase64 = Buffer.alloc(20_000, 9).toString("base64");
+    return story(
+      Story.runningTurn(t1, "look at these"),
+      Story.emit(
+        Provider.turnItem(t1, {
+          id: "read-image",
+          type: "dynamic_tool",
+          status: "completed",
+          toolName: "Read",
+          input: {},
+          output: {
             type: "image",
-            file: { type: "image/png", originalSize: 30_000, sizeBytes: 30_000 },
-          });
-          assert.deepEqual(toolOutputImages(output("screenshot")), [
-            { mimeType: "image/png", data: screenshotBase64 },
-          ]);
+            file: { base64: readBase64, type: "image/png", originalSize: 30_000 },
+          },
         }),
-        Story.emit(Provider.turnCompleted(t1)),
-      );
-    },
-  );
+      ),
+      Story.emit(
+        Provider.turnItem(t1, {
+          id: "screenshot",
+          type: "dynamic_tool",
+          status: "completed",
+          toolName: "mcp__t3-code__device_screenshot",
+          input: {},
+          output: {
+            content: [
+              {
+                type: "image",
+                source: { type: "base64", media_type: "image/png", data: screenshotBase64 },
+              },
+            ],
+          },
+        }),
+      ),
+      Story.events(t1, (events) => {
+        const json = events
+          .filter((event) => event.type === "turn-item.updated")
+          .map((event) => JSON.stringify(event))
+          .join("\n");
+        assert.isFalse(json.includes(readBase64));
+        assert.isFalse(json.includes(screenshotBase64));
+      }),
+      Story.projection(t1, (p) => {
+        const output = (id: string) => {
+          const item = p.turnItems.find((candidate) => candidate.id === id);
+          return item?.type === "dynamic_tool" ? item.output : null;
+        };
+        assert.deepEqual(output("read-image"), {
+          type: "image",
+          file: { type: "image/png", originalSize: 30_000, sizeBytes: 30_000 },
+        });
+        const [stored] = toolOutputImages(output("screenshot"));
+        assert.equal(stored?.data, undefined);
+        assert.equal(typeof stored?.attachmentId, "string");
+        assert.isFalse(JSON.stringify(output("screenshot")).includes(screenshotBase64));
+      }),
+      Story.emit(Provider.turnCompleted(t1)),
+    );
+  });
 
   it.effect.each([
     { name: "where it was queued", atPromptStart: false },

@@ -8,6 +8,7 @@ import type {
   OrchestrationV2UserInputQuestion,
   ProviderApprovalFullAccessOverride,
   ProviderApprovalOption,
+  ProviderApprovalPromptSummary,
   ProviderApprovalPushHooks,
   ProviderApprovalDecision,
   ProviderRequestKind,
@@ -25,7 +26,7 @@ import * as DateTime from "effect/DateTime";
 import type { AtomCommandResult } from "./runtime.ts";
 import type { ThreadStructure, ThreadStructureVisibleTurnItem } from "./models.ts";
 import { mSource, msg } from "gt-i18n";
-import type { M } from "gt-i18n";
+import type { M, Msg } from "gt-i18n";
 
 export type ApprovalResponder = (
   requestId: RuntimeRequestId,
@@ -62,6 +63,8 @@ export interface ThreadPendingApproval {
   readonly requestKind: ProviderRequestKind;
   readonly createdAt: string;
   readonly detail?: string;
+  /** Set when `detail` is the server's English summary of the tool kind; cards show `approvalDetail`. */
+  readonly detailSummary?: ProviderApprovalPromptSummary;
   readonly reason?: string;
   readonly fullAccessOverride?: ProviderApprovalFullAccessOverride;
   readonly appName?: string;
@@ -315,6 +318,47 @@ export function pushHooksApprovalRows(
       code: command,
     })),
   ];
+}
+
+const APPROVAL_DETAIL_SUMMARIES = {
+  command: msg("Ran command"),
+  file_change: msg({ context: "what an agent's tool did, in the past tense" })`Changed files`,
+  file_read: msg("Read file"),
+  file_search: msg("Searched files"),
+} satisfies Record<ProviderApprovalPromptSummary, string | Msg>;
+
+/** What an approval card shows as the request: the agent's own text, or the summary of its kind. */
+export function approvalDetail(
+  approval: Pick<ThreadPendingApproval, "detail" | "detailSummary">,
+  resolve: M = mSource,
+): string | undefined {
+  return approval.detailSummary
+    ? resolve(APPROVAL_DETAIL_SUMMARIES[approval.detailSummary])
+    : approval.detail;
+}
+
+// Adapters write these labels in English for the choices T3 Code itself names. Any other label is
+// the provider's own text and is shown as sent.
+const APPROVAL_OPTION_LABELS: ReadonlyMap<string, string | Msg> = new Map<string, string | Msg>([
+  ["Allow once", msg("Allow once")],
+  ["Always allow", msg("Always allow")],
+  ["Allow for this thread", msg("Allow for this thread")],
+  ["Always allow this session", msg("Always allow this session")],
+  ["Approve", msg({ context: "verb, response to an approval request" })`Approve`],
+  ["Decline", msg({ context: "verb, response to an approval request" })`Decline`],
+  ["Deny", msg({ context: "verb, response to an approval request" })`Deny`],
+  ["Cancel", msg({ context: "verb, response to an approval request" })`Cancel`],
+]);
+
+/** A provider's approval options with the labels T3 Code wrote in the language on screen. */
+export function localizeApprovalOptions(
+  options: ReadonlyArray<ProviderApprovalOption>,
+  resolve: M = mSource,
+): ReadonlyArray<ProviderApprovalOption> {
+  return options.map((option) => {
+    const label = APPROVAL_OPTION_LABELS.get(option.label);
+    return label === undefined ? option : { ...option, label: resolve(label) };
+  });
 }
 
 export const FULL_ACCESS_OVERRIDE_QUESTION = msg("Why am I being asked this?");
@@ -575,6 +619,9 @@ export function derivePendingThreadRequests(
       requestKind: request.kind,
       createdAt: DateTime.formatIso(request.createdAt),
       ...(item?.type === "approval_request" && item.prompt ? { detail: item.prompt } : {}),
+      ...(item?.type === "approval_request" && item.prompt && item.promptSummary
+        ? { detailSummary: item.promptSummary }
+        : {}),
       ...(item?.type === "approval_request" && item.reason ? { reason: item.reason } : {}),
       ...(item?.type === "approval_request" && item.fullAccessOverride
         ? { fullAccessOverride: item.fullAccessOverride }

@@ -269,7 +269,7 @@ export function IssuesPage() {
     () => {
       if (!list.isPending) list.reload();
     },
-    { key: JSON.stringify(targets) },
+    { key: "issues-list" },
   );
 
   const [pagesAtom] = useState(() =>

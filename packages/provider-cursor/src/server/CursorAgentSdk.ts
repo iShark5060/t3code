@@ -113,6 +113,8 @@ export interface CursorAgentSdkOpenInput {
   readonly options: AgentOptions;
   readonly threadId: ThreadId;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
+  /** Full environment for the agent's process and the commands it runs; the host's when absent. */
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 export interface CursorAgentSdkSendInput<Error> {
@@ -130,6 +132,8 @@ export interface CursorAgentSdkSendInput<Error> {
   readonly onBackgroundShell?: (event: CursorBackgroundShellEvent) => Effect.Effect<void>;
   /** Runs as the SDK enters each slow step of preparing the run, before the run starts. */
   readonly onStartupPhase?: (phase: string) => Effect.Effect<void>;
+  /** Runs when the agent asks to sign in to an MCP server. The SDK still rejects the request. */
+  readonly onMcpSignInNeeded?: (server: string) => Effect.Effect<void>;
 }
 
 interface CursorBackgroundShellRef {
@@ -204,6 +208,7 @@ export interface CursorAgentSdkTextGenerateInput {
   readonly model: NonNullable<AgentOptions["model"]>;
   readonly cwd: string;
   readonly stateRoot: string;
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 export class CursorAgentSdkRunner extends Context.Service<
@@ -813,8 +818,20 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
 
           const startSdkRun = () => {
             if (sendInput.summarize === true) return agent.summarize();
+            const onMcpSignInNeeded = sendInput.onMcpSignInNeeded;
             const options: SendOptions = {
               ...sendInput.options,
+              ...(onMcpSignInNeeded === undefined
+                ? {}
+                : {
+                    local: {
+                      ...sendInput.options?.local,
+                      onMcpAuthRequest: async ({ serverName }) => {
+                        void Effect.runPromiseWith(context)(onMcpSignInNeeded(serverName));
+                        return undefined;
+                      },
+                    },
+                  }),
               onDelta: async ({ update }) => {
                 if (!callbacksReady) {
                   pendingUpdates.push(update);

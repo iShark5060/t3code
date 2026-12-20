@@ -112,6 +112,7 @@ import {
   hasExactScope,
   isLoopbackEndpointOrigin,
   isSupportedLinkProviderKind,
+  linkChallengeUserId,
   linkProofScopes,
   managedEndpointRuntimeConfigsMatch,
   parseManagedEndpointLocalOrigin,
@@ -827,10 +828,17 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
       yield* secrets.remove(CLOUD_ENDPOINT_CONFIRMED_ORIGIN);
       yield* secrets.remove(CLOUD_ENDPOINT_RUNTIME_CONFIG);
 
-      yield* secrets.set(RELAY_URL_SECRET, stringToBytes(payload.relayUrl));
+      yield* secrets.set(
+        RELAY_URL_SECRET,
+        stringToBytes(normalizeSecureRelayUrl(payload.relayUrl) ?? payload.relayUrl),
+      );
       yield* secrets.set(
         RELAY_ISSUER_SECRET,
-        stringToBytes(payload.relayIssuer ?? payload.relayUrl),
+        stringToBytes(
+          normalizeSecureRelayUrl(payload.relayIssuer ?? payload.relayUrl) ??
+            payload.relayIssuer ??
+            payload.relayUrl,
+        ),
       );
       yield* secrets.set(
         RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
@@ -953,6 +961,12 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
         },
         schema: RelayEnvironmentLinkChallengeResponse,
       });
+      // Linking moves the environment to the token's account on the relay, so refuse an
+      // account mismatch before that request, not after it.
+      const challengeUserId = linkChallengeUserId(challenge.challenge);
+      if (challengeUserId !== null) {
+        yield* validateLinkedCloudUser(challengeUserId);
+      }
       const proof = yield* makeLinkProof(
         parsedOrigin,
         relayUrl,

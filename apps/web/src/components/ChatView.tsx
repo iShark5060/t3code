@@ -347,6 +347,7 @@ import {
   useQuietThreadVisibleTurnItems,
   useThreadError,
   useThreadStatus,
+  useThreadBehindShell,
   useThreadHistory,
   useDescendantSubagentShells,
   useSubagentChildShellsComplete,
@@ -733,8 +734,13 @@ export default function ChatView(props: ChatViewProps) {
     [syncingPrimaryThread],
   );
   const threadDetailLoading = threadSyncPhase === "loading";
+  // A warm resume stays live while it catches up; its faded timeline still syncs.
+  const threadBehindShell = useThreadBehindShell(routeThreadDetailRef);
   // Held back briefly, so a quick sync does not flash a status line at the end of the timeline.
-  const delayedThreadSyncPhase = useDelayedStatus(routeThreadKey, threadSyncPhase);
+  const delayedThreadSyncPhase = useDelayedStatus(
+    routeThreadKey,
+    threadSyncPhase ?? (threadBehindShell ? "syncing" : null),
+  );
   const activeProviderThread = serverProjection?.providerThreads.find(
     (thread) => thread.id === serverProjection.thread.activeProviderThreadId,
   );
@@ -2006,6 +2012,7 @@ export default function ChatView(props: ChatViewProps) {
     isPreparingWorktree,
     blocksSend: worktreeSetupBlocksSend,
     retryableRunIds: retryableWorkspacePreparationRunIds,
+    localRetryRunId: localRetryWorkspacePreparationRunId,
     begin: beginWorktreeSetup,
     cancel: cancelWorktreeSetup,
     retryPreparation: onRetryWorkspacePreparationStable,
@@ -3708,10 +3715,19 @@ export default function ChatView(props: ChatViewProps) {
     linkCheckoutPullRequest,
   });
 
+  const worktreeSetupWorkLocallyAvailable =
+    worktreeSetup?.phase === "running"
+      ? draftId !== null
+      : localRetryWorkspacePreparationRunId !== null;
   const onWorktreeSetupWorkLocally = () => {
-    if (!worktreeSetup || worktreeSetup.phase !== "running" || !draftId) {
+    if (!worktreeSetup) return;
+    if (worktreeSetup.phase !== "running") {
+      if (localRetryWorkspacePreparationRunId !== null) {
+        onRetryWorkspacePreparationStable(localRetryWorkspacePreparationRunId, true);
+      }
       return;
     }
+    if (!draftId) return;
     void cancelWorktreeSetup().then((cancelled) => {
       if (cancelled) setWorkLocallyResendDraftId(draftId);
     });
@@ -4276,6 +4292,7 @@ export default function ChatView(props: ChatViewProps) {
                   activeThreadKey={activeThreadKey}
                   syncing={threadSyncPhase !== null}
                   detailLoading={threadDetailLoading}
+                  detailBehind={threadBehindShell}
                   citationRequest={citationRequest}
                   citationHistory={citationHistory}
                   onCiteAssistantText={citeAssistantTextStable}
@@ -4317,7 +4334,8 @@ export default function ChatView(props: ChatViewProps) {
                   onCancelWorktreeSetup={onCancelWorktreeSetupStable}
                   retryableWorkspacePreparationRunIds={retryableWorkspacePreparationRunIds}
                   onRetryWorkspacePreparation={onRetryWorkspacePreparationStable}
-                  {...(draftId
+                  localRetryWorkspacePreparationRunId={localRetryWorkspacePreparationRunId}
+                  {...(worktreeSetupWorkLocallyAvailable
                     ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
                     : {})}
                   {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}

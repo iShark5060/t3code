@@ -37,6 +37,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
@@ -1111,4 +1112,42 @@ it.effect(
       });
       assert.equal(yield* service.topologyRevision, 3);
     }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
+it.effect("finds the project that holds a linked worktree's repository", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const processRunner = yield* ProcessRunner.ProcessRunner;
+    const fixture = yield* fileSystem.realPath(
+      yield* fileSystem.makeTempDirectoryScoped({ prefix: "project-linked-worktree-" }),
+    );
+    const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+      processRunner.run({
+        command: "git",
+        args: ["-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t", ...args],
+      });
+    const repo = `${fixture}/app`;
+    const worktree = `${fixture}/app-feature`;
+    yield* fileSystem.makeDirectory(`${repo}/packages`, { recursive: true });
+    yield* git(repo, "init", "-b", "main");
+    yield* git(repo, "commit", "--allow-empty", "-m", "init");
+    yield* git(repo, "worktree", "add", "-b", "feature", worktree);
+
+    yield* Effect.gen(function* () {
+      const service = yield* ProjectService.ProjectService;
+      assert.isTrue(Option.isNone(yield* service.linkedWorktreeOwner(worktree)));
+      const project = yield* service.create({
+        commandId: CommandId.make("command:linked-worktree:repo"),
+        projectId: ProjectId.make("project:linked-worktree:repo"),
+        title: "App",
+        workspaceRoot: repo,
+      });
+      assert.equal(Option.getOrThrow(yield* service.linkedWorktreeOwner(worktree)).id, project.id);
+      assert.isTrue(Option.isNone(yield* service.linkedWorktreeOwner(repo)));
+      assert.isTrue(Option.isNone(yield* service.linkedWorktreeOwner(`${repo}/packages`)));
+    }).pipe(Effect.provide(layerTest));
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+  ),
 );

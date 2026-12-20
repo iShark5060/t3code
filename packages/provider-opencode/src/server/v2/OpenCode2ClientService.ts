@@ -93,6 +93,11 @@ export const NativeImageJob = Schema.Struct({
 /** events resolves on subscription acceptance; subscribe before work because the stream is volatile. */
 export interface OpenCode2Api {
   readonly client: OpenCodeClient;
+  /**
+   * A client whose requests name this location. OpenCode keeps the forms it files under the
+   * "global" session per location and finds one only there; the bundled client cannot say which.
+   */
+  readonly inDirectory: (directory: string) => Effect.Effect<OpenCodeClient>;
   readonly usageLimits: (
     directory: string | undefined,
   ) => Effect.Effect<ServerProviderUsageLimits | undefined>;

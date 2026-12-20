@@ -68,7 +68,7 @@ const row = (fields: Record<string, unknown>) => ({
   mergedAt: null,
   repository: { nameWithOwner: "pingdotgg/t3code" },
   reviewRequests: { nodes: [] },
-  labels: { nodes: [] },
+  labels: { pageInfo: { hasNextPage: false }, nodes: [] },
   commits: { nodes: [] },
   ...fields,
 });
@@ -394,7 +394,7 @@ describe("pull request detail decoding", () => {
             viewerCanUpdateBranch: false,
             baseRef: null,
             reviewRequests: { nodes: [] },
-            labels: { nodes: [] },
+            labels: { pageInfo: { hasNextPage: false }, nodes: [] },
             commits: {
               nodes: [
                 {

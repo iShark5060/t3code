@@ -1161,6 +1161,9 @@ export const layer: Layer.Layer<
       }
       const manualResume =
         run.manualContinuationOfRunId !== undefined && attempt.reason !== "steering_restart";
+      // Keep the stored continuation prompt when the provider cannot resume after a limit.
+      const usageLimitContinuation =
+        run.usageLimitContinuationOfRunId !== undefined && attempt.reason !== "steering_restart";
       const resumeSource = manualResume
         ? unsentManualContinuationSource(run, projection)
         : undefined;
@@ -2984,7 +2987,7 @@ export const layer: Layer.Layer<
         noteContinuation;
       // Pending context turns the resume into a prompted turn, which needs no native resume.
       if (
-        manualResume &&
+        (manualResume || usageLimitContinuation) &&
         unsentResumeMessage === undefined &&
         session.resumeTurn === undefined &&
         !carriesPendingContext
@@ -3540,7 +3543,12 @@ export const layer: Layer.Layer<
           subagent.providerThreadId === null ? [] : [subagent.providerThreadId],
         ),
         providerTurnOrdinal: nextProviderTurnOrdinal(projection, providerThread.id, attempt.id),
-        resume: manualResume && unsentResumeMessage === undefined,
+        resume:
+          (manualResume ||
+            (usageLimitContinuation &&
+              session.resumeTurn !== undefined &&
+              session.canResumeTurnAfterUsageLimit?.(run.modelSelection) !== false)) &&
+          unsentResumeMessage === undefined,
         nativeThreadHasTurns:
           nativeInputRunIds.size > 0 ||
           (legacyInputRunIds.size > 0 &&

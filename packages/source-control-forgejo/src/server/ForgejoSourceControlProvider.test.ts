@@ -327,7 +327,11 @@ it.effect.each([
       if (readPreview === undefined) return yield* Effect.die("preview read missing");
       const input = { cwd: "/repo", repository: "maria/project", host: "forgejo.test", number: 42 };
       const preview = yield* readPreview(input);
-      assert.deepStrictEqual(requests, ["repos/maria/project/pulls/42"]);
+      assert.deepStrictEqual(requests, [
+        "repos/maria/project/pulls/42",
+        "repos/maria/project/statuses/head?sort=recentupdate&limit=50&page=1",
+        "repos/maria/project/branches/main",
+      ]);
       assert.strictEqual(preview.isDraft, isDraft);
       assert.strictEqual(preview.title, title);
       assert.strictEqual(preview.state, "open");

@@ -176,6 +176,32 @@ describe("thread workflows", () => {
     expect(state.canSendNow).toBe(false);
   });
 
+  it("marks queued runs the server refuses to steer", () => {
+    const state = deriveThreadQueueWorkflowState({
+      thread: { id: "thread", activeProviderThreadId: null },
+      runs: [
+        { id: "compact", status: "queued", userMessageId: "message-compact", ordinal: 1 },
+        { id: "goal", status: "queued", userMessageId: "message-goal", ordinal: 2 },
+        { id: "loading", status: "queued", userMessageId: "message-loading", ordinal: 3 },
+      ],
+      messages: [
+        { id: "message-compact", text: "/compact", attachments: [] },
+        { id: "message-goal", text: "/goal finish the refactor", attachments: [] },
+      ],
+      providerTurns: [],
+      providerThreads: [],
+      providerSessions: [],
+    } as never);
+
+    expect(
+      state.queuedRuns.map(({ run, steerRejectionReason }) => [run.id, steerRejectionReason]),
+    ).toEqual([
+      ["compact", "Context compaction must run as a separate turn."],
+      ["goal", null],
+      ["loading", "Queued message is still loading."],
+    ]);
+  });
+
   it.each([
     ["a message before Stop", "Follow up", false, false],
     ["a message once Stop reaches the run", "Follow up", true, true],

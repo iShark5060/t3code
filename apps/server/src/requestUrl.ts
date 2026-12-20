@@ -10,7 +10,8 @@ import { HttpServerRequest } from "effect/http";
 export const requestUrl = (request: HttpServerRequest.HttpServerRequest): Option.Option<URL> => {
   const forwardedProto = request.headers["x-forwarded-proto"];
   const url = HttpServerRequest.toURL(
-    (forwardedProto === "https" || forwardedProto === "wss") && request.protocol !== "https"
+    ["https", "wss"].includes(forwardedProto?.split(",", 1)[0]?.trim().toLowerCase() ?? "") &&
+      request.protocol !== "https"
       ? request.modify({ protocol: "https" })
       : request,
   );

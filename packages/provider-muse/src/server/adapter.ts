@@ -33,6 +33,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -42,7 +43,10 @@ import * as Stream from "effect/Stream";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { T3_CODE_BROWSER_TOOL_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
+import {
+  T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
+  T3_CODE_DEFERRED_PROXY_INSTRUCTIONS,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import { museModelCapabilities, resolveMuseReasoningEffort } from "./modelCatalog.ts";
 import {
@@ -53,6 +57,7 @@ import {
   MuseItemEvent,
   MuseSessionResult,
   MuseSubscriptionUsage,
+  MuseTaskList,
   MuseTokenUsageEvent,
   MuseTodoList,
   MuseRetryScheduled,
@@ -155,14 +160,28 @@ interface MuseRetryRow {
   running: boolean;
 }
 
+/** A tool call Muse still runs after its turn ended. Its item id is the id `task/list` and `task/stop` use. */
+interface BackgroundTask {
+  /** A command's tool call is still open; a monitor's returned while its watch runs on. */
+  readonly kind: "command" | "monitor";
+  readonly description: string | undefined;
+  readonly owner: ActiveTurn;
+}
+
 interface PendingRequest {
-  readonly native:
-    | { type: "approval"; value: MuseApproval }
-    | { type: "question"; value: MuseUserInput };
+  native: { type: "approval"; value: MuseApproval } | { type: "question"; value: MuseUserInput };
   request: OrchestrationV2RuntimeRequest;
   node: OrchestrationV2ExecutionNode;
   item: OrchestrationV2TurnItem;
-  response?: Pick<OrchestrationV2RuntimeRequest, "decision" | "answers">;
+  response?: {
+    readonly owner: "orchestrator" | "adapter";
+    readonly value: Pick<OrchestrationV2RuntimeRequest, "decision" | "answers" | "resolvedAt">;
+    readonly approval?: {
+      readonly requirementId: MuseApproval["currentRequirementId"];
+      inFlight: boolean;
+      terminal: boolean;
+    };
+  };
   shown: boolean;
 }
 
@@ -185,7 +204,17 @@ const nativeRef = (nativeId: string) => ({
 /** The roster lists a child under its turn item's native id, so readers can pair the two. */
 const backgroundTaskId = (item: MuseItem) =>
   item.kind === "subagent" ? item.childSessionId || item.subagentId || item.itemId : item.itemId;
+const backgroundTaskDescription = (item: MuseItem) => {
+  const shown = museToolPresentation(item);
+  return (shown.type === "command_execution" ? shown.input : shown.title)?.trim() || undefined;
+};
 const recordSchema = Schema.Record(Schema.String, Schema.Unknown);
+/** An open call may be a yielded command; a returned one marked `background` may be a live monitor. */
+const mayOutlive = (item: MuseItem) =>
+  item.kind === "toolCall" &&
+  !TOOLS_WITH_NATIVE_ROWS.has(item.tool ?? "") &&
+  (item.status === "inProgress" || item.background === true);
+const isAlreadyTerminal = Schema.is(Schema.Struct({ kind: Schema.Literal("alreadyTerminal") }));
 const INFORMATIONAL_NOTIFICATIONS = new Set([
   "session/contextUsage",
   "session/tokenUsage",
@@ -282,6 +311,11 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       const pending = new Map<RuntimeRequestId, PendingRequest>();
       const seenTerminals = new Set<string>();
       const observedChildren = new Map<string, ActiveTurn>();
+      const backgroundTasks = new Map<string, BackgroundTask>();
+      // Tasks the agent said it resumes from, with whether a person has to end them.
+      const awaitedTasks = new Map<string, boolean>();
+      // Commands that ended while idle. Muse reports each in a turn it has yet to start.
+      const owedWakes = new Map<string, string | undefined>();
       const childrenByItemId = new Map<string, ChildContext>();
       const agentTitles = new Map<string, string>();
       const finishedBackground: Array<BackgroundWorkReport> = [];
@@ -683,19 +717,91 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       });
       const syncBackground = Effect.fnUntraced(function* () {
         yield* updateThread({
-          pendingBackgroundTasks: [...observedChildren].flatMap(([itemId, owner]) => {
-            const item = owner.items.get(itemId);
-            const description = item?.objective ?? item?.entryId ?? item?.fallbackText;
-            return [
-              {
+          pendingBackgroundTasks: [
+            ...[...observedChildren].map(([itemId, owner]) => {
+              const item = owner.items.get(itemId);
+              const description = item?.objective ?? item?.entryId ?? item?.fallbackText;
+              return {
                 taskId: item ? backgroundTaskId(item) : itemId,
                 kind:
                   item?.kind === "subagent" ? ("subagent" as const) : ("background_task" as const),
                 ...(description ? { description } : {}),
-              },
-            ];
-          }),
+              };
+            }),
+            // Left unawaited unless the agent says otherwise: a command is as often a dev server.
+            ...[...backgroundTasks].map(([taskId, task]) => ({
+              taskId,
+              kind: task.kind,
+              ...(task.description ? { description: task.description } : {}),
+              ...(awaitedTasks.has(taskId) ? { awaited: true as const } : {}),
+              ...(awaitedTasks.get(taskId) ? { needsUserAction: true as const } : {}),
+            })),
+            ...[...owedWakes].map(([taskId, description]) => ({
+              taskId,
+              kind: "background_task" as const,
+              ...(description ? { description } : {}),
+            })),
+          ],
         });
+      });
+      const dropOwedWakes = Effect.fnUntraced(function* () {
+        if (owedWakes.size === 0) return;
+        owedWakes.clear();
+        yield* syncBackground();
+      });
+      /**
+       * Muse's own list decides which of a finished turn's tool calls still run. It is read
+       * before the turn's terminal so the roster is right when the run settles. An unreadable
+       * list cannot show that a monitor ended, and keeps the calls Muse marked `background` or
+       * the agent waits on, until a readable list or Stop settles them.
+       */
+      const refreshBackgroundTasks = Effect.fnUntraced(function* (turn: ActiveTurn) {
+        if (backgroundTasks.size === 0 && ![...turn.items.values()].some(mayOutlive)) {
+          awaitedTasks.clear();
+          return;
+        }
+        // Not `request`: its timeout closes the host, and this runs inside event handling.
+        const listed = yield* Effect.tryPromise({
+          try: () => host.connection.request("task/list", { sessionId: nativeSessionId }),
+          catch: (cause) => protocolError("Muse task/list failed", cause),
+        }).pipe(
+          Effect.flatMap((value) => decode(MuseTaskList, value)),
+          Effect.timeoutOption("5 seconds"),
+          Effect.catch((cause) =>
+            Effect.as(
+              Effect.logWarning("Could not read Muse's background tasks", cause),
+              Option.none(),
+            ),
+          ),
+        );
+        const running = Option.map(
+          listed,
+          ({ tasks }) =>
+            new Set(tasks.flatMap((task) => (task.status === "inProgress" ? [task.taskId] : []))),
+        );
+        const outlives = (item: MuseItem) =>
+          Option.isSome(running)
+            ? running.value.has(item.itemId)
+            : item.background === true || awaitedTasks.has(item.itemId);
+        let changed = false;
+        if (Option.isSome(running))
+          for (const [taskId, task] of backgroundTasks)
+            if (task.kind === "monitor" && !running.value.has(taskId)) {
+              changed = true;
+              backgroundTasks.delete(taskId);
+            }
+        for (const item of turn.items.values())
+          if (mayOutlive(item) && outlives(item) && !backgroundTasks.has(item.itemId)) {
+            changed = true;
+            backgroundTasks.set(item.itemId, {
+              kind: item.status === "inProgress" ? "command" : "monitor",
+              description: backgroundTaskDescription(item),
+              owner: turn,
+            });
+          }
+        for (const taskId of awaitedTasks.keys())
+          if (!backgroundTasks.has(taskId)) awaitedTasks.delete(taskId);
+        if (changed) yield* syncBackground();
       });
       const publishItem = Effect.fnUntraced(function* (
         turn: ActiveTurn,
@@ -713,6 +819,27 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           return;
         const time = yield* DateTime.now;
         const status = terminal ?? itemStatus(item);
+        const task = item.kind === "toolCall" ? backgroundTasks.get(item.itemId) : undefined;
+        if (task?.kind === "command" && status !== "running") {
+          backgroundTasks.delete(item.itemId);
+          awaitedTasks.delete(item.itemId);
+          // Muse reports the result in a turn of its own; the thread holds until that turn starts.
+          if (!active) {
+            owedWakes.set(item.itemId, task.description);
+            finishedBackground.push({
+              kind: "command",
+              label: task.description,
+              ...(item.exitCode === undefined ? {} : { exitCode: item.exitCode }),
+              outcome:
+                status === "completed"
+                  ? "completed"
+                  : status === "cancelled"
+                    ? "cancelled"
+                    : "failed",
+            });
+          }
+          yield* syncBackground();
+        }
         if (item.kind === "subagent" || item.kind === "workflow") {
           const wasRunning = observedChildren.has(item.itemId);
           if (status === "running") observedChildren.set(item.itemId, turn);
@@ -922,33 +1049,76 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           if (item) yield* publishItem(owner, item, status);
         }
         observedChildren.clear();
+        const tasks = [...backgroundTasks];
+        backgroundTasks.clear();
+        awaitedTasks.clear();
+        owedWakes.clear();
+        for (const [taskId, task] of tasks) {
+          const item = task.owner.items.get(taskId);
+          if (item?.status === "inProgress") yield* publishItem(task.owner, item, status);
+        }
         if (thread?.pendingBackgroundTasks?.length) yield* syncBackground();
         for (const entry of pending.values()) yield* resolvePending(entry, "cancelled");
+      });
+      /** Ends the named commands and monitors, and nothing else Muse runs. */
+      const stopBackgroundTasks = Effect.fnUntraced(function* (taskIds: ReadonlyArray<string>) {
+        let refused = false;
+        for (const taskId of taskIds) {
+          if (!backgroundTasks.has(taskId)) continue;
+          const stopped = yield* request("task/stop", { taskId }).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          );
+          if (!stopped) {
+            refused = true;
+            continue;
+          }
+          yield* eventPermit.withPermits(1)(
+            Effect.gen(function* () {
+              const task = backgroundTasks.get(taskId);
+              if (!task) return;
+              backgroundTasks.delete(taskId);
+              awaitedTasks.delete(taskId);
+              const item = task.owner.items.get(taskId);
+              if (item?.status === "inProgress")
+                yield* publishItem(task.owner, item, "interrupted");
+              yield* syncBackground();
+            }),
+          );
+        }
+        if (refused) return yield* protocolError("Muse did not stop its background work");
       });
       const resolvePending = Effect.fnUntraced(function* (
         entry: PendingRequest,
         status: "resolved" | "cancelled",
       ) {
+        pending.delete(entry.request.id);
+        // The orchestrator already persisted its response, node and card before delivery.
+        if (entry.response?.owner === "orchestrator") return;
         const time = yield* DateTime.now;
+        const decision = entry.response?.value.decision;
+        const settledStatus =
+          status === "resolved" && decision !== "decline" && decision !== "cancel"
+            ? "completed"
+            : "cancelled";
         entry.request = {
           ...entry.request,
-          ...(status === "resolved" ? entry.response : undefined),
+          ...(status === "resolved" ? entry.response?.value : undefined),
           status,
           resolvedAt: time,
           responseCapability: { type: "not_resumable", reason: "This Muse request has ended." },
         };
         entry.node = {
           ...entry.node,
-          status: status === "resolved" ? "completed" : "cancelled",
+          status: settledStatus,
           completedAt: time,
         };
         entry.item = {
           ...entry.item,
-          status: status === "resolved" ? "completed" : "cancelled",
+          status: settledStatus,
           completedAt: time,
           updatedAt: time,
         };
-        pending.delete(entry.request.id);
         yield* emit({
           type: "runtime_request.updated",
           driver: MUSE_PROVIDER,
@@ -970,10 +1140,10 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         const completedAt = yield* DateTime.now;
         for (const item of turn.items.values()) {
           if (
-            (item.kind === "subagent" || item.kind === "workflow") &&
             item.status === "inProgress" &&
-            status === "completed" &&
-            disposition === "reusable"
+            disposition === "reusable" &&
+            (backgroundTasks.has(item.itemId) ||
+              ((item.kind === "subagent" || item.kind === "workflow") && status === "completed"))
           )
             continue;
           if (turn.dirty.has(item.itemId) || item.status === "inProgress")
@@ -1092,29 +1262,62 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       const decideApproval = Effect.fnUntraced(function* (
         entry: PendingRequest,
         decision: ProviderApprovalDecision | undefined,
+        owner: "orchestrator" | "adapter",
       ) {
         if (entry.native.type !== "approval") return;
         const approval = entry.native.value;
         const choice = decision && museApprovalChoices(approval).get(decision);
         if (!choice) return yield* protocolError("Muse did not offer this approval decision");
         // Recorded first: Muse can settle the approval before it acknowledges the command.
-        entry.response = { decision };
+        const roundTrip = {
+          requirementId: entry.response?.approval?.requirementId ?? approval.currentRequirementId,
+          inFlight: true,
+          terminal: entry.response?.approval?.terminal ?? false,
+        };
+        const response = {
+          owner,
+          value: { decision, resolvedAt: yield* DateTime.now },
+          approval: roundTrip,
+        };
+        entry.response = response;
         yield* request("approval/decide", {
           approvalId: approval.approvalId,
-          requirementId: approval.currentRequirementId,
+          requirementId: roundTrip.requirementId,
           choiceId: choice.choiceId,
-        }).pipe(Effect.tapError(() => Effect.sync(() => delete entry.response)));
+        }).pipe(
+          Effect.onExit((exit) =>
+            Effect.gen(function* () {
+              if (pending.get(entry.request.id) !== entry || entry.response !== response) return;
+              roundTrip.inFlight = false;
+              roundTrip.terminal ||= exit._tag === "Success" && exit.value.terminal === true;
+              if (exit._tag === "Failure" && owner === "adapter" && !roundTrip.terminal) {
+                delete entry.response;
+                if (
+                  entry.native.type === "approval" &&
+                  (entry.native.value.currentRequirementId.approvalId !==
+                    roundTrip.requirementId.approvalId ||
+                    entry.native.value.currentRequirementId.sourceIndex !==
+                      roundTrip.requirementId.sourceIndex)
+                )
+                  yield* publishRequest(entry.native);
+                return;
+              }
+              // Notifications keep flowing during the RPC; release an absorbed stage only now.
+              if (!roundTrip.terminal) yield* publishRequest(entry.native);
+            }).pipe(eventPermit.withPermits(1)),
+          ),
+        );
       });
       const showRequest = Effect.fnUntraced(function* (entry: PendingRequest) {
         entry.shown = true;
+        yield* emit({ type: "node.updated", driver: MUSE_PROVIDER, node: entry.node });
+        yield* emit({ type: "turn_item.updated", driver: MUSE_PROVIDER, turnItem: entry.item });
         yield* emit({
           type: "runtime_request.updated",
           driver: MUSE_PROVIDER,
           threadId: entry.node.threadId,
           runtimeRequest: entry.request,
         });
-        yield* emit({ type: "node.updated", driver: MUSE_PROVIDER, node: entry.node });
-        yield* emit({ type: "turn_item.updated", driver: MUSE_PROVIDER, turnItem: entry.item });
         yield* updateSession("waiting");
       });
       /**
@@ -1122,7 +1325,9 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
        * may end long before the child asks, and T3 keeps a runless request on the
        * thread until Muse settles it.
        */
-      const publishRequest = Effect.fnUntraced(function* (native: PendingRequest["native"]) {
+      const publishRequest = Effect.fnUntraced(function* (
+        native: PendingRequest["native"],
+      ): Effect.fn.Return<void, ProviderAdapter.ProviderAdapterProtocolError> {
         const child = native.type === "approval" && native.value.subagentOrigin !== undefined;
         const turn = child ? undefined : active;
         if (
@@ -1135,11 +1340,34 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         const nativeId =
           native.type === "approval" ? native.value.approvalId : native.value.userInputId;
         if (turn?.settledRequests.has(`${native.type}:${nativeId}`)) return;
-        const previous = [...pending.values()].find(
+        let previous = [...pending.values()].find(
           (entry) =>
             entry.native.type === native.type &&
             entry.request.nativeRequestRef?.nativeId === nativeId,
         );
+        if (previous?.response) {
+          const answeredRequirement =
+            previous.response.approval?.requirementId ??
+            (previous.native.type === "approval"
+              ? previous.native.value.currentRequirementId
+              : undefined);
+          if (
+            answeredRequirement &&
+            native.type === "approval" &&
+            !previous.response.approval?.inFlight &&
+            !previous.response.approval?.terminal &&
+            (answeredRequirement.approvalId !== native.value.currentRequirementId.approvalId ||
+              answeredRequirement.sourceIndex !== native.value.currentRequirementId.sourceIndex)
+          ) {
+            // A new requirement needs its own answer without replacing the recorded one.
+            yield* resolvePending(previous, "resolved");
+            previous = undefined;
+          } else {
+            // A terminal ack can close even the new frontier named by a trailing update.
+            previous.native = native;
+            return;
+          }
+        }
         const providerTurnId = turn?.providerTurn.id ?? null;
         const threadId = turn?.input.threadId ?? thread.appThreadId ?? input.threadId;
         const requestId =
@@ -1259,11 +1487,22 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         pending.set(requestId, entry);
         if (entry.shown) yield* showRequest(entry);
         if (autoApprove)
-          yield* decideApproval(entry, "accept").pipe(
-            Effect.catch(() =>
+          yield* decideApproval(entry, "accept", "adapter").pipe(
+            Effect.catch((error) =>
               Effect.gen(function* () {
-                // Native updates may settle or replace this entry while the RPC is in flight.
-                if (!closed && !broken && pending.get(requestId) === entry)
+                // A stale requirement is replaced by a native update, not a user answer.
+                if (
+                  error.payload instanceof MspError &&
+                  error.payload.kind === "approvalRequirementStale"
+                )
+                  return;
+                if (
+                  !closed &&
+                  !broken &&
+                  pending.get(requestId) === entry &&
+                  !entry.shown &&
+                  !entry.response?.approval?.terminal
+                )
                   yield* showRequest(entry);
               }).pipe(eventPermit.withPermits(1)),
             ),
@@ -1277,20 +1516,22 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       ) {
         switch (method) {
           case "approval/requested":
-          case "approval/updated":
-            if (
-              method === "approval/updated" &&
-              ![...pending.values()].some(
-                (entry) =>
-                  entry.native.type === "approval" &&
-                  entry.native.value.approvalId === params.approvalId,
-              )
-            )
+          case "approval/updated": {
+            const previous = [...pending.values()].find(
+              (entry) =>
+                entry.native.type === "approval" &&
+                entry.native.value.approvalId === params.approvalId,
+            );
+            if (method === "approval/updated" && isAlreadyTerminal(params.change)) {
+              if (previous?.response?.approval) previous.response.approval.terminal = true;
               return;
+            }
+            if (method === "approval/updated" && !previous) return;
             return yield* publishRequest({
               type: "approval",
               value: yield* decode(MuseApproval, params),
             });
+          }
           case "userInput/requested":
             return yield* publishRequest({
               type: "question",
@@ -1311,7 +1552,11 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                 method === "approval/resolved" && typeof params.decision === "string"
                   ? museApprovalDecision({ decision: params.decision, scope: "once" })
                   : undefined;
-              if (!entry.response && native) entry.response = { decision: native };
+              if (!entry.response && native)
+                entry.response = {
+                  owner: "adapter",
+                  value: { decision: native, resolvedAt: yield* DateTime.now },
+                };
               yield* resolvePending(entry, "resolved");
             }
             if (![...pending.values()].some((candidate) => candidate.shown))
@@ -1359,8 +1604,10 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           ? (yield* decode(MuseItemEvent, params)).item
           : undefined;
         if (itemEvent) {
-          const owner = observedChildren.get(itemEvent.itemId);
-          if (owner && owner !== active && itemEvent.turnId === owner.nativeId) {
+          const owner =
+            observedChildren.get(itemEvent.itemId) ?? backgroundTasks.get(itemEvent.itemId)?.owner;
+          // A background command can belong to a turn its owner joined.
+          if (owner && owner !== active && itemEvent.turnId && owns(owner, itemEvent.turnId)) {
             const previous = owner.items.get(itemEvent.itemId);
             if (!previous || itemEvent.revision > previous.revision) {
               owner.items.set(itemEvent.itemId, itemEvent);
@@ -1393,9 +1640,11 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                 dispatchIfCurrent: (dispatch) =>
                   wake === held ? Effect.asSome(dispatch) : Effect.succeedNone,
                 clearIfCurrent: () =>
-                  Effect.sync(() => {
-                    if (wake === held) wake = undefined;
-                  }),
+                  Effect.suspend(() => {
+                    if (wake !== held) return Effect.void;
+                    wake = undefined;
+                    return dropOwedWakes();
+                  }).pipe(eventPermit.withPermits(1)),
               });
           }
         }
@@ -1517,6 +1766,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                     ? "interrupted"
                     : "cancelled"
                   : "failed";
+            yield* refreshBackgroundTasks(turn);
             yield* finish(
               turn,
               status,
@@ -1905,7 +2155,10 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                     transport: "streamableHttp",
                     mode: "optional",
                     url: mcpSession.endpoint,
-                    headers: { Authorization: mcpSession.authorizationHeader },
+                    headers: {
+                      Authorization: mcpSession.authorizationHeader,
+                      [McpProviderSession.MCP_TOOL_EXPOSURE_HEADER]: "deferred-proxy",
+                    },
                   },
                 },
               }
@@ -2127,6 +2380,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           // Compaction cannot join a running wake, so the wake stays held for its continuation.
           const held = compact ? undefined : wake;
           if (held) wake = undefined;
+          if (!compact) yield* dropOwedWakes();
           if (continuation && !held) return yield* finish(turn, "completed");
           if (held && !continuation) turn.joined.add(held.nativeId);
           for (const [method, data] of held?.events ?? [])
@@ -2183,7 +2437,8 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                         reasoningEffort: effort,
                         runtimePolicy: turnInput.runtimePolicy,
                       }) +
-                      (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : ""),
+                      (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : "") +
+                      (hasT3Mcp ? `\n${T3_CODE_DEFERRED_PROXY_INSTRUCTIONS}\n` : ""),
                   },
                   ...parts,
                 ],
@@ -2255,7 +2510,11 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           ),
           runtimeRequests: [...pending.values()]
             .filter((entry) => entry.shown)
-            .map((entry) => entry.request),
+            .map((entry) =>
+              entry.response?.owner === "orchestrator"
+                ? { ...entry.request, ...entry.response.value, status: "resolved" as const }
+                : entry.request,
+            ),
           providerPayload: items,
         };
       });
@@ -2266,9 +2525,13 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         providerSession: session,
         events: Stream.fromQueue(events),
         backgroundTasksEndWithProcess: true,
-        // A running workflow or a held Muse turn keeps the host: idle release must wait.
+        // Background work, an owed report or a held Muse turn keeps the host: idle release must wait.
         hasPendingBackgroundWork: Effect.sync(
-          () => observedChildren.size > 0 || wake !== undefined,
+          () =>
+            observedChildren.size > 0 ||
+            backgroundTasks.size > 0 ||
+            owedWakes.size > 0 ||
+            wake !== undefined,
         ),
         ensureThread: (args) =>
           register(args).pipe(
@@ -2350,14 +2613,19 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         interruptTurn: Effect.fn("MuseAdapter.interruptTurn")(
           function* (args) {
             const turn = active;
+            const stopsBackground =
+              args.requestRuntimeRestart === true && validateThread(args.providerThread);
+            if (!turn && stopsBackground) yield* stopBackgroundTasks([...backgroundTasks.keys()]);
             // Recovering an ended turn is done unless Muse still runs work Stop cannot end.
             if (
               !turn &&
               args.requestRuntimeRestart === true &&
               observedChildren.size === 0 &&
               wake === undefined
-            )
+            ) {
+              yield* eventPermit.withPermits(1)(dropOwedWakes());
               return;
+            }
             if (
               !turn ||
               turn.providerTurn.id !== args.providerTurnId ||
@@ -2393,6 +2661,8 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               Effect.mapError((cause) => protocolError("Muse did not confirm interruption", cause)),
               Effect.onError((cause) => eventPermit.withPermits(1)(failHost(cause))),
             );
+            // A user Stop also ends what the agent left running; a steer leaves it alone.
+            if (stopsBackground) yield* stopBackgroundTasks([...backgroundTasks.keys()]);
           },
           (effect, args) =>
             effect.pipe(
@@ -2408,11 +2678,29 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               ),
             ),
         ),
+        stopTask: ({ taskId }) => stopBackgroundTasks([taskId]).pipe(commands.withPermits(1)),
+        awaitBackgroundTasks: Effect.fn("MuseAdapter.awaitBackgroundTasks")(
+          function* ({ taskIds, awaited, needsUserAction }) {
+            const matched = [...new Set(taskIds)].filter((taskId) => {
+              // The agent marks work before its turn ends, which is before Muse lists it. The
+              // turn's end drops a mark Muse's list does not confirm.
+              const item = active?.items.get(taskId);
+              return backgroundTasks.has(taskId) || (item !== undefined && mayOutlive(item));
+            });
+            for (const taskId of matched)
+              if (awaited) awaitedTasks.set(taskId, needsUserAction === true);
+              else awaitedTasks.delete(taskId);
+            if (matched.some((taskId) => backgroundTasks.has(taskId))) yield* syncBackground();
+            return { matched };
+          },
+          (effect) => effect.pipe(eventPermit.withPermits(1)),
+        ),
         respondToRuntimeRequest: Effect.fn("MuseAdapter.respondToRuntimeRequest")(
           function* (args) {
             const entry = pending.get(args.requestId);
             if (!entry) return yield* protocolError("This Muse request is no longer pending");
-            if (entry.native.type === "approval") yield* decideApproval(entry, args.decision);
+            if (entry.native.type === "approval")
+              yield* decideApproval(entry, args.decision, "orchestrator");
             else {
               const questionRequest = entry.native.value;
               const answers = [];
@@ -2444,11 +2732,14 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                   ...(freeText ? (selected.length ? { note: freeText } : { freeText }) : {}),
                 });
               }
-              if (args.answers) entry.response = { answers: args.answers };
+              entry.response = {
+                owner: "orchestrator",
+                value: { answers: args.answers, resolvedAt: yield* DateTime.now },
+              };
               yield* request("userInput/answer", {
                 userInputId: questionRequest.userInputId,
                 answers,
-              }).pipe(Effect.tapError(() => Effect.sync(() => delete entry.response)));
+              });
             }
           },
           (effect, args) =>

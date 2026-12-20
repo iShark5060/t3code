@@ -29,11 +29,14 @@ export const READ_ONLY_T3_MCP_TOOLS: ReadonlySet<string> = new Set([
   "t3_submit_output",
 ]);
 
-/** What a deferring client lists before it searches. Pi's extension declares the same three. */
+/** What a deferring client lists before it searches. Matches Claude's alwaysLoad set plus core orchestration. */
 const DIRECT_TOOLS: ReadonlySet<string> = new Set([
   "orchestrator_capabilities",
   "delegate_task",
   "task_status",
+  "t3_background_wait",
+  "request_secret",
+  "send_to_user",
   "t3_submit_output",
   TOOL_SEARCH,
 ]);

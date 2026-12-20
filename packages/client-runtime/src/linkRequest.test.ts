@@ -15,6 +15,7 @@ import {
   linkRequestFailureMessage,
   linkRequestTarget,
   linkRequestTargetName,
+  originOf,
   staleLinkChoices,
 } from "./linkRequest.ts";
 
@@ -411,5 +412,16 @@ describe("linkRequestFailureMessage", () => {
     expect(linkRequestFailureMessage({ _tag: "SchemaError", message: "code=abc" })).toBe(
       "Could not answer the request. Try again.",
     );
+  });
+});
+
+describe("originOf", () => {
+  it("takes only http and https addresses, which are all the server links", () => {
+    expect(originOf("https://user@machine.ts.net:8443/path?q=1")).toBe(
+      "https://machine.ts.net:8443",
+    );
+    expect(originOf("http://100.64.0.1:3773")).toBe("http://100.64.0.1:3773");
+    expect(originOf("machine.tailnet.ts.net")).toBeUndefined();
+    expect(originOf("ftp://machine.ts.net")).toBeUndefined();
   });
 });

@@ -89,6 +89,7 @@ const LIST_FIELDS = [
   "System.CommentCount",
   "System.Tags",
   "System.TeamProject",
+  "System.WorkItemType",
   "Microsoft.VSTS.Common.ClosedDate",
 ];
 
@@ -187,12 +188,32 @@ function involvementClause(involvement: IssueInvolvement): string {
 }
 
 function stateClause(state: "all" | "open" | "closed", closedStates: ClosedStates): string {
-  const closed = `(${[...closedStates].map(quoted).join(", ")})`;
+  const list = (names: Iterable<string>) => `(${[...names].map(quoted).join(", ")})`;
+  const everyType = [...closedStates].flatMap(([name, owners]) => (owners === null ? [name] : []));
+  const someTypes = [...closedStates].flatMap(([name, owners]) =>
+    owners === null ? [] : [{ name, owners }],
+  );
   switch (state) {
     case "open":
-      return ` AND [System.State] NOT IN ${closed}`;
-    case "closed":
-      return ` AND [System.State] IN ${closed}`;
+      return (
+        (everyType.length === 0 ? "" : ` AND [System.State] NOT IN ${list(everyType)}`) +
+        someTypes
+          .map(
+            ({ name, owners }) =>
+              ` AND ([System.State] <> ${quoted(name)} OR [System.WorkItemType] NOT IN ${list(owners)})`,
+          )
+          .join("")
+      );
+    case "closed": {
+      const terms = [
+        ...(everyType.length === 0 ? [] : [`[System.State] IN ${list(everyType)}`]),
+        ...someTypes.map(
+          ({ name, owners }) =>
+            `([System.State] = ${quoted(name)} AND [System.WorkItemType] IN ${list(owners)})`,
+        ),
+      ];
+      return terms.length === 1 ? ` AND ${terms[0]}` : ` AND (${terms.join(" OR ")})`;
+    }
     case "all":
       return "";
   }
@@ -517,14 +538,13 @@ export const make: Effect.Effect<
     readonly cursor?: string | undefined;
   }) => toComments(input.operation, run({ ...input, args: commentsArgs(input) }));
 
-  const updates = Effect.fn("AzureDevOpsIssueTracker.updates")(function* (input: {
+  const updatePages = Effect.fn("AzureDevOpsIssueTracker.updatePages")(function* (input: {
     readonly cwd: string;
     readonly organization: string;
     readonly project: string;
     readonly number: number;
-    readonly closed: Effect.Effect<ClosedStates, IssueTrackerError>;
   }) {
-    const events: IssueEvent[] = [];
+    const pages: string[] = [];
     for (let page = 0; page < UPDATE_PAGE_LIMIT; page += 1) {
       const raw = yield* run({
         cwd: input.cwd,
@@ -536,14 +556,26 @@ export const make: Effect.Effect<
           query: [`$top=${PAGE_SIZE}`, ...(page === 0 ? [] : [`$skip=${page * PAGE_SIZE}`])],
         }),
       });
-      const decoded = decodeUpdatesJson(raw, yield* input.closed);
-      if (Result.isFailure(decoded)) return yield* unreadable("getIssue", decoded.failure);
-      const answer = decoded.success;
-      events.push(...answer.events);
-      if (answer.count < PAGE_SIZE) break;
+      pages.push(raw);
+      const decoded = decodeUpdatesJson(raw, null, new Map());
+      if (Result.isFailure(decoded) || decoded.success.count < PAGE_SIZE) break;
     }
-    return events;
+    return pages;
   });
+
+  const decodeUpdatePages = (
+    pages: ReadonlyArray<string>,
+    type: string | null,
+    closed: ClosedStates,
+  ) => {
+    const events: IssueEvent[] = [];
+    for (const raw of pages) {
+      const decoded = decodeUpdatesJson(raw, type, closed);
+      if (Result.isFailure(decoded)) return Result.fail(decoded.failure);
+      events.push(...decoded.success.events);
+    }
+    return Result.succeed(events);
+  };
 
   const linkedPullRequests = (input: {
     readonly cwd: string;
@@ -770,7 +802,7 @@ export const make: Effect.Effect<
             const closed = Effect.map(typesRead, closedStateNames);
             // Every `az` call costs seconds of startup, so nothing that needs only the id waits on
             // another read. A failed workflow read still decides the error, then the item's own.
-            const [types, [itemRead, conversationRead], eventsRead] = yield* Effect.all(
+            const [types, [itemRead, conversationRead], pagesRead] = yield* Effect.all(
               [
                 typesRead,
                 azure
@@ -787,13 +819,22 @@ export const make: Effect.Effect<
                       ]),
                     ),
                   ),
-                Effect.result(updates({ ...at, closed })),
+                Effect.result(updatePages(at)),
               ],
               { concurrency: "unbounded" },
             );
             const item = yield* Effect.fromResult(itemRead);
             const conversation = yield* Effect.fromResult(conversationRead);
-            const events = yield* Effect.fromResult(eventsRead);
+            const pages = yield* Effect.fromResult(pagesRead);
+            const decodedEvents = decodeUpdatePages(
+              pages,
+              item.workItemType,
+              closedStateNames(types),
+            );
+            if (Result.isFailure(decodedEvents)) {
+              return yield* unreadable("getIssue", decodedEvents.failure);
+            }
+            const events = decodedEvents.success;
             const states = workItemStates(types, item);
             const links = yield* linkedPullRequests({
               cwd: input.cwd,
@@ -928,7 +969,7 @@ export const make: Effect.Effect<
             ...scope,
             cwd: input.cwd,
             operation: "update",
-            closed: Effect.succeed(new Set()),
+            closed: Effect.succeed(new Map()),
           }).pipe(Effect.map((item) => ({ scope, fields, bodyField: item.bodyField }))),
         ),
         Effect.flatMap(({ scope, fields, bodyField }) => {
@@ -979,7 +1020,7 @@ export const make: Effect.Effect<
             ...scope,
             cwd: input.cwd,
             operation: "setState",
-            closed: Effect.succeed(new Set()),
+            closed: Effect.succeed(new Map()),
           }).pipe(
             Effect.zipWith(
               workItemTypes({ ...scope, cwd: input.cwd, operation: "setState" }),

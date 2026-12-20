@@ -615,7 +615,7 @@ describe("MuseAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
-  it.effect("uses the latest native approval requirement and waits for its resolution event", () =>
+  it.effect("uses the latest native approval requirement and cleans up on native resolution", () =>
     Effect.gen(function* () {
       const fake = yield* makeMuse();
       const { harness, thread } = yield* openMuse(fake);
@@ -646,14 +646,164 @@ describe("MuseAdapter", () => {
           .eventsOf("runtime_request.updated")
           .some((event) => event.runtimeRequest.status === "resolved"),
       );
+      const seenSessions = new Set(harness.eventsOf("provider_session.updated"));
       yield* fake.emit("approval/resolved", { approvalId: "approval-1", turnId: nativeId });
-      const resolved = yield* harness.awaitEventOf(
-        "runtime_request.updated",
-        (event) => event.runtimeRequest.status === "resolved",
+      yield* awaitNext(
+        harness,
+        "provider_session.updated",
+        seenSessions,
+        (event) => event.providerSession.status === "running",
       );
-      assert.strictEqual(resolved.runtimeRequest.id, first.id);
+      assert.isFalse(
+        harness
+          .eventsOf("runtime_request.updated")
+          .some((event) => event.runtimeRequest.status === "resolved"),
+      );
       yield* assertFails(turn.respond({ requestId: first.id, decision: "accept" }));
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
+  it.effect.each([true, false])(
+    "only opens the next approval stage when the in-flight decision permits it, terminal=%s",
+    (terminal) =>
+      Effect.gen(function* () {
+        const fake = yield* makeMuse();
+        const { harness, thread } = yield* openMuse(fake);
+        const { turn, nativeId } = yield* startTurn(thread, fake);
+        const firstStage = {
+          ...approval(nativeId),
+          subject: { kind: "shell", command: "touch first.txt && touch second.txt" },
+          availableChoices: [
+            ...approval(nativeId).availableChoices,
+            {
+              choiceId: "session",
+              label: "Allow for session",
+              decision: "approvedForSession",
+              scope: "session",
+            },
+          ],
+        };
+        const milestone = Effect.fnUntraced(function* (text: string) {
+          yield* fake.emit("item/completed", {
+            turnId: nativeId,
+            item: {
+              itemId: text,
+              turnId: nativeId,
+              kind: "agentMessage",
+              revision: 1,
+              status: "completed",
+              text,
+            },
+          });
+          yield* harness.awaitEventOf("message.updated", (event) => event.message.text === text);
+        });
+        yield* fake.emit("approval/requested", firstStage);
+        const first = yield* turn.awaitRequest();
+        yield* harness.awaitEventOf(
+          "provider_session.updated",
+          (event) => event.providerSession.status === "waiting",
+        );
+        const afterFirstCard = harness.events().length;
+        const acknowledgement = pendingPromise<Record<string, unknown>>();
+        fake.queueResponse("approval/decide", acknowledgement.promise);
+        const responding = yield* turn
+          .respond({ requestId: first.id, decision: "acceptForSession" })
+          .pipe(Effect.forkScoped);
+        const firstDecision = yield* fake.takeCall("approval/decide");
+        assert.deepStrictEqual(firstDecision.params.requirementId, firstStage.currentRequirementId);
+        assert.strictEqual(firstDecision.params.choiceId, "session");
+        assert.containSubset((yield* thread.readSnapshot()).runtimeRequests, [
+          { id: first.id, status: "resolved", decision: "acceptForSession" },
+        ]);
+
+        const nextStage = {
+          ...firstStage,
+          currentRequirementId: { approvalId: "approval-1", sourceIndex: 1 },
+          change: { kind: "stageResolved" },
+        };
+        yield* fake.emit("approval/updated", nextStage);
+        // Ingestion must progress while the decide reply is held, without locking notifications.
+        yield* milestone("update ingested before decide acknowledgement");
+        acknowledgement.resolve({
+          approvalId: "approval-1",
+          commandId: "decision-1",
+          status: "accepted",
+          terminal,
+        });
+        yield* Fiber.join(responding);
+        yield* milestone("decide acknowledgement handled");
+        const afterAcknowledgement = yield* thread.readSnapshot();
+        const laterEvents = harness.events().slice(afterFirstCard);
+        const nextRequests = laterEvents.filter(
+          (event) => event.type === "runtime_request.updated",
+        );
+        if (terminal) {
+          assert.lengthOf(nextRequests, 0, "A terminal decision must not create a phantom stage");
+          assert.isFalse(
+            laterEvents.some(
+              (event) =>
+                (event.type === "node.updated" && event.node.kind === "approval_request") ||
+                (event.type === "turn_item.updated" &&
+                  event.turnItem.type === "approval_request") ||
+                (event.type === "provider_session.updated" &&
+                  event.providerSession.status === "waiting"),
+            ),
+          );
+          assert.isFalse(afterAcknowledgement.runtimeRequests.some((r) => r.status === "pending"));
+        } else {
+          assert.lengthOf(nextRequests, 1);
+          const next = nextRequests[0]!.runtimeRequest;
+          assert.notStrictEqual(next.id, first.id);
+          assert.notStrictEqual(next.nodeId, first.nodeId);
+          assert.strictEqual(next.status, "pending");
+          assert.deepStrictEqual(afterAcknowledgement.runtimeRequests, [next]);
+          yield* assertFails(turn.respond({ requestId: first.id, decision: "acceptForSession" }));
+          assert.lengthOf(
+            fake.calls.filter((call) => call.method === "approval/decide"),
+            1,
+          );
+          fake.queueResponse("approval/decide", {
+            approvalId: "approval-1",
+            commandId: "decision-2",
+            status: "accepted",
+            terminal: true,
+          });
+          yield* turn.respond({ requestId: next.id, decision: "decline" });
+          const nextDecision = yield* fake.takeCall("approval/decide");
+          assert.deepStrictEqual(nextDecision.params.requirementId, nextStage.currentRequirementId);
+          assert.strictEqual(nextDecision.params.choiceId, "deny");
+          assert.containSubset((yield* thread.readSnapshot()).runtimeRequests, [
+            { id: next.id, status: "resolved", decision: "decline" },
+          ]);
+        }
+        const seenSessions = new Set(harness.eventsOf("provider_session.updated"));
+        yield* fake.emit("approval/resolved", {
+          approvalId: "approval-1",
+          turnId: nativeId,
+          decision: "approved",
+        });
+        yield* awaitNext(
+          harness,
+          "provider_session.updated",
+          seenSessions,
+          (event) => event.providerSession.status === "running",
+        );
+        assert.isEmpty((yield* thread.readSnapshot()).runtimeRequests);
+        assert.isFalse(
+          harness
+            .events()
+            .slice(afterFirstCard)
+            .some(
+              (event) =>
+                (event.type === "runtime_request.updated" &&
+                  (event.runtimeRequest.id === first.id ||
+                    event.runtimeRequest.status !== "pending")) ||
+                (event.type === "node.updated" && event.node.id === first.nodeId) ||
+                (event.type === "turn_item.updated" && event.turnItem.nodeId === first.nodeId),
+            ),
+          "Native updates must not replace either T3-owned answer or the original node/card",
+        );
+      }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
   it.effect("lets a user turn take a held Muse report turn, approvals included", () =>
@@ -803,14 +953,22 @@ describe("MuseAdapter", () => {
       assert.deepStrictEqual(response.params.answers, [
         { questionId: "approach", selectedLabel: "Small", note: "Keep tests focused" },
       ]);
+      const seenSessions = new Set(harness.eventsOf("provider_session.updated"));
       yield* fake.emit("userInput/settled", {
         userInputId: "question-1",
         turnId: nativeId,
         answers: response.params.answers,
       });
-      yield* harness.awaitEventOf(
-        "runtime_request.updated",
-        (event) => event.runtimeRequest.status === "resolved",
+      yield* awaitNext(
+        harness,
+        "provider_session.updated",
+        seenSessions,
+        (event) => event.providerSession.status === "running",
+      );
+      assert.isFalse(
+        harness
+          .eventsOf("runtime_request.updated")
+          .some((event) => event.runtimeRequest.status === "resolved"),
       );
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
@@ -1158,5 +1316,98 @@ describe("MuseAdapter", () => {
         { nativeId: "child-session-1", roster: [] },
       ]);
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
+  const backgroundCall = (turnId: string, itemId: string, extra: Record<string, unknown> = {}) => ({
+    turnId,
+    item: {
+      itemId,
+      kind: "toolCall",
+      revision: 1,
+      status: "inProgress",
+      turnId,
+      tool: "bash",
+      args: JSON.stringify({ command: "npm test" }),
+      ...extra,
+    },
+  });
+  const runningTasks = (...taskIds: Array<string>) => ({
+    tasks: taskIds.map((taskId) => ({ taskId, kind: "tool.bash", status: "inProgress" })),
+  });
+  const awaitRoster = (
+    harness: AdapterHarness.AdapterHarness,
+    seen: ReadonlySet<unknown>,
+    expected: ReadonlyArray<Record<string, unknown>>,
+  ) =>
+    awaitNext(harness, "provider_thread.updated", seen, (event) => {
+      const roster = event.providerThread.pendingBackgroundTasks ?? [];
+      return JSON.stringify(roster) === JSON.stringify(expected);
+    });
+
+  it.effect(
+    "keeps a command Muse runs past its turn, unawaited until the agent says so, and holds until Muse reports it",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* makeMuse();
+        const offered = yield* Deferred.make<void>();
+        const { harness, thread } = yield* openMuse(fake, {
+          adapterOverrides: {
+            continuationRequests: { offer: () => Deferred.succeed(offered, undefined) },
+          },
+        });
+        const { turn, nativeId } = yield* startTurn(thread, fake);
+        yield* fake.emit("item/started", backgroundCall(nativeId, "cmd-1"));
+        fake.queueResponse("task/list", runningTasks("cmd-1"));
+        yield* fake.emit("turn/completed", { turnId: nativeId, terminal: "completed" });
+        assert.strictEqual((yield* turn.awaitTerminal()).status, "completed");
+        const roster = () =>
+          harness.eventsOf("provider_thread.updated").at(-1)?.providerThread.pendingBackgroundTasks;
+        // A dev server looks the same on the wire, so nothing holds until the agent asks.
+        assert.deepStrictEqual(roster(), [
+          { taskId: "cmd-1", kind: "command", description: "npm test" },
+        ]);
+        assert.isTrue(yield* harness.session.hasPendingBackgroundWork!);
+        assert.strictEqual(
+          harness.turnItems(turn).find((item) => item.nativeItemRef?.nativeId === "cmd-1")?.status,
+          "running",
+        );
+
+        // T3 offers `t3_background_wait` only to providers that declare this.
+        assert.isTrue(harness.capabilities.tools.supportsBackgroundWait);
+        let seen = new Set(harness.eventsOf("provider_thread.updated"));
+        const marked = yield* harness.session.awaitBackgroundTasks!({
+          providerThread: thread.currentProviderThread(),
+          taskIds: ["cmd-1", "unknown"],
+          awaited: true,
+        });
+        assert.deepStrictEqual(marked.matched, ["cmd-1"]);
+        yield* awaitRoster(harness, seen, [
+          { taskId: "cmd-1", kind: "command", description: "npm test", awaited: true },
+        ]);
+
+        // The result is owed from the moment the command ends, before Muse starts its report turn.
+        seen = new Set(harness.eventsOf("provider_thread.updated"));
+        yield* fake.emit(
+          "item/completed",
+          backgroundCall(nativeId, "cmd-1", { revision: 2, status: "completed", exitCode: 0 }),
+        );
+        const owed = [
+          { taskId: "cmd-1", kind: "background_task" as const, description: "npm test" },
+        ];
+        yield* awaitRoster(harness, seen, owed);
+        yield* fake.emit("turn/started", { turnId: "report-1" });
+        yield* Deferred.await(offered);
+        assert.deepStrictEqual(roster(), owed);
+
+        seen = new Set(harness.eventsOf("provider_thread.updated"));
+        const report = yield* thread.startTurn("", {
+          createdBy: "agent",
+          creationSource: "provider",
+        });
+        yield* awaitRoster(harness, seen, []);
+        yield* fake.emit("turn/completed", { turnId: "report-1", terminal: "completed" });
+        assert.strictEqual((yield* report.awaitTerminal()).status, "completed");
+        assert.isFalse(yield* harness.session.hasPendingBackgroundWork!);
+      }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 });

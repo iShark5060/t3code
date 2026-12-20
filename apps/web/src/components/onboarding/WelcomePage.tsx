@@ -291,6 +291,8 @@ export function WelcomePage({
   // Without import permission, or while the projects are hidden, starting skips them.
   const selected = projectImport.canWrite && projectsOpen ? projectImport.selected : [];
   const newCount = selected.filter(projectImport.isNew).length;
+  // Importing chosen history needs no agent, as in Settings before any agent is ready.
+  const canStart = agentReady || selected.length > 0;
   const start = () => {
     keepChoicesRef.current =
       scans.some((scan) => scan.data === null) ||
@@ -369,12 +371,12 @@ export function WelcomePage({
                     <T context="verb, leaves without importing">Back</T>
                   </InlineButton>
                 )}
-                {agentReady ? null : (
+                {canStart ? null : (
                   <InlineButton tone="muted" disabled={isImporting} onClick={start}>
                     <T>Start without an agent</T>
                   </InlineButton>
                 )}
-                <Button disabled={!agentReady || isImporting} onClick={start}>
+                <Button disabled={!canStart || isImporting} onClick={start}>
                   {isImporting
                     ? selected.length > 0
                       ? gt`Importing…`

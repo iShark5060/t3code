@@ -107,7 +107,7 @@ vi.mock("../state/use-atom-query-runner", () => ({
         ? AsyncResult.failure(Cause.fail(new Error("Family lookup failed")))
         : AsyncResult.success({ threads: state.familyThreads })
       : family === "worktreeThreadIds"
-        ? AsyncResult.success({ threadIds: state.worktreeThreadIds })
+        ? AsyncResult.success({ threadIds: state.worktreeThreadIds, managed: true })
         : family === "archivedShellSnapshot"
           ? (() => {
               state.onArchivedSnapshotRead?.();

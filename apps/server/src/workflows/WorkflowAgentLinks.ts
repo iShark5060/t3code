@@ -318,6 +318,18 @@ export const make = Effect.gen(function* () {
           ...(Option.isNone(output) ? {} : { output: output.value }),
         };
       }
+      if (status === "failed") {
+        const failure = read.recentRuns.find((run) => run.runId === turnId)?.failure;
+        if (failure !== undefined) {
+          const resets = failure.resetAt == null ? "" : `, resets at ${failure.resetAt}`;
+          return {
+            ending: "failed",
+            detail: `failed (${failure.class}${resets}): ${failure.message}`,
+            reply: "",
+            ...(failure.class === "usage_limit" ? { usageLimited: true } : {}),
+          };
+        }
+      }
       if (
         status === "failed" ||
         status === "interrupted" ||

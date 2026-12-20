@@ -111,7 +111,7 @@ const coreResponse = (pullRequest: Readonly<Record<string, unknown>> = {}) => ({
         viewerCanUpdateBranch: true,
         baseRef: { compare: { behindBy: 2 } },
         reviewRequests: { nodes: [] },
-        labels: { nodes: [] },
+        labels: { pageInfo: { hasNextPage: false }, nodes: [] },
         commits: { nodes: [] },
         ...pullRequest,
       },
@@ -269,7 +269,7 @@ const rowDefaults = {
   latestReviews: { nodes: [] },
   mergedAt: null,
   reviewRequests: { nodes: [] },
-  labels: { nodes: [] },
+  labels: { pageInfo: { hasNextPage: false }, nodes: [] },
   commits: { nodes: [] },
 };
 
@@ -501,7 +501,10 @@ function searchItem(number: number, repository: string, updatedAt: string) {
     updatedAt,
     repository: { nameWithOwner: repository },
     reviewRequests: { nodes: [{ requestedReviewer: { __typename: "User", login: "hubot" } }] },
-    labels: { nodes: [{ name: "bug", color: "ff0000", description: "Something is broken" }] },
+    labels: {
+      pageInfo: { hasNextPage: false },
+      nodes: [{ name: "bug", color: "ff0000", description: "Something is broken" }],
+    },
   };
 }
 
@@ -3307,7 +3310,10 @@ layer("GitHubPullRequestApi.layer", (it) => {
   const aggregateOnly = (state: string) =>
     coreResponse({
       body: "Keep the description",
-      labels: { nodes: [{ name: "bug", color: "ff0000", description: null }] },
+      labels: {
+        pageInfo: { hasNextPage: false },
+        nodes: [{ name: "bug", color: "ff0000", description: null }],
+      },
       commits: { nodes: [{ commit: { statusCheckRollup: { state } } }] },
     });
 

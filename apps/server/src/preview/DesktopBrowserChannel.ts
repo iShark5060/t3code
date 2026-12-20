@@ -36,6 +36,11 @@ export interface DesktopTabKey {
 
 const keyOf = ({ threadId, tabId }: DesktopTabKey) => `${threadId}\u0000${tabId}`;
 
+export interface DesktopAuthChallenge {
+  readonly id: string;
+  readonly message: string;
+}
+
 export class DesktopBrowserChannel extends Context.Service<
   DesktopBrowserChannel,
   {
@@ -51,6 +56,17 @@ export class DesktopBrowserChannel extends Context.Service<
     readonly awaitShown: (key: DesktopTabKey, timeout: Duration.Input) => Effect.Effect<boolean>;
     /** A load failure the desktop saw, possibly before the server connected to the tab. */
     readonly loadFailure: (key: DesktopTabKey) => PreviewAutomationLoadError | undefined;
+    /** The HTTP sign-in the desktop holds for the tab, which only it can answer. */
+    readonly authChallenge: (key: DesktopTabKey) => DesktopAuthChallenge | undefined;
+    readonly authChallenges: Stream.Stream<{
+      readonly key: DesktopTabKey;
+      readonly challenge: DesktopAuthChallenge | null;
+    }>;
+    readonly respondToAuth: (
+      key: DesktopTabKey,
+      challengeId: string,
+      credentials: { readonly username: string; readonly password: string } | null,
+    ) => Effect.Effect<void>;
     readonly endpoint: (key: DesktopTabKey) => Effect.Effect<string, never, Scope.Scope>;
     readonly pointer: (
       key: DesktopTabKey,
@@ -75,6 +91,11 @@ export const makeFromInput = Effect.fn("DesktopBrowserChannel.makeFromInput")(fu
   const shownTabs = new Map<string, boolean>();
   const shownReports = yield* PubSub.unbounded<string>();
   const loadFailures = new Map<string, PreviewAutomationLoadError>();
+  const authChallenges = new Map<string, DesktopAuthChallenge>();
+  const authChallengeChanges = yield* PubSub.unbounded<{
+    readonly key: DesktopTabKey;
+    readonly challenge: DesktopAuthChallenge | null;
+  }>();
   const inbound = new Map<string, Queue.Queue<string>>();
   const writeLock = yield* Semaphore.make(1);
 
@@ -111,10 +132,15 @@ export const makeFromInput = Effect.fn("DesktopBrowserChannel.makeFromInput")(fu
             description: event.description,
           });
           return Effect.void;
+        case "authChallenge":
+          if (event.challenge) authChallenges.set(id, event.challenge);
+          else authChallenges.delete(id);
+          return PubSub.publish(authChallengeChanges, { key, challenge: event.challenge });
         case "detached": {
           attachedTabs.delete(id);
           shownTabs.delete(id);
           loadFailures.delete(id);
+          authChallenges.delete(id);
           const queue = inbound.get(id);
           return (queue ? Queue.shutdown(queue) : Effect.void).pipe(
             Effect.andThen(PubSub.publish(changes, { key, attached: false })),
@@ -130,6 +156,7 @@ export const makeFromInput = Effect.fn("DesktopBrowserChannel.makeFromInput")(fu
       Effect.sync(() => {
         shownTabs.clear();
         loadFailures.clear();
+        authChallenges.clear();
       }),
     ),
     Effect.forkScoped,
@@ -244,6 +271,13 @@ export const makeFromInput = Effect.fn("DesktopBrowserChannel.makeFromInput")(fu
       );
     }),
     loadFailure: (key) => loadFailures.get(keyOf(key)),
+    authChallenge: (key) => authChallenges.get(keyOf(key)),
+    authChallenges: Stream.fromPubSub(authChallengeChanges),
+    respondToAuth: Effect.fn("DesktopBrowserChannel.respondToAuth")(
+      function (key, challengeId, credentials) {
+        return command({ type: "authRespond", ...key, challengeId, credentials });
+      },
+    ),
     endpoint,
     turn: Effect.fn("DesktopBrowserChannel.turn")(function (threadId, active) {
       return command({ type: "turn", threadId, active });
@@ -290,6 +324,11 @@ const make = Effect.gen(function* () {
         return Effect.succeed(false);
       }),
       loadFailure: () => undefined,
+      authChallenge: () => undefined,
+      authChallenges: Stream.empty,
+      respondToAuth: Effect.fn("DesktopBrowserChannel.respondToAuth")(function () {
+        return Effect.void;
+      }),
     });
   }
 

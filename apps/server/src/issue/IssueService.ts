@@ -288,18 +288,50 @@ const make = Effect.gen(function* () {
     project: OrchestrationProjectShell,
     binding: IssueTrackerProjectBinding | undefined,
   ) =>
-    // The shell's copy of an identity no forge claimed lags a sign-in made since.
-    (project.repositoryIdentity != null && project.repositoryIdentity.provider !== "unknown"
-      ? Effect.succeed(project.repositoryIdentity)
-      : repositoryIdentities.resolve(project.workspaceRoot).pipe(
-          Effect.orElseSucceed(() => null),
-          Effect.map((resolved) => resolved ?? project.repositoryIdentity),
-        )
-    ).pipe(
-      Effect.zipWith(resolveStandaloneBindings(binding), (repositoryIdentity, standalone) => [
-        ...standalone,
-        ...resolveGitHostBindings({ ...project, repositoryIdentity }),
-      ]),
+    Effect.all([
+      // The shell's copy of an identity no forge claimed lags a sign-in made since.
+      project.repositoryIdentity != null && project.repositoryIdentity.provider !== "unknown"
+        ? Effect.succeed(project.repositoryIdentity)
+        : repositoryIdentities.resolve(project.workspaceRoot).pipe(
+            Effect.orElseSucceed(() => null),
+            Effect.map((resolved) => resolved ?? project.repositoryIdentity),
+          ),
+      Effect.forEach(
+        project.trackedFolders ?? [],
+        (folder) =>
+          repositoryIdentities.resolve(folder.path).pipe(
+            Effect.orElseSucceed(() => null),
+            Effect.map((repositoryIdentity) =>
+              repositoryIdentity === null
+                ? []
+                : [{ ...project, workspaceRoot: folder.path, repositoryIdentity }],
+            ),
+          ),
+        { concurrency: SCOPE_CONCURRENCY },
+      ),
+    ]).pipe(
+      Effect.flatMap(([repositoryIdentity, folders]) =>
+        resolveStandaloneBindings(binding).pipe(
+          Effect.map((standalone) => {
+            const root = { ...project, repositoryIdentity };
+            const seen = new Set<string>();
+            return [
+              ...standalone.map((candidate) => ({ project, ...candidate })),
+              ...[root, ...folders.flat()].flatMap((checkout) =>
+                resolveGitHostBindings(checkout).map((candidate) => ({
+                  project: checkout,
+                  ...candidate,
+                })),
+              ),
+            ].filter((candidate) => {
+              const key = `${candidate.tracker} ${candidate.host} ${candidate.scope}`;
+              if (seen.has(key)) return false;
+              seen.add(key);
+              return true;
+            });
+          }),
+        ),
+      ),
     );
 
   const listProjects = (filter: {
@@ -341,12 +373,7 @@ const make = Effect.gen(function* () {
           );
           return yield* Effect.forEach(
             shells,
-            (project) =>
-              resolveProjectTracker(project, bound.get(project.id)).pipe(
-                Effect.map((candidates) =>
-                  candidates.map((candidate) => ({ project, ...candidate })),
-                ),
-              ),
+            (project) => resolveProjectTracker(project, bound.get(project.id)),
             { concurrency: SCOPE_CONCURRENCY },
           );
         }),

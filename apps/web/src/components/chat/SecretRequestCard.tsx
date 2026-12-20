@@ -1,7 +1,9 @@
 import { pipe } from "effect/Function";
 import {
+  EMPTY_SECRET_REQUEST_DRAFT,
   secretRequestAnswerInput,
   secretRequestDisplay,
+  secretRequestDraftAtom,
   secretRequestFailureMessage,
   secretRequestInputs,
   secretRequestPrivacyLabel,
@@ -26,7 +28,7 @@ import {
   type SecretProviderId,
   type ServerSettings,
 } from "@t3tools/contracts";
-import { useAtomValue } from "@effect/atom-react";
+import { useAtom, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
 import { T, useGT, useMessages } from "gt-react";
 import {
@@ -60,6 +62,11 @@ export function SecretRequestCard(props: {
   const { item } = props;
   const messages = useMessages();
   const display = secretRequestDisplay(item, props.visibility, messages);
+  const setDraft = useAtomSet(secretRequestDraftAtom(props.environmentId, item));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drop the typed values once the server resolves the request, wherever it was answered
+  useEffect(() => {
+    if (display.kind === "answered") setDraft(EMPTY_SECRET_REQUEST_DRAFT);
+  }, [display.kind, setDraft]);
   if (display.kind === "answered" || display.kind === "pending-elsewhere") {
     const Icon =
       display.kind === "pending-elsewhere"
@@ -163,10 +170,22 @@ function PendingSecretRequestForm(props: {
   // A reference answers one value, so a card with fields is always typed.
   const configuredSources = useSecretRequestSources(props.environmentId);
   const sources = multiple ? NO_SOURCES : configuredSources;
-  const [sourceId, setSourceId] = useState<SecretProviderId | null>(null);
+  const [{ sourceId, values, reference }, setDraft] = useAtom(
+    secretRequestDraftAtom(props.environmentId, item),
+  );
+  const setSourceId = (next: SecretProviderId | null) =>
+    setDraft((current) => ({ ...current, sourceId: next }));
+  const setValues = (
+    next:
+      | Readonly<Record<string, string>>
+      | ((current: Readonly<Record<string, string>>) => Readonly<Record<string, string>>),
+  ) =>
+    setDraft((current) => ({
+      ...current,
+      values: typeof next === "function" ? next(current.values) : next,
+    }));
+  const setReference = (next: string) => setDraft((current) => ({ ...current, reference: next }));
   const source = sources.find((candidate) => candidate.id === sourceId) ?? null;
-  const [values, setValues] = useState<Readonly<Record<string, string>>>({});
-  const [reference, setReference] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Enter and click can both submit before a render.

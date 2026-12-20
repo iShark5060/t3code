@@ -172,8 +172,8 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     }
     return result as ReturnType<DesktopBridge["getLocalEnvironmentBootstraps"]>;
   },
-  getLocalEnvironmentBearerToken: () =>
-    ipcRenderer.invoke(IpcChannels.GET_LOCAL_ENVIRONMENT_BEARER_TOKEN_CHANNEL),
+  getLocalEnvironmentBearerToken: (options) =>
+    ipcRenderer.invoke(IpcChannels.GET_LOCAL_ENVIRONMENT_BEARER_TOKEN_CHANNEL, options),
   getLocalEnvironmentEnabled: () => {
     cachedLocalEnvironmentEnabled ??=
       ipcRenderer.sendSync(IpcChannels.GET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL) !== false;
@@ -451,6 +451,12 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     goForward: (tabId) => ipcRenderer.invoke(IpcChannels.PREVIEW_GO_FORWARD_CHANNEL, { tabId }),
     refresh: (tabId) => ipcRenderer.invoke(IpcChannels.PREVIEW_REFRESH_CHANNEL, { tabId }),
     stopLoading: (tabId) => ipcRenderer.invoke(IpcChannels.PREVIEW_STOP_LOADING_CHANNEL, { tabId }),
+    respondToAuth: (tabId, challengeId, credentials) =>
+      ipcRenderer.invoke(IpcChannels.PREVIEW_RESPOND_TO_AUTH_CHANNEL, {
+        tabId,
+        challengeId,
+        credentials,
+      }),
     zoomIn: (tabId) => ipcRenderer.invoke(IpcChannels.PREVIEW_ZOOM_IN_CHANNEL, { tabId }),
     zoomOut: (tabId) => ipcRenderer.invoke(IpcChannels.PREVIEW_ZOOM_OUT_CHANNEL, { tabId }),
     resetZoom: (tabId) => ipcRenderer.invoke(IpcChannels.PREVIEW_RESET_ZOOM_CHANNEL, { tabId }),
@@ -461,6 +467,8 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ipcRenderer.invoke(IpcChannels.PREVIEW_SET_COLOR_SCHEME_CHANNEL, { tabId, colorScheme }),
     setAudioMuted: (tabId, audioMuted) =>
       ipcRenderer.invoke(IpcChannels.PREVIEW_SET_AUDIO_MUTED_CHANNEL, { tabId, audioMuted }),
+    answerDialog: (tabId, dialogId, accept) =>
+      ipcRenderer.invoke(IpcChannels.PREVIEW_ANSWER_DIALOG_CHANNEL, { tabId, dialogId, accept }),
     findInPage: (tabId, text, { forward, newSession }) =>
       ipcRenderer.invoke(IpcChannels.PREVIEW_FIND_IN_PAGE_CHANNEL, {
         tabId,
@@ -510,6 +518,9 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     listPortForwards: () => ipcRenderer.invoke(IpcChannels.PORT_FORWARD_LIST_CHANNEL),
     sharesLoopback: (environmentId) =>
       ipcRenderer.invoke(IpcChannels.PORT_FORWARD_SHARES_LOOPBACK_CHANNEL, { environmentId }),
+    openLoopbackBeacon: () => ipcRenderer.invoke(IpcChannels.LOOPBACK_BEACON_OPEN_CHANNEL),
+    loopbackBeaconReached: (url) =>
+      ipcRenderer.invoke(IpcChannels.LOOPBACK_BEACON_REACHED_CHANNEL, { url }),
     onPortForwards: (listener) => {
       const wrappedListener = (_event: Electron.IpcRendererEvent, forwards: unknown) => {
         if (!Array.isArray(forwards)) return;

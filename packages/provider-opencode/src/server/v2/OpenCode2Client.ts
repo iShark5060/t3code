@@ -208,10 +208,23 @@ export const make: Effect.Effect<OpenCode2Client["Service"], never, HttpClient.H
           httpClient,
           HttpClientRequest.setHeader("Authorization", basicAuthorization(password)),
         );
-        return OpenCode.make({ baseUrl }).pipe(
-          Effect.provideService(HttpClient.HttpClient, fillCompactionRecents(authenticated)),
+        const clientOver = (http: HttpClient.HttpClient) =>
+          OpenCode.make({ baseUrl }).pipe(
+            Effect.provideService(HttpClient.HttpClient, fillCompactionRecents(http)),
+          );
+        return clientOver(authenticated).pipe(
           Effect.map((client) => ({
             client,
+            inDirectory: (directory) =>
+              clientOver(
+                HttpClient.mapRequest(
+                  authenticated,
+                  HttpClientRequest.setHeader(
+                    "x-opencode-directory",
+                    encodeURIComponent(directory),
+                  ),
+                ),
+              ),
             usageLimits: (directory) =>
               readServerUsageLimits(directory).pipe(
                 Effect.provideService(

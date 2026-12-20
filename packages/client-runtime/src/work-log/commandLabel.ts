@@ -902,10 +902,14 @@ function commandAfterHeredocs(
   return cursor === null ? null : command.slice(cursor).trim() || null;
 }
 
-function splitFirstShellCommand(command: string): ShellCommandSplit {
+// `posixScript` is set only for a script handed to a POSIX shell, where a
+// backslash escapes the next character. A bare command may be PowerShell, where
+// `cd C:\repo\ # note` ends in a comment, so there the hash still opens one.
+function splitFirstShellCommand(command: string, posixScript = false): ShellCommandSplit {
   let quote: ShellQuote | null = null;
   let powerShellHereStringQuote: '"' | "'" | null = null;
   let escaping = false;
+  let escapedIndex = -1;
   let inBackticks = false;
   let inComment = false;
   let substitutionDepth = 0;
@@ -935,6 +939,7 @@ function splitFirstShellCommand(command: string): ShellCommandSplit {
     }
     if (escaping) {
       escaping = false;
+      if (posixScript && character !== "\n") escapedIndex = index;
       continue;
     }
     if (character === "\\" && quote !== "'") {
@@ -976,7 +981,9 @@ function splitFirstShellCommand(command: string): ShellCommandSplit {
     if (
       character === "#" &&
       !inParameterWord &&
-      (index === 0 || hasWordSeparator(command[index - 1]!) || ";&|(".includes(command[index - 1]!))
+      (index === 0 ||
+        (escapedIndex !== index - 1 &&
+          (hasWordSeparator(command[index - 1]!) || ";&|(".includes(command[index - 1]!))))
     ) {
       inComment = true;
       commentStart = index;
@@ -1731,6 +1738,7 @@ function parseCommandProgramName(
   context: CommandProgramContext,
   segmentsRemaining: number,
   afterOrGuard = false,
+  posixScript = false,
 ): CommandProgram {
   if (depth >= 8 || segmentsRemaining <= 0) return null;
   const commandWithoutComments = commandWithoutLeadingShellComments(command);
@@ -1746,7 +1754,7 @@ function parseCommandProgramName(
   // `&&` and `||` inside a `[[ ... ]]` expression are not top-level command
   // separators. Keep the label conservative instead of scanning the test body.
   if (commandWithoutComments.startsWith("[[")) return null;
-  const commandSplit = splitFirstShellCommand(commandWithoutComments);
+  const commandSplit = splitFirstShellCommand(commandWithoutComments, posixScript);
   // An unquoted leading `!` negates the pipeline, flipping which `&&`/`||` branch runs next,
   // so label only the negated command and never a later one.
   const negatedCommand = /^\s*!\s+(\S[\s\S]*)$/u.exec(commandSplit.firstCommand)?.[1];
@@ -2094,13 +2102,20 @@ function commandProgramNameInternal(
   context: CommandProgramContext,
   segmentsRemaining = MAX_COMMAND_SEGMENTS,
   afterOrGuard = false,
+  posixScript = false,
 ): CommandProgram {
   if (segmentsRemaining <= 0) return null;
   const calledProgram = powerShellCallOperatorProgramName(command);
   if (calledProgram !== undefined) return calledProgram;
   return (
-    parseCommandProgramName(command, depth, context, segmentsRemaining, afterOrGuard) ??
-    (context === "shell" ? literalCommandAliasProgramName(command) : null)
+    parseCommandProgramName(
+      command,
+      depth,
+      context,
+      segmentsRemaining,
+      afterOrGuard,
+      posixScript,
+    ) ?? (context === "shell" ? literalCommandAliasProgramName(command) : null)
   );
 }
 
@@ -2108,7 +2123,14 @@ export function commandProgramName(command: string, windowsHost = false): string
   const previous = payloadShell;
   payloadShell = windowsHost ? "windows" : null;
   try {
-    const program = commandProgramNameInternal(command, 0, "shell", MAX_COMMAND_SEGMENTS);
+    const program = commandProgramNameInternal(
+      command,
+      0,
+      "shell",
+      MAX_COMMAND_SEGMENTS,
+      false,
+      !windowsHost,
+    );
     return program === GENERIC_COMMAND ? null : program;
   } finally {
     payloadShell = previous;

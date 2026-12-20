@@ -305,6 +305,11 @@ export function showContextMenuFallback<T extends string>(
     const safePolygonByLevel: Array<SubmenuSafePolygon | undefined> = [];
     let isDisposed = false;
     let canDismissFromPointer = false;
+    // A menu that opens under a parked pointer gets a browser mouseenter that the user did not
+    // make. Hold that hover until the pointer really moves, so keyboard focus stays put.
+    let isPointerParked = true;
+    let parkedHover: { readonly button: HTMLButtonElement; readonly enter: () => void } | null =
+      null;
 
     const stopSafePolygonFromLevel = (minLevel: number) => {
       for (let index = minLevel; index < safePolygonByLevel.length; index += 1) {
@@ -330,6 +335,7 @@ export function showContextMenuFallback<T extends string>(
       ownerDocument.removeEventListener("keydown", onKeyDown, true);
       ownerDocument.removeEventListener("pointerdown", onPointerDown, true);
       ownerDocument.removeEventListener("contextmenu", onContextMenu, true);
+      ownerDocument.removeEventListener("pointermove", onPointerMove, true);
       ownerDocument.removeEventListener("focusin", onFocusIn);
       view.removeEventListener("blur", onWindowBlur);
       menuButton?.setAttribute("aria-expanded", "false");
@@ -417,6 +423,14 @@ export function showContextMenuFallback<T extends string>(
       if (!isNodeWithinMenuStack(event.target, menuStack)) cleanup(null, false);
     };
     const onWindowBlur = () => cleanup(null, false);
+
+    const onPointerMove = () => {
+      if (!isPointerParked) return;
+      isPointerParked = false;
+      const hover = parkedHover;
+      parkedHover = null;
+      hover?.enter();
+    };
 
     const onPointerDown = (event: PointerEvent) => {
       if (!canDismissFromPointer || isNodeWithinMenuStack(event.target, menuStack)) {
@@ -636,7 +650,7 @@ export function showContextMenuFallback<T extends string>(
               closeMenusFromLevel(level + 1);
             }
           };
-          button.addEventListener("mouseenter", () => {
+          const enter = () => {
             const guard = safePolygonByLevel[level];
             if (guard) {
               if (guard.trigger === button) {
@@ -650,8 +664,13 @@ export function showContextMenuFallback<T extends string>(
               return;
             }
             activateHover();
+          };
+          button.addEventListener("mouseenter", () => {
+            if (isPointerParked) parkedHover = { button, enter };
+            else enter();
           });
           button.addEventListener("mouseleave", (event) => {
+            if (parkedHover?.button === button) parkedHover = null;
             isHovered = false;
             updateHighlight();
             const activeGuard = safePolygonByLevel[level];
@@ -780,6 +799,7 @@ export function showContextMenuFallback<T extends string>(
 
     ownerDocument.addEventListener("keydown", onKeyDown, true);
     ownerDocument.addEventListener("pointerdown", onPointerDown, true);
+    ownerDocument.addEventListener("pointermove", onPointerMove, true);
     ownerDocument.addEventListener("contextmenu", onContextMenu, true);
     openMenu(items, position?.x ?? 0, position?.y ?? 0, 0);
     menuButton?.setAttribute("aria-expanded", "true");

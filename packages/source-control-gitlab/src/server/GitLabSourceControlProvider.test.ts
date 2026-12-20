@@ -19,7 +19,11 @@ import { definition } from "../shared/definition.ts";
 function makeProvider(gitlab: Partial<GitLabCli.GitLabCli["Service"]>) {
   return GitLabSourceControlProvider.make.pipe(
     Effect.provide(
-      Layer.mergeAll(Layer.mock(GitLabCli.GitLabCli)(gitlab), TestSourceControlHost.layer()),
+      Layer.mergeAll(
+        Layer.mock(GitLabCli.GitLabCli)(gitlab),
+        TestSourceControlHost.layer(),
+        NodeServices.layer,
+      ),
     ),
   );
 }
@@ -243,12 +247,13 @@ it.effect.each([
     });
     const provider = yield* GitLabSourceControlProvider.make.pipe(
       Effect.provide(
-        Layer.merge(
+        Layer.mergeAll(
           host,
           GitLabCli.layer.pipe(
             Layer.provide(host),
             Layer.provide(FileSystem.layerNoop({ readFileString: () => Effect.succeed("Body") })),
           ),
+          NodeServices.layer,
         ),
       ),
     );
@@ -300,7 +305,10 @@ it.effect(
       });
       const provider = yield* GitLabSourceControlProvider.make.pipe(
         Effect.provide(
-          GitLabCli.layer.pipe(Layer.provideMerge(layer), Layer.provide(NodeServices.layer)),
+          Layer.mergeAll(
+            GitLabCli.layer.pipe(Layer.provideMerge(layer), Layer.provide(NodeServices.layer)),
+            NodeServices.layer,
+          ),
         ),
       );
       const cwd = "/repo";

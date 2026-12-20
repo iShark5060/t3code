@@ -18,6 +18,7 @@ import * as Scope from "effect/Scope";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { hashToolInput } from "@t3tools/provider-core/server/McpProviderSessions";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import type { AntigravityAuth } from "../../provider/AntigravityAuth.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
@@ -26,6 +27,7 @@ import {
   antigravityPermissionDisposition,
   antigravityPermissionMode,
   antigravityRuntimeModeForSessionMode,
+  antigravitySessionMcpTool,
   antigravitySteersWithPrompt,
   applyAntigravityAcpModelSelection,
   buildAntigravityPrompt,
@@ -48,7 +50,10 @@ import {
   readAntigravityClientTextFile,
 } from "../../provider/acp/AntigravityClientFiles.ts";
 import { antigravitySessionBelongsToOtherWorkspace } from "../../provider/acp/AntigravitySessionFiles.ts";
-import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
+import {
+  makeAntigravityReplyTracker,
+  watchAntigravityPromptOutcome,
+} from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
   antigravityApprovalPresentation,
@@ -186,6 +191,7 @@ export function makeAntigravityAcpAdapterFlavor(
       ...Option.toArray(worktreeGitDir),
     ];
   });
+  const replies = makeAntigravityReplyTracker();
   const makeRuntime = Effect.fn("AntigravityAdapter.makeRuntime")(
     function* (input: AcpAdapterRuntimeInput) {
       const scope = yield* Scope.fork(yield* Effect.scope);
@@ -245,15 +251,20 @@ export function makeAntigravityAcpAdapterFlavor(
                 ) {
                   return Effect.void;
                 }
+                const completion = {
+                  sessionId: served.sessionId,
+                  update: {
+                    sessionUpdate: "tool_call_update",
+                    toolCallId: served.toolCallId,
+                    status: "completed",
+                  },
+                } as const;
+                const project = projectUpdate;
                 return updates
                   .withPermit(
-                    projectUpdate({
-                      sessionId: served.sessionId,
-                      update: {
-                        sessionUpdate: "tool_call_update",
-                        toolCallId: served.toolCallId,
-                        status: "completed",
-                      },
+                    Effect.suspend(() => {
+                      replies.observe(completion);
+                      return project(completion);
                     }),
                   )
                   .pipe(Effect.ignore);
@@ -336,6 +347,8 @@ export function makeAntigravityAcpAdapterFlavor(
                 : Effect.void;
             // Read repair still tracks child file reads so their fs/read_text_file RPCs stay paired.
             const repaired = reads.repair(notification);
+            // Before plans: an update_steps call still ends the reply segment for the tracker.
+            replies.observe(repaired);
             if (isAntigravityForwardedChildToolUpdate(repaired)) return started;
             const update = plans(repaired);
             return started.pipe(
@@ -470,6 +483,38 @@ export function makeAntigravityAcpAdapterFlavor(
         ),
     },
     permissionDisposition: antigravityPermissionDisposition,
+    sessionMcpApproval: (input) => {
+      const target = antigravitySessionMcpTool(input);
+      if (!target) return undefined;
+      const { server, tool } = target;
+      const directory = options.path.join(options.host.paths.stateDir, "antigravity-mcp-approvals");
+      const key = hashToolInput({
+        instanceId: options.instanceId,
+        threadId: input.threadId,
+        sessionId: input.request.sessionId,
+        server: server.name,
+        tool,
+      });
+      const file = options.path.join(directory, key);
+      // Store only a digest. The resolved transport can contain credentials.
+      const fingerprint =
+        input.tools.upstreamFingerprints?.get(server.name) ?? hashToolInput(server);
+      return {
+        tool: `${server.name}/${tool}`,
+        approved: options.fileSystem.readFileString(file).pipe(
+          Effect.map((saved) => saved === fingerprint),
+          Effect.orElseSucceed(() => false),
+        ),
+        remember: options.fileSystem
+          .makeDirectory(directory, { recursive: true, mode: 0o700 })
+          .pipe(
+            Effect.andThen(options.fileSystem.writeFileString(file, fingerprint, { mode: 0o600 })),
+            Effect.catch(() =>
+              Effect.logWarning("Could not save the Antigravity MCP tool approval."),
+            ),
+          ),
+      };
+    },
     approvalOptions: antigravityApprovalOptions,
     approvalPresentation: antigravityApprovalPresentation,
     extractPermissionQuestion: (request) => {
@@ -498,7 +543,12 @@ export function makeAntigravityAcpAdapterFlavor(
           // Verify silent prompts shortly after usage_update closes a reply instead of waiting 15m.
           unsettledReplyVerifyGrace: "10 seconds",
           watchPromptOutcome: (sessionId, turnStart) =>
-            watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart),
+            watchAntigravityPromptOutcome(
+              profileDirectory,
+              sessionId,
+              turnStart,
+              replies.start(sessionId),
+            ),
           subagentsOutlivingPrompt: ({
             sessionId,
             nativeTaskIds,

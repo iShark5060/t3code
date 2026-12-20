@@ -43,6 +43,7 @@ import {
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2FileOperation,
+  OrchestrationV2ProviderFailureClass,
   OrchestrationV2RunStatus,
   OrchestrationV2TurnItemStatus,
   isProviderNativeSubagentThread,
@@ -605,6 +606,14 @@ export const OrchestratorMcpThreadRun = Schema.Struct({
   requestedAt: IsoDateTime,
   startedAt: Schema.NullOr(IsoDateTime),
   completedAt: Schema.NullOr(IsoDateTime),
+  /** What the provider reported when a failed run ended. Absent from older servers. */
+  failure: Schema.optional(
+    Schema.Struct({
+      class: OrchestrationV2ProviderFailureClass,
+      message: Schema.String,
+      resetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+    }),
+  ),
 });
 export type OrchestratorMcpThreadRun = typeof OrchestratorMcpThreadRun.Type;
 
@@ -810,6 +819,23 @@ export const OrchestratorMcpImportedMessage = Schema.Struct({
 export type OrchestratorMcpImportedMessage = typeof OrchestratorMcpImportedMessage.Type;
 
 export const MAX_HANDOFF_SUBAGENT_BRANCHES = 500;
+
+/** Asks the machine a thread would move to about the branch the thread is on, before the move. */
+export const OrchestratorMcpHandoffBranchCheckInput = Schema.Struct({
+  projectId: ProjectId,
+  branch: GitRefName,
+});
+export type OrchestratorMcpHandoffBranchCheckInput =
+  typeof OrchestratorMcpHandoffBranchCheckInput.Type;
+
+export const OrchestratorMcpHandoffBranchCheckResult = Schema.Struct({
+  /** The branch's commit there, or null when it has no such branch. */
+  commit: Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
+  /** Whether a checkout there has the branch checked out. */
+  checkedOut: Schema.Boolean,
+});
+export type OrchestratorMcpHandoffBranchCheckResult =
+  typeof OrchestratorMcpHandoffBranchCheckResult.Type;
 
 export const OrchestratorMcpThreadImportInput = Schema.Struct({
   group: Schema.optional(ThreadGroup),

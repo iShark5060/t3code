@@ -120,8 +120,17 @@ interface EncodedRow {
  */
 export function storedThreadIsOlderThan(raw: unknown, sequence: number): boolean {
   if (raw === undefined) return true;
-  if (typeof raw !== "string") return false;
-  const stored = /"snapshot":\{"snapshotSequence":(\d+)[,}]/.exec(raw);
+  const payload =
+    typeof raw === "string"
+      ? raw
+      : typeof raw === "object" &&
+          raw !== null &&
+          "payload" in raw &&
+          typeof raw.payload === "string"
+        ? raw.payload
+        : undefined;
+  if (payload === undefined) return false;
+  const stored = /"snapshot":\{"snapshotSequence":(\d+)[,}]/.exec(payload);
   return stored !== null && Number(stored[1]) < sequence;
 }
 

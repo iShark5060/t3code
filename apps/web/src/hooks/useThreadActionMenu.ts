@@ -213,6 +213,10 @@ export function useThreadActionMenu(input: {
         }
         return;
       }
+      if (action.startsWith("continue-on:")) {
+        openThreadHandoffDialog(threadRef);
+        return;
+      }
       if (action.startsWith("group:")) {
         // Read again: a group can be renamed or removed while the menu is open.
         const group = joinableGroups([thread])?.find((g) => g.id === action.slice("group:".length));

@@ -20,7 +20,11 @@ import { ManagedPolicyFileError } from "@t3tools/shared/managedPolicyFile";
 
 import { BUILT_IN_DRIVERS } from "../provider/builtInDrivers.ts";
 import * as ManagedPolicy from "./ManagedPolicy.ts";
-import { disallowedDriverReason, providerHostEnvironment } from "./managedProviders.ts";
+import {
+  disallowedDriverReason,
+  makeManagedProviders,
+  providerHostEnvironment,
+} from "./managedProviders.ts";
 import { listManageableSettings } from "./managedSettings.ts";
 
 it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
@@ -271,6 +275,65 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
       assert.strictEqual(managedHost.PATH, "/opt/new/bin:/usr/bin");
       assert.strictEqual(providerHostEnvironment(undefined, host), host);
     }),
+  );
+
+  it.effect("clears disallowed speech cleanup model selections under allowedDrivers", () =>
+    Effect.gen(function* () {
+      const policy = yield* loadFrom(
+        JSON.stringify({
+          schemaVersion: 1,
+          organization: "Example Corp",
+          limits: { providers: { allowedDrivers: ["codex"] } },
+        }),
+      );
+      const allowed = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4-mini" };
+      assert.isNull(
+        policy.providers.applyLimits({
+          ...DEFAULT_SERVER_SETTINGS,
+          speechPostProcessingModelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-haiku-4-5",
+          },
+        }).speechPostProcessingModelSelection,
+      );
+      assert.deepEqual(
+        policy.providers.applyLimits({
+          ...DEFAULT_SERVER_SETTINGS,
+          speechPostProcessingModelSelection: allowed,
+        }).speechPostProcessingModelSelection,
+        allowed,
+      );
+    }),
+  );
+
+  it.each(["linux", "win32"] as const)(
+    "checks stored names in a locked environment on %s",
+    (platform) => {
+      const settingsWith = (name: string) => ({
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          claudeAgent: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            environment: [{ name, value: "1", sensitive: false }],
+          },
+        },
+      });
+      const policy = makeManagedProviders({}, "auto-accept-edits", platform);
+      if (policy._tag !== "Valid") assert.fail(policy.reason);
+      const current = settingsWith("DEBUG");
+      const locked = { _tag: "Locked", path: "providerInstances.claudeAgent.environment" } as const;
+      const allowed = { _tag: "Allowed", settings: current } as const;
+
+      assert.deepEqual(
+        policy.providers.vetWrite(current, settingsWith("CLAUDE_CODE_USE_BEDROCK")),
+        locked,
+      );
+      assert.deepEqual(policy.providers.vetWrite(current, current), allowed);
+      assert.deepEqual(
+        policy.providers.vetWrite(current, settingsWith("debug")),
+        platform === "win32" ? allowed : locked,
+      );
+    },
   );
 
   it.effect(

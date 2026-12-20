@@ -83,6 +83,7 @@ import {
   ProviderApprovalFullAccessOverride,
   ProviderApprovalPushHooks,
   ProviderApprovalOption,
+  ProviderApprovalPromptSummary,
   ProviderInteractionMode,
   ProviderRequestKind,
   ProviderUserInputAnswers,
@@ -755,6 +756,26 @@ export function isCompactionCommandMessage(message: CompactionMessageFields): bo
     message.text.trim().toLowerCase() === IDLE_COMPACTION_TEXT &&
     (message.attachments?.length ?? 0) === 0
   );
+}
+
+type OrchestrationV2CommandMessage = Pick<CompactionMessageFields, "text" | "attachments">;
+
+/** A bare `/compact` or `/logout`: a provider maintenance turn, not conversation. */
+export function isNativeMaintenanceCommand(message: OrchestrationV2CommandMessage): boolean {
+  return (
+    (message.attachments?.length ?? 0) === 0 &&
+    ["/compact", "/logout"].includes(message.text.trim().toLowerCase())
+  );
+}
+
+/** Why a message cannot steer an active turn. Queued goals promote through their own path. */
+export function orchestrationV2SteerRejectionReason(
+  message: OrchestrationV2CommandMessage,
+): string | null {
+  if (!isNativeMaintenanceCommand(message)) return null;
+  return message.text.trim().toLowerCase() === "/compact"
+    ? "Context compaction must run as a separate turn."
+    : "Signing out must run as a separate turn.";
 }
 
 const LEADING_COMMAND = /^\s*(?:\/|\p{Sc}[a-zA-Z0-9:_-]*[a-zA-Z])/u;
@@ -2317,6 +2338,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       requestId: RuntimeRequestId,
       requestKind: ProviderRequestKind,
       prompt: Schema.optional(Schema.String),
+      promptSummary: Schema.optional(ProviderApprovalPromptSummary),
       reason: Schema.optional(Schema.String),
       fullAccessOverride: Schema.optional(ProviderApprovalFullAccessOverride),
       appName: Schema.optional(Schema.String),
@@ -3960,6 +3982,7 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     runId: RunId,
+    workLocally: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("subagent.stop"),
@@ -4755,6 +4778,8 @@ export type OrchestrationV2OlderSettledThreadsPage =
 /** Active and archived threads on a worktree path or in a folder inside it, including subagent children a shell may leave out. */
 export const OrchestrationV2WorktreeThreadIds = Schema.Struct({
   threadIds: Schema.Array(ThreadId),
+  /** Whether the path is inside a worktree folder T3 Code manages; absent from older servers. */
+  managed: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2WorktreeThreadIds = typeof OrchestrationV2WorktreeThreadIds.Type;
 

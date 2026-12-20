@@ -13,10 +13,20 @@ import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSour
 import * as GitLabCli from "./GitLabCli.ts";
 
 const mockedRun = vi.fn<SourceControlHost.SourceControlHost["Service"]["process"]["run"]>();
+const sessionBus = "unix:path=/tmp/t3-gitlab-test-bus";
 const layer = it.layer(
   GitLabCli.layer.pipe(
     Layer.provide(TestSourceControlHost.layer({ process: { run: mockedRun } })),
     Layer.provideMerge(NodeServices.layer),
+    Layer.provide(
+      Layer.effect(
+        HostProcess.Environment,
+        Effect.map(HostProcess.Environment, (environment) => ({
+          ...environment,
+          DBUS_SESSION_BUS_ADDRESS: environment.DBUS_SESSION_BUS_ADDRESS ?? sessionBus,
+        })),
+      ),
+    ),
   ),
 );
 
@@ -443,7 +453,10 @@ layer("GitLabCli.layer", (it) => {
               },
             }),
           ),
-          Effect.provideService(HostProcess.Environment, { GITLAB_TOKEN: "default-host-token" }),
+          Effect.provideService(HostProcess.Environment, {
+            GITLAB_TOKEN: "default-host-token",
+            DBUS_SESSION_BUS_ADDRESS: sessionBus,
+          }),
         );
         yield* glab.checkoutMergeRequest({ cwd: "/repo", reference });
 

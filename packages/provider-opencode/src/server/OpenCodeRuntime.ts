@@ -96,6 +96,8 @@ export interface OpenCodeServerProcess {
   readonly url: string;
   readonly serverPassword?: string;
   readonly version: string;
+  /** The systemd scope the server and its tool processes run in, when there is one. */
+  readonly unit?: string | undefined;
   readonly isRunning: Effect.Effect<boolean>;
   readonly exitCode: Effect.Effect<number, never>;
 }
@@ -670,6 +672,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
       yield* Scope.addFinalizer(runtimeScope, agentScope.stop(launch.unit));
     }
     const ledgerScope = yield* Scope.fork(runtimeScope);
+    const marker = yield* Effect.sync(() => SecureRandom.uuidV4Unsafe());
     const child = yield* spawner
       .spawn(
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {
@@ -681,6 +684,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
             // The value is set explicitly (rather than relying on inheritance) because
             // `extendEnv` is false whenever `input.environment` is provided.
             OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(input.environment),
+            [OpenCodeServerLedger.SERVER_MARKER_ENV]: marker,
           },
           extendEnv: input.environment === undefined,
         }),
@@ -707,7 +711,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
     yield* Scope.addFinalizer(runtimeScope, terminateChild);
     yield* trackAgentProcess(agentScope, runtimeScope, Number(child.pid), "opencode");
     if (launch.unit !== undefined) yield* agentScope.hold(launch.unit, Number(child.pid));
-    const forgetServer = yield* serverLedger.track({ pid: Number(child.pid), port, args });
+    const forgetServer = yield* serverLedger.track({ pid: Number(child.pid), port, args, marker });
     yield* Scope.addFinalizer(ledgerScope, forgetServer);
 
     const stdoutRef = yield* Ref.make<string | null>("");
@@ -829,6 +833,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
       url,
       serverPassword,
       version,
+      unit: launch.unit,
       isRunning: child.isRunning.pipe(Effect.orElseSucceed(() => false)),
       exitCode: child.exitCode.pipe(
         Effect.map(Number),

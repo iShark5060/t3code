@@ -40,6 +40,16 @@ describe("previewPdfAssetUrl", () => {
     const source = "https://environment.test/api/assets/token/guide.pdf#page=2";
     expect(previewPdfAssetUrl(source, "https://environment.test")).toBe(source);
   });
+
+  it.each(["0.0.0.0", "[::]"])(
+    "remaps local assets on %s through the client connection",
+    (host) => {
+      const source = `http://${host}:14537/api/assets/signed-token/Study%20guide.PDF?revision=2#page=8`;
+      expect(previewPdfAssetUrl(source, "https://environment.test")).toBe(
+        "https://environment.test/api/assets/signed-token/Study%20guide.PDF?revision=2#page=8",
+      );
+    },
+  );
 });
 
 describe("resolveAddressBarInput", () => {
@@ -108,6 +118,8 @@ describe("resolveAddressBarInput", () => {
     expect(resolveAddressBarInput("what is 10:30")).toBe(
       "https://duckduckgo.com/?q=what%20is%2010%3A30",
     );
+    expect(resolveAddressBarInput("10:30")).toBe("https://duckduckgo.com/?q=10%3A30");
+    expect(resolveAddressBarInput("16:9")).toBe("https://duckduckgo.com/?q=16%3A9");
     expect(resolveAddressBarInput("std::vector")).toBe("https://duckduckgo.com/?q=std%3A%3Avector");
     expect(() => resolveAddressBarInput("mailto:alice@example.com")).toThrow(
       expect.objectContaining({ reason: "unsupported-protocol", protocol: "mailto:" }),

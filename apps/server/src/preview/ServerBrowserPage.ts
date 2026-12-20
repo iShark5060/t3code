@@ -51,6 +51,12 @@ export class ServerBrowserOperationError extends Schema.TaggedError<ServerBrowse
 
 const isServerBrowserOperationError = Schema.is(ServerBrowserOperationError);
 
+const NOT_PAINTING_MESSAGE =
+  "The browser is not producing screenshot frames. For a desktop tab, show or restore the T3 Code window and try again.";
+
+export const isNotPainting = (cause: unknown) =>
+  isServerBrowserOperationError(cause) && cause.message === NOT_PAINTING_MESSAGE;
+
 export const toOperationError = (
   cause: unknown,
   timeoutMs?: number,
@@ -622,8 +628,7 @@ export const captureViewport = async (
         reject(
           new ServerBrowserOperationError({
             tag: "PreviewAutomationExecutionError",
-            message:
-              "The browser is not producing screenshot frames. For a desktop tab, show or restore the T3 Code window and try again.",
+            message: NOT_PAINTING_MESSAGE,
           }),
         ),
       timeoutMs,

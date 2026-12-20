@@ -310,6 +310,8 @@ const openRequests = (
   ...reqData("permission.list", { sessionID: sid }, perms),
   ...reqData("session.form.list", { sessionID: sid }, forms),
 ];
+const globalFormList = (forms: ReadonlyArray<unknown> = []) =>
+  reqData("session.form.list", { sessionID: "global", directory: WORK }, forms);
 const dirResp = (data: unknown) => ({ location: { directory: WORK }, data });
 const emptyShells = req("shell.list", "<any>", dirResp([]));
 const shellOut = (output: string, cursor: number, size = cursor, q: unknown = "<any>") =>
@@ -1063,6 +1065,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                     { limit: "50" },
                   ),
                   ...openRequests(),
+                  ...globalFormList(),
                 ]
               : []),
             execOk(),
@@ -2344,6 +2347,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           ).flat(),
           ...reconnected({ [SESSION]: { type: "running" } }).slice(2),
           ...openRequests(),
+          ...globalFormList(),
           execOk(),
         ],
         {
@@ -2425,9 +2429,10 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             ...promptSeq("<any>", PROMPT_ID),
             ...reconnected({ [SESSION]: { type: "running" } }),
             ...openRequests(source === "lists" ? [shellAsk] : [], source === "lists" ? [form] : []),
-            ...(source === "stream"
-              ? [ev("permission.asked", shellAsk, "late-permission"), ev("form.created", { form })]
-              : []),
+            // The stream waits behind the reads, so the last read is answered between its events.
+            ...(source === "stream" ? [ev("permission.asked", shellAsk, "late-permission")] : []),
+            ...globalFormList(),
+            ...(source === "stream" ? [ev("form.created", { form })] : []),
             ...permReply(shellAsk.id),
             ...formReply(form.id, answers),
             execOk(),
@@ -2474,6 +2479,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           ...reconnected({ [SESSION]: { type: "running" } }),
           ...interruptSeq(),
           ...openRequests(),
+          ...globalFormList(),
           execInt(),
           modelSel(SESSION, "recovered"),
         ],
@@ -2500,6 +2506,57 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       );
       assert.deepEqual(asstTexts(harness), []);
     }),
+  );
+
+  // OpenCode asks MCP elicitations under the "global" session, not the session calling the tool.
+  it.effect(
+    "asks an MCP elicitation OpenCode files under the global session on the running turn",
+    () =>
+      Effect.gen(function* () {
+        const form = {
+          id: "frm_256af196c001VknAeJFIQoWQrL",
+          sessionID: "global",
+          title: "approver is requesting input",
+          metadata: {
+            kind: "mcp-elicitation",
+            server: "approver",
+            message:
+              "This agent wants to read mail from an external user. Do you want to allow this?",
+          },
+          fields: [
+            {
+              key: "approval_choice",
+              title: "approval_choice",
+              required: true,
+              type: "string",
+              options: [
+                { value: "ALLOW_ONCE", label: "ALLOW_ONCE" },
+                { value: "DENY_ONCE", label: "DENY_ONCE" },
+              ],
+              custom: false,
+            },
+          ],
+        };
+        const { thread } = yield* openResumed([
+          ...promptSeq(),
+          execStart(),
+          ev("form.created", { form }),
+          ...req("session.form.reply", {
+            sessionID: "global",
+            formID: form.id,
+            answer: { approval_choice: "ALLOW_ONCE" },
+          }),
+          execOk(),
+        ]);
+        const turn = yield* thread.startTurn("hi");
+        const request = yield* turn.awaitRequest();
+        assert.equal(request.nativeRequestRef?.nativeId, form.id);
+        yield* turn.respond({
+          requestId: request.id,
+          answers: { approval_choice: "ALLOW_ONCE" },
+        });
+        assert.equal((yield* turn.awaitTerminal())?.status, "completed");
+      }),
   );
 
   it.effect(
@@ -2545,6 +2602,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                 ...promptSeq("<any>", PROMPT_ID),
                 ...reconnected({ [SESSION]: { type: "running" } }),
                 ...openRequests(),
+                ...globalFormList(),
                 textEnded("msg_assistant_after", "Arrived after."),
                 execOk(),
               ]
@@ -2556,6 +2614,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                   finish: undefined,
                 }),
                 ...openRequests(),
+                ...globalFormList(),
                 delta(" and after."),
                 execOk(),
               ],
@@ -2997,6 +3056,65 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  // OpenCode automations start turns in an unloaded thread's session without prepareTurn.
+  it.effect.each(["same", "moved"] as const)(
+    "keeps T3 MCP registered across idle unload and a server restart (%s provider session)",
+    (owner) =>
+      Effect.gen(function* () {
+        const mcp = yield* McpProviderSessions.McpProviderSessions;
+        yield* Effect.addFinalizer(() => mcp.clear(threadId));
+        yield* setMcpSession(mcp);
+        const server = "t3-code-c26f2f1fb6fbbcc2";
+        const gate = makeProviderReplayGate(["restart", "settled"]);
+        const restored = yield* Deferred.make<void>();
+        let mcpCalls = 0;
+        const { thread, session } = yield* openResumed(
+          [
+            ...req("mcp.add", "<any>"),
+            ...promptSeq(),
+            execOk(),
+            ev("session.execution.succeeded", { sessionID: "ses_other" }, "restart"),
+            { type: "runtime_exit", status: "success" },
+            out("event.subscribe"),
+            // A fresh process has no runtime MCP servers, and an automation may run before T3's next turn.
+            // A thread another provider session now owns must not get that session's credential here.
+            ...(owner === "same"
+              ? req("mcp.add", { server, "location[directory]": WORK, config: "<any>" })
+              : []),
+            ev("session.execution.succeeded", { sessionID: "ses_other" }, "settled"),
+            ...req("mcp.remove", { server, "location[directory]": WORK }),
+          ],
+          {
+            replayGate: gate,
+            beforeResponse: (path) =>
+              path === `/api/experimental/mcp/${server}` && ++mcpCalls === 2
+                ? Deferred.succeed(restored, undefined).pipe(Effect.asVoid)
+                : Effect.void,
+          },
+        );
+        const started = yield* thread.startTurn("hi").pipe(Effect.forkScoped);
+        yield* TestClock.adjust("250 millis");
+        assert.equal((yield* (yield* Fiber.join(started)).awaitTerminal()).status, "completed");
+        yield* session.unloadThread!({ providerThread: thread.currentProviderThread() });
+        assert.equal(mcpCalls, 1);
+        if (owner === "moved") {
+          yield* mcp.set({
+            ...(yield* mcp.read(threadId))!,
+            providerSessionId: "mcp:other-session",
+            authorizationHeader: "Bearer other-credential",
+          });
+        }
+        gate.release("restart");
+        if (owner === "same") {
+          yield* Deferred.await(restored);
+          // Before 2.2.6, OpenCode loads a new server's tools 100 ms after it connects.
+          yield* TestClock.adjust("250 millis");
+        }
+        yield* Effect.promise(() => gate.waitForReached("settled"));
+        gate.release("settled");
+      }),
+  );
+
   it.effect("keeps a thread's own MCP servers and skill switches in step with settings", () =>
     Effect.gen(function* () {
       const mcp = yield* McpProviderSessions.McpProviderSessions;
@@ -3035,6 +3153,15 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         });
       const rmMcp = (s: string, res: unknown = null) =>
         req("mcp.remove", { server: uMcp(s), "location[directory]": WORK }, res);
+      const listMcp = (connected: ReadonlyArray<string>) =>
+        req(
+          "mcp.list",
+          { "location[directory]": WORK },
+          {
+            location: { directory: WORK },
+            data: connected.map((name) => ({ name, status: { status: "connected" } })),
+          },
+        );
       yield* setTools(["docs", "docs_wiki"], ["grill-me"]);
       const harness = yield* openHarness(
         [
@@ -3048,6 +3175,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           ...rulesOut(["docs", "docs_wiki"], ["grill-me"]),
           ...addMcp("docs"),
           ...addMcp("docs_wiki"),
+          ...listMcp([uMcp("docs"), uMcp("docs_wiki")]),
           ...req("session.instructions.entry.put", {
             sessionID: SESSION,
             key: "t3-code",
@@ -3058,10 +3186,12 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           ...rulesOut(["docs"], ["grill-me"], ["docs_wiki"]),
           ...rmMcp("docs_wiki", { status: 500, body: { message: "busy" } }),
           ...addMcp("docs"),
+          ...listMcp([uMcp("docs"), uMcp("docs_wiki")]),
           ...promptSeq("<any>", PROMPT_ID),
           ...reconnected({}, "succeeded"),
           ...rmMcp("docs_wiki"),
           ...addMcp("docs"),
+          ...listMcp([uMcp("docs")]),
           ...promptSeq(),
           execOk(),
           ...rmMcp("docs", { status: 500, body: { message: "busy" } }),
@@ -3074,6 +3204,139 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       });
       for (const servers of [["docs", "docs_wiki"], ["docs"], ["docs"]]) {
         yield* setTools(servers, ["grill-me"]);
+        const started = yield* thread.startTurn("hi").pipe(Effect.forkScoped);
+        yield* TestClock.adjust("250 millis");
+        assert.equal((yield* (yield* Fiber.join(started)).awaitTerminal()).status, "completed");
+      }
+      yield* harness.session.unloadThread!({ providerThread: thread.currentProviderThread() });
+    }),
+  );
+
+  // regression: #52253 a server in both T3's settings and opencode.json gave the model two sets of tools
+  it.effect("hides the user's own OpenCode MCP server only behind T3's connected copy", () =>
+    Effect.gen(function* () {
+      const mcp = yield* McpProviderSessions.McpProviderSessions;
+      yield* Effect.addFinalizer(() => mcp.clear(threadId));
+      const uMcp = (s: string) => `t3u-c26f2f1f-${s}`;
+      const configured = ["browse", "docs", "opencode", "offline", "t3only"];
+      const setTools = (servers: ReadonlyArray<string>) =>
+        setMcpSession(mcp, {
+          servers: servers.map((name) => ({
+            name,
+            transport: { type: "http" as const, url: `https://${name}.example/mcp`, headers: [] },
+          })),
+          disabledSkills: [],
+          fingerprint: servers.join(","),
+        });
+      const rulesOut = (
+        servers: ReadonlyArray<string>,
+        stale: ReadonlyArray<string> = [],
+        shadowed: ReadonlyArray<string> = [],
+      ) =>
+        req("session.update", {
+          sessionID: SESSION,
+          permissions: [
+            ...externalT3Rules,
+            ...[
+              ...servers.map((s) => rule(`${uMcp(s)}_*`, "*", "allow")),
+              ...stale.map((s) => rule(`${uMcp(s)}_*`, "*", "deny")),
+            ].toSorted((x, y) => x.action.length - y.action.length),
+            ...shadowed.map((name) => rule(`${name}_*`, "*", "deny")),
+          ],
+        });
+      const addMcp = (s: string) =>
+        req("mcp.add", {
+          server: uMcp(s),
+          "location[directory]": WORK,
+          config: { type: "remote", url: `https://${s}.example/mcp` },
+        });
+      const rmMcp = (s: string) =>
+        req("mcp.remove", { server: uMcp(s), "location[directory]": WORK });
+      const listMcp = (connected: ReadonlyArray<string>, failed: ReadonlyArray<string> = []) =>
+        req(
+          "mcp.list",
+          { "location[directory]": WORK },
+          {
+            location: { directory: WORK },
+            data: [
+              ...connected.map((name) => ({ name, status: { status: "connected" } })),
+              ...failed.map((name) => ({ name, status: { status: "failed", error: "refused" } })),
+            ],
+          },
+        );
+      yield* setTools(configured);
+      const harness = yield* openHarness(
+        [
+          ...opening,
+          ...reqData(
+            "session.get",
+            { sessionID: SESSION },
+            sessionInfo({ permissions: externalT3Rules }),
+          ),
+          ...openRequests(),
+          ...rulesOut(configured),
+          // Without a listing T3 cannot tell its copy connected, so both stay visible.
+          ...configured.flatMap(addMcp),
+          ...req(
+            "mcp.list",
+            { "location[directory]": WORK },
+            { status: 500, body: { message: "busy" } },
+          ),
+          ...req("session.instructions.entry.put", {
+            sessionID: SESSION,
+            key: "t3-code",
+            value: "<any>",
+          }),
+          ...promptSeq(),
+          execOk(),
+          // Only browse is hidden: `docs_*` would also hide docs.wiki's tools, `opencode_*`
+          // OpenCode's own actions, offline's copy did not connect, and t3only has no twin.
+          ...configured.flatMap(addMcp),
+          ...listMcp(
+            [
+              "browse",
+              "docs",
+              "docs.wiki",
+              "opencode",
+              "offline",
+              ...["browse", "docs", "opencode", "t3only"].map(uMcp),
+            ],
+            [uMcp("offline")],
+          ),
+          ...rulesOut(configured, [], ["browse"]),
+          ...promptSeq(),
+          execOk(),
+          // Settings drop browse: the session has its own back before T3's copy goes.
+          ...rulesOut(["docs"], ["browse", "opencode", "offline", "t3only"]),
+          ...["browse", "opencode", "offline", "t3only"].flatMap(rmMcp),
+          ...addMcp("docs"),
+          ...listMcp(["browse", "docs", uMcp("docs")]),
+          ...rulesOut(["docs"], [], ["docs"]),
+          ...promptSeq(),
+          execOk(),
+          // Unload leaves the thread loaded while its session cannot have docs back.
+          ...req(
+            "session.update",
+            {
+              sessionID: SESSION,
+              permissions: [...externalT3Rules, rule(`${uMcp("docs")}_*`, "*", "allow")],
+            },
+            { status: 500, body: { message: "busy" } },
+          ),
+          // Shutdown retries, and removes T3's copy only once the session has docs back.
+          ...req("session.update", {
+            sessionID: SESSION,
+            permissions: [...externalT3Rules, rule(`${uMcp("docs")}_*`, "*", "allow")],
+          }),
+          ...rmMcp("docs"),
+        ],
+        { external: true },
+      );
+      const thread = yield* harness.ensureThread({
+        existingProviderThread: baseProviderThread(yield* DateTime.now),
+      });
+      for (const servers of [configured, configured, ["docs"]]) {
+        yield* setTools(servers);
         const started = yield* thread.startTurn("hi").pipe(Effect.forkScoped);
         yield* TestClock.adjust("250 millis");
         assert.equal((yield* (yield* Fiber.join(started)).awaitTerminal()).status, "completed");
@@ -3126,6 +3389,14 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                 },
                 "<hang>",
               ),
+            ),
+            ...req(
+              "mcp.list",
+              { "location[directory]": WORK },
+              {
+                location: { directory: WORK },
+                data: servers.map((s) => ({ name: uMcp(s), status: { status: "connected" } })),
+              },
             ),
             ...req("session.instructions.entry.put", {
               sessionID: SESSION,

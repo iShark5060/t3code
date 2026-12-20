@@ -1,3 +1,4 @@
+import * as NodeWS from "@effect/platform-node/NodeWS";
 import * as Brand from "effect/Brand";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
@@ -14,6 +15,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as Socket from "effect/socket/Socket";
 import { HttpClient } from "effect/http";
 import { msg } from "gt-i18n";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -35,6 +37,10 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as NetService from "@t3tools/shared/Net";
 import { waitForHttpReady as waitForHttpReadyShared } from "@t3tools/shared/httpReadiness";
+import {
+  DESKTOP_CONTROL_PROOF_HEADER,
+  DESKTOP_CONTROL_SOCKET_PATH,
+} from "@t3tools/shared/desktopReadinessProof";
 import { manageTailscaleServe } from "@t3tools/tailscale";
 
 import { m } from "../i18n/messages.ts";
@@ -109,6 +115,8 @@ export interface DesktopBackendStartConfig extends BackendProcessContext {
   readonly preflightFailure: Option.Option<PreflightFailure>;
   /** Set for a backend without a control channel; each evaluation yields a fresh probe. */
   readonly readinessProbe?: Effect.Effect<BackendReadinessProbe>;
+  /** Set for a backend without a control fd that may request desktop updates over a socket. */
+  readonly controlSocketProof?: string;
   readonly hostTailscaleServe?: {
     readonly tailscaleServeEnabled: boolean;
     readonly tailscaleServePort: number;
@@ -231,6 +239,7 @@ type TrackBackendProcess = (pid: number) => Effect.Effect<Effect.Effect<void>>;
 
 interface RunBackendProcessOptions extends DesktopBackendStartConfig {
   readonly desktopTelemetryStream: Stream.Stream<Uint8Array>;
+  readonly desktopUpdateReportStream?: Stream.Stream<string>;
   readonly desktopBrowserStream?: Stream.Stream<Uint8Array>;
   readonly onDesktopBrowserCommand?: (line: string) => Effect.Effect<void>;
   readonly onDesktopTelemetryControl?: (
@@ -477,6 +486,61 @@ const encodeBootstrapJson = Schema.encodeEffect(Schema.fromJsonString(DesktopBac
 const decodeDesktopTelemetryControlLine = Schema.decodeUnknownEffect(
   Schema.fromJsonString(DesktopTelemetryControlMessage),
 );
+
+const DESKTOP_CONTROL_SOCKET_RETRY = Duration.seconds(2);
+
+const frameText = (frame: string | Uint8Array) =>
+  typeof frame === "string" ? frame : new TextDecoder().decode(frame);
+
+/** One connection to a backend's control socket; ends when the socket closes. */
+const connectDesktopControlSocket = Effect.fn("desktop.backendProcess.controlSocket")(function* (
+  url: URL,
+  proof: string,
+  reports: Stream.Stream<string>,
+  onControl: (message: DesktopTelemetryControlMessageValue) => Effect.Effect<void>,
+) {
+  const webSocket = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      // Closing before the handshake finishes emits an error after Socket's listeners are gone.
+      new NodeWS.WebSocket(url, { headers: { [DESKTOP_CONTROL_PROOF_HEADER]: proof } }).on(
+        "error",
+        () => undefined,
+      ),
+    ),
+    (webSocket) => Effect.sync(() => webSocket.close()),
+  );
+  const socket = yield* Socket.fromWebSocket(Effect.succeed(webSocket), {
+    openTimeout: Duration.seconds(10),
+    disableReconnects: true,
+  });
+  const reader = yield* socket.reader;
+  const writer = yield* socket.writer;
+  yield* Stream.runForEach(reports, (line) => writer.write(line)).pipe(Effect.forkScoped);
+  return yield* reader.pull.pipe(
+    Effect.flatMap((frames) =>
+      Effect.forEach(
+        frames,
+        (frame) =>
+          decodeDesktopTelemetryControlLine(frameText(frame)).pipe(
+            Effect.flatMap((message) =>
+              message.type === "requestDesktopUpdate" ||
+              message.type === "commitDesktopUpdate" ||
+              message.type === "cancelDesktopUpdate"
+                ? onControl(message)
+                : Effect.void,
+            ),
+            Effect.catchCause((cause) =>
+              logBackendProcessWarning("ignored invalid desktop control socket message", {
+                cause: Cause.pretty(cause),
+              }),
+            ),
+          ),
+        { discard: true },
+      ),
+    ),
+    Effect.forever,
+  );
+});
 
 export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
   options: RunBackendProcessOptions,
@@ -734,6 +798,30 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
           }).pipe(Scope.provide(hostServeScope));
         });
 
+  if (options.controlSocketProof !== undefined && options.readinessProbe !== undefined) {
+    const url = new URL(DESKTOP_CONTROL_SOCKET_PATH, options.httpBaseUrl);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    // Each attempt sends this launch's credential, so a fresh challenge must first prove the
+    // listener at that address is this launch, before every reconnect too.
+    const verifyLaunch = waitForHttpReady({
+      ...readinessContext,
+      timeout: readinessTimeout,
+      readinessProbe: options.readinessProbe,
+    });
+    const connect = connectDesktopControlSocket(
+      url,
+      options.controlSocketProof,
+      options.desktopUpdateReportStream ?? Stream.empty,
+      options.onDesktopTelemetryControl ?? (() => Effect.void),
+    );
+    yield* verifyLaunch.pipe(
+      Effect.andThen(Effect.scoped(connect)),
+      Effect.ignore,
+      Effect.andThen(Effect.sleep(DESKTOP_CONTROL_SOCKET_RETRY)),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+  }
   const readinessFiber = yield* probeReadiness().pipe(
     Effect.repeat({ while: (ready) => !ready }),
     Effect.andThen(publishHostServe),
@@ -1112,6 +1200,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
             ...config.value,
             ...(spec.trackProcess === undefined ? {} : { trackProcess: spec.trackProcess }),
             desktopTelemetryStream: desktopTelemetryPublisher.encoded,
+            desktopUpdateReportStream: desktopTelemetryPublisher.encodedUpdateReports,
             desktopBrowserStream: desktopBrowserHost.events,
             onDesktopBrowserCommand: desktopBrowserHost.handleCommandLine,
             onDesktopTelemetryControl: (message) =>

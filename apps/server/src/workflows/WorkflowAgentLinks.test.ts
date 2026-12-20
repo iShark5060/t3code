@@ -165,7 +165,15 @@ const threadRun = (runId: string, status: string, ordinal = 1) => ({
   completedAt: null,
 });
 const readPage = (overrides: {
-  readonly recentRuns?: ReadonlyArray<ReturnType<typeof threadRun>>;
+  readonly recentRuns?: ReadonlyArray<
+    ReturnType<typeof threadRun> & {
+      readonly failure?: {
+        readonly class: "usage_limit";
+        readonly message: string;
+        readonly resetAt?: string;
+      };
+    }
+  >;
   readonly items?: ReadonlyArray<ReturnType<typeof assistant>>;
   readonly nextPosition?: number | null;
 }) => ({
@@ -421,6 +429,39 @@ it.effect("a turn someone stopped there is stopped, and a refused link fails at 
     ).pipe(Effect.flip);
     assert.match(error.reason, /link revoked/);
     assert.equal(revoked.calls.length, 1);
+  }),
+);
+
+it.effect("a turn that failed there says which provider failure ended it", () =>
+  Effect.gen(function* () {
+    const failure = {
+      class: "usage_limit" as const,
+      message: "You have reached your quota for this period.",
+      resetAt: "2026-12-05T00:00:00.000Z",
+    };
+    const limited = peer({
+      t3_thread_wait: [{ ...waited, timedOut: false }],
+      t3_thread_read: [
+        {
+          ...readPage({
+            recentRuns: [{ ...threadRun("turn-1", "failed"), failure }],
+          }),
+        },
+      ],
+    });
+    const result = yield* Effect.provide(
+      Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+        links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b"),
+      ),
+      limited.layer,
+    );
+    assert.deepStrictEqual(result, {
+      ending: "failed",
+      detail:
+        "failed (usage_limit, resets at 2026-12-05T00:00:00.000Z): You have reached your quota for this period.",
+      reply: "",
+      usageLimited: true,
+    });
   }),
 );
 

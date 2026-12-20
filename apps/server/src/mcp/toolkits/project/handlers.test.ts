@@ -1151,6 +1151,47 @@ it.effect("a client launches with the fallback for an exhausted default", () =>
   ),
 );
 
+it.effect("creating a project in a worktree of a registered project points to a launch", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-create-worktree-" }),
+      );
+      const repo = path.join(root, "app");
+      const worktree = path.join(root, "app-feature");
+      yield* fileSystem.makeDirectory(repo);
+      const { projectId, built, call } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched: [],
+        workspaceRoot: repo,
+      });
+      const git = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provideContext(built));
+      for (const args of [
+        ["init", "-b", "main"],
+        ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init"],
+        ["worktree", "add", "-b", "feature", worktree],
+      ]) {
+        yield* git.execute({ operation: "test.setupRepo", cwd: repo, args });
+      }
+
+      const refused = yield* call("t3_project_create", {
+        title: "app-feature",
+        workspaceRoot: worktree,
+      });
+
+      expect(refused.at(-1)?.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("t3_thread_launch"),
+      });
+      expect(refused.at(-1)?.result).toMatchObject({
+        message: expect.stringContaining(projectId),
+      });
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
+);
+
 it.effect("an agent cannot delete the built-in scratch project, even with force", () =>
   Effect.scoped(
     Effect.gen(function* () {

@@ -2443,6 +2443,7 @@ it.layer(
                       reconcile: () => Effect.void,
                       reloadSecrets: () => Effect.void,
                       rebuild: (ids) => Effect.sync(() => void rebuilt.push(ids)),
+                      retryFailed: () => Effect.void,
                       applySecret: () => Effect.succeed([]),
                     }),
                   ),

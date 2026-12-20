@@ -145,6 +145,10 @@ const INTERPRETERS: Record<string, Interpreter> = {
       "--disable-warning",
       "--unhandled-rejections",
       "--redirect-warnings",
+      "--diagnostic-dir",
+      "--openssl-config",
+      "--report-dir",
+      "--report-directory",
     ]),
     stdin: "without-script-file",
   },
@@ -460,6 +464,7 @@ function programIndex(words: ReadonlyArray<Word>): number {
           isOption &&
           (valueOptions.has(value) ||
             (isTimeout && /^-[fpv]*[ks]$/u.test(value)) ||
+            (name === "exec" && /^-[cl]+a$/u.test(value)) ||
             (name === "env" && /^-[i0v]+[auC]$/u.test(value)) ||
             (name === "sudo" && /^-[ABEHKNPSVbiklnsv]+[ugCDprtTR]$/u.test(value)));
         index += takesValue ? 2 : 1;

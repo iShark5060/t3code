@@ -418,6 +418,12 @@ export function makeManagedProviders(
       reviewGuideModelSelection: allowedSelection(settings, settings.reviewGuideModelSelection)
         ? settings.reviewGuideModelSelection
         : null,
+      speechPostProcessingModelSelection: allowedSelection(
+        settings,
+        settings.speechPostProcessingModelSelection,
+      )
+        ? settings.speechPostProcessingModelSelection
+        : null,
     };
     cache.set(settings, result);
     return result;
@@ -444,7 +450,11 @@ export function makeManagedProviders(
     const storedVariable = (name: string) =>
       stored?.environment?.find((existing) => variableKey(existing.name) === variableKey(name));
     const storedUnchanged = (variable: ProviderInstanceEnvironmentVariable) =>
-      (stored?.environment ?? []).some((existing) => sameVariable(variable, existing));
+      (stored?.environment ?? []).some(
+        (existing) =>
+          variableKey(existing.name) === variableKey(variable.name) &&
+          sameVariable(variable, existing),
+      );
     const echoed = (variable: ProviderInstanceEnvironmentVariable) =>
       !variable.sensitive &&
       pinned.some((pin) => pin.name === variable.name && pin.value === variable.value);

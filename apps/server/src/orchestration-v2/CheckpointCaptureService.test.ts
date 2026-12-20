@@ -7,6 +7,7 @@ import {
   CheckpointScopeId,
   MessageId,
   NodeId,
+  type OrchestrationV2CheckpointScope,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   ProjectId,
@@ -850,6 +851,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
             yield* checkpoints.captureBaseline({
               scope: rootScope,
               ordinalWithinScope: ordinal - 1,
+              startOrdinalWithinScope: ordinal,
               thread: { projectId, worktreePath: null },
             });
             yield* edits;
@@ -1159,5 +1161,87 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
         );
       }),
     ),
+  );
+
+  it.effect(
+    "excludes commits and uncommitted edits made between turns from the next turn's diff",
+    () =>
+      withTrackedRepositories("capture-between-turns", (thread) =>
+        Effect.gen(function* () {
+          const { root } = thread;
+          const api = `${root}/api`;
+          yield* thread.initRepository(root);
+          yield* thread.initRepository(api);
+          yield* Ref.set(thread.folders, [{ name: "api", path: api, isGitRepository: true }]);
+
+          yield* thread.turn(
+            1,
+            Effect.all([
+              thread.write(`${root}/a.ts`, "turn 1\n"),
+              thread.write(`${api}/a.ts`, "api turn 1\n"),
+            ]),
+          );
+
+          yield* thread.write(`${root}/other-commit.ts`, "from chat B commit\n");
+          yield* thread.git(root, "add", "other-commit.ts");
+          yield* thread.git(root, "commit", "-m", "chat B commit");
+          yield* thread.write(`${root}/other-dirty.ts`, "from chat B uncommitted\n");
+
+          const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+          const otherScope: OrchestrationV2CheckpointScope = {
+            id: CheckpointScopeId.make("scope:other-thread:api"),
+            threadId: ThreadId.make("thread:other-thread"),
+            runId: RunId.make("run:other-thread:1"),
+            nodeId: NodeId.make("node:other-thread:1"),
+            parentScopeId: null,
+            providerThreadId: ProviderThreadId.make("provider-thread:other-thread"),
+            kind: "root_run",
+            ordinalWithinParent: 0,
+            advancesAppRunCount: true,
+            cwd: api,
+            createdAt: DateTime.makeUnsafe("2026-07-28T00:00:00.000Z"),
+          };
+          yield* thread.write(`${api}/other-api.ts`, "chat B api change\n");
+          yield* checkpoints.capture({
+            scope: otherScope,
+            runId: otherScope.runId,
+            nodeId: otherScope.nodeId,
+            ordinalWithinScope: 1,
+            appRunOrdinal: 1,
+            capturedAt: otherScope.createdAt,
+          });
+
+          const noopTurn = yield* thread.turn(2, Effect.void);
+          assert.deepEqual(
+            noopTurn.flatMap((entry) => (entry.run === true ? entry.files : [])),
+            [],
+          );
+          const noopDiff = yield* thread.diffs.getTurnDiff({
+            threadId: thread.threadId,
+            fromTurnCount: 1,
+            toTurnCount: 2,
+          });
+          assert.strictEqual(noopDiff.diff, "");
+          assert.deepEqual(noopDiff.repositories, []);
+
+          yield* thread.write(`${root}/other-between-2-and-3.ts`, "chat B again\n");
+          yield* thread.write(`${api}/terminal.ts`, "terminal edit\n");
+          const ownTurn = yield* thread.turn(3, thread.write(`${root}/own.ts`, "turn 3 edit\n"));
+          assert.deepEqual(
+            ownTurn.flatMap((entry) => (entry.run === true ? entry.files : [])),
+            ["own.ts"],
+          );
+          const ownDiff = yield* thread.diffs.getTurnDiff({
+            threadId: thread.threadId,
+            fromTurnCount: 2,
+            toTurnCount: 3,
+          });
+          assert.include(ownDiff.diff, "own.ts");
+          assert.notInclude(ownDiff.diff, "other-between-2-and-3.ts");
+          assert.notInclude(ownDiff.diff, "other-dirty.ts");
+          assert.notInclude(ownDiff.diff, "other-commit.ts");
+          assert.deepEqual(ownDiff.repositories, []);
+        }),
+      ),
   );
 });

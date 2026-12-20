@@ -14,7 +14,9 @@ function patchOf(...lines: ReadonlyArray<string>): string {
 describe("truncateLongDiffLines", () => {
   it.each(["\n"])("keeps emoji whole and counts omitted content with %j", (ending) => {
     const header = patchOf("diff --git a/a.txt b/a.txt", "@@ -1,3 +1,3 @@");
-    const lines = ["+", "-", " "].map((prefix) => `${prefix}${"a".repeat(999)}😀z${ending}`);
+    const lines = ["+", "-", " "].map(
+      (prefix) => `${prefix}${"a".repeat(999)}😀${"z".repeat(30)}${ending}`,
+    );
     const truncated = truncateLongDiffLines(header + lines.join(""), 1000);
 
     assert.isTrue(truncated.isWellFormed());
@@ -22,17 +24,35 @@ describe("truncateLongDiffLines", () => {
       truncated,
       header +
         ["+", "-", " "]
-          .map((prefix) => `${prefix}${"a".repeat(999)} …[3 more characters]${ending}`)
+          .map((prefix) => `${prefix}${"a".repeat(999)} …[32 more characters]${ending}`)
           .join(""),
     );
   });
+
+  it.each(["\n", "\r\n"])(
+    "keeps a line whole when its note is no shorter than the cut with %j",
+    (ending) => {
+      const header = patchOf("diff --git a/a.txt b/a.txt", "@@ -0,0 +1,3 @@");
+      const atLimit = "x".repeat(1_000);
+      const oneOver = `+${atLimit}y${ending}`;
+      const noteLengthOver = `+${atLimit}${"y".repeat(22)}${ending}`;
+
+      assert.strictEqual(
+        truncateLongDiffLines(
+          `${header}${oneOver}${noteLengthOver}+${atLimit}${"y".repeat(23)}${ending}`,
+          1_000,
+        ),
+        `${header}${oneOver}${noteLengthOver}+${atLimit} …[23 more characters]${ending}`,
+      );
+    },
+  );
 
   it("returns a patch whose lines all fit unchanged and still cuts a long last line", () => {
     const fits = patchOf("diff --git a/a.txt b/a.txt", "@@ -1,2 +1,2 @@", `+${"a".repeat(15)}`);
     assert.strictEqual(truncateLongDiffLines(fits, 15), fits);
 
-    const truncated = truncateLongDiffLines(`${fits}-${"b".repeat(17)}`, 15);
-    assert.strictEqual(truncated, `${fits}-${"b".repeat(15)} …[2 more characters]`);
+    const truncated = truncateLongDiffLines(`${fits}-${"b".repeat(40)}`, 15);
+    assert.strictEqual(truncated, `${fits}-${"b".repeat(15)} …[25 more characters]`);
   });
 });
 

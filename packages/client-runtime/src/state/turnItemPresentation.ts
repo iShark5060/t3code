@@ -67,3 +67,10 @@ export function workspacePreparationRetryRunIds(
   }
   return retryable;
 }
+
+export function workspacePreparationCanWorkLocally(
+  run: Pick<OrchestrationV2Run, "workspacePreparation">,
+  threadWorktreePath: string | null,
+): boolean {
+  return run.workspacePreparation?.type === "worktree" && threadWorktreePath === null;
+}

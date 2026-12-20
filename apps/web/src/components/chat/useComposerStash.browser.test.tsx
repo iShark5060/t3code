@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, PROVIDER_SEND_TURN_MAX_ATTACHMENTS, ThreadId } from "@t3tools/contracts";
 import { toKindScopedComposerContextId } from "@t3tools/shared/composerContextReferences";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -378,4 +378,70 @@ it("deletes a stashed voice recording's saved bytes with its stash entry", async
 
   expect(usePromptStashStore.getState().entries).toEqual([]);
   await vi.waitFor(async () => expect(await readVoiceRecording(saved)).toBeNull());
+});
+
+it("reports a skipped expired file only as over the attachment limit", async () => {
+  const target = DraftId.make("stash-attachment-limit");
+  using _draft = {
+    [Symbol.dispose]: () => useComposerDraftStore.getState().clearComposerContent(target),
+  };
+  using _stash = {
+    [Symbol.dispose]: () => {
+      writePromptStashStorageForTest("");
+      removeLocalStorageItem(PROMPT_STASH_STORAGE_KEY);
+    },
+  };
+  const environmentId = EnvironmentId.make("stash-env");
+  usePromptStashStore.getState().stashEntry({
+    id: "expired-file-stash",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    prompt: "Review this report",
+    attachments: [],
+    droppedImageNames: [],
+    files: [
+      {
+        id: "report-file",
+        name: "report.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 10,
+        attachmentId: "expired-report-upload",
+        environmentId,
+      },
+    ],
+  });
+  useComposerDraftStore.getState().addFiles(
+    target,
+    Array.from({ length: PROVIDER_SEND_TURN_MAX_ATTACHMENTS }, (_, index) => ({
+      type: "file" as const,
+      id: `existing-${index}`,
+      name: `existing-${index}.txt`,
+      mimeType: "text/plain",
+      sizeBytes: 1,
+      file: new File(["x"], `existing-${index}.txt`, { type: "text/plain" }),
+    })),
+  );
+  const promptRef = { current: "" };
+  await using screen = await render(
+    <ToastProvider timeout={0}>
+      <RestoreHarness
+        input={{
+          ...queuedEditInput(target, promptRef),
+          environmentId,
+          readAttachmentDraft: () =>
+            useComposerDraftStore.getState().getComposerDraft(target) ?? { images: [], files: [] },
+        }}
+      />
+    </ToastProvider>,
+  );
+
+  await act(() => {
+    screen.container.querySelector("button")!.click();
+  });
+
+  await vi.waitFor(() => {
+    expect(document.body.textContent).toContain(
+      `report.pdf could not be restored: the composer is at its ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS}-attachment limit.`,
+    );
+  });
+  expect(document.body.textContent).not.toContain("this upload expired");
 });

@@ -89,6 +89,7 @@ import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2ExecutionNode,
   ModelSelection,
+  OrchestrationV2PendingBackgroundTask,
   OrchestrationV2PlanArtifact,
   OrchestrationV2ProviderFailure,
   OrchestrationV2ProviderRetry,
@@ -400,9 +401,17 @@ const CodexThreadSampleResponse = Schema.Struct({ text: Schema.NullOr(Schema.Str
 const decodeCodexThreadSampleResponse = Schema.decodeUnknownEffect(CodexThreadSampleResponse);
 const CODEX_CLIENT_CAPABILITIES = {
   experimentalApi: true,
+  requiredHumanApproval: true,
   optOutNotificationMethods: ["turn/diff/updated"],
   extensions: { [MCP_APP_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] } },
 } as const;
+
+// Codex accepts only one-time decisions for a managed `humanCommand` checkpoint.
+const CODEX_HUMAN_COMMAND_APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
+  { decision: "cancel", label: "Cancel" },
+  { decision: "decline", label: "Decline" },
+  { decision: "accept", label: "Approve" },
+];
 
 function toProtocolError(
   detail: string,
@@ -448,6 +457,61 @@ function isCodexThreadNotFoundError(error: unknown): boolean {
     error.errorMessage.startsWith("thread not found:")
   );
 }
+
+// Codex's built-in permission profile for each sandbox an access mode sends.
+const CODEX_MODE_SANDBOX_PROFILES = {
+  dangerFullAccess: ":danger-full-access",
+  workspaceWrite: ":workspace",
+} as const;
+
+/** Codex 0.176+ rejects a turn whose sandbox maps to a profile managed requirements leave out. */
+function codexModeProfileRejected(
+  error: unknown,
+  sandboxPolicy: CodexSchema.V2TurnStartParams__SandboxPolicy | null | undefined,
+): boolean {
+  if (sandboxPolicy?.type !== "dangerFullAccess" && sandboxPolicy?.type !== "workspaceWrite") {
+    return false;
+  }
+  const profile = CODEX_MODE_SANDBOX_PROFILES[sandboxPolicy.type];
+  return (
+    isCodexAppServerRequestError(error) &&
+    error.code === -32600 &&
+    error.errorMessage.includes(`managed requirements do not allow \`${profile}\``)
+  );
+}
+
+/**
+ * Whether a sandbox Codex reported for a thread grants no more than a workspace mode: no network,
+ * and explicit writable roots only where the mode itself would write, so Codex's protected
+ * subpaths under each root still apply. Anything else, or unknown, is wider.
+ */
+function codexSandboxWithinWorkspace(
+  sandbox: CodexSchema.V2TurnStartParams__SandboxPolicy | undefined,
+  workspaceRoots: ReadonlyArray<string>,
+): boolean {
+  if (sandbox?.type === "readOnly") return sandbox.networkAccess !== true;
+  if (sandbox?.type !== "workspaceWrite" || sandbox.networkAccess === true) return false;
+  const roots = new Set(workspaceRoots.map(withoutTrailingSeparators));
+  return (sandbox.writableRoots ?? []).every((path) => roots.has(withoutTrailingSeparators(path)));
+}
+
+function withoutTrailingSeparators(path: string): string {
+  let trimmed = path;
+  while (trimmed.length > 1 && (trimmed.endsWith("/") || trimmed.endsWith("\\"))) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  return trimmed;
+}
+
+const decodeCodexThreadSandbox = Schema.decodeUnknownOption(
+  Schema.Struct({
+    thread: Schema.Struct({ id: Schema.String }),
+    sandbox: CodexSchema.V2TurnStartParams__SandboxPolicy,
+  }),
+);
+const decodeCodexSandboxPolicy = Schema.decodeUnknownOption(
+  CodexSchema.V2TurnStartParams__SandboxPolicy,
+);
 
 function codexTimestamp(seconds: number | null | undefined): DateTime.Utc {
   return seconds === null || seconds === undefined
@@ -859,11 +923,13 @@ function codexRuntimeModeTurnDefaults(runtimeMode: RuntimeMode): {
     case "full-access":
       return {
         // `never` also rejects browser and app access prompts before the client sees them.
+        // Rule prompts must reach T3 so a managed `prompt-user` checkpoint can ask the user;
+        // other command approvals are auto-accepted below.
         approvalPolicy: {
           granular: {
             mcp_elicitations: true,
             request_permissions: false,
-            rules: false,
+            rules: true,
             sandbox_approval: false,
             skill_approval: false,
           },
@@ -1571,6 +1637,10 @@ interface ActiveCodexTurnContext extends CodexSteerState {
   readonly startedAt: DateTime.Utc;
   readonly runningCompactionItemIds: Set<string>;
   readonly runningWebSearchItems: Map<string, CodexWebSearchItem>;
+  readonly runningFileChangeItems: Map<
+    string,
+    Extract<CodexSchema.V2ItemStartedNotification__ThreadItem, { type: "fileChange" }>
+  >;
   // Modern approval requests omit paths; keep the kinds without retaining patch bodies.
   readonly fileChangeKindsByItem: Map<string, CodexFileChangeKinds>;
   readonly messagePhases: Map<string, "commentary" | "partial_answer" | "final_answer">;
@@ -2730,6 +2800,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         // A reroute names one turn; until new settings arrive, the thread's model is unknown.
         const reroutedTurnModels = new Map<string, string>();
         const reroutedThreads = new Set<string>();
+        // The sandbox Codex last reported or accepted per native thread; a turn/start without one
+        // keeps it, so a workspace mode falls back onto it only when it is no wider.
+        const threadSandboxes = new Map<string, CodexSchema.V2TurnStartParams__SandboxPolicy>();
+        const recordThreadSandbox = (response: unknown) =>
+          Option.match(decodeCodexThreadSandbox(response), {
+            onNone: () => undefined,
+            onSome: ({ thread, sandbox }) => void threadSandboxes.set(thread.id, sandbox),
+          });
         const reportedTurnModel = (nativeThreadId: string, nativeTurnId: string) => {
           const rerouted = reroutedTurnModels.get(nativeTurnId);
           reroutedTurnModels.delete(nativeTurnId);
@@ -3270,6 +3348,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             asyncMessageIds: new Set(),
             runningCompactionItemIds: new Set(),
             runningWebSearchItems: new Map(),
+            runningFileChangeItems: new Map(),
           };
           const nativeThreadId = input.turnInput.providerThread.nativeThreadRef?.nativeId;
           const continuation =
@@ -3562,6 +3641,84 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             });
           });
 
+        // Codex reports background terminals only as command items, so the ones the agent waits
+        // on are published on the root provider thread until they end.
+        const awaitedCommands = new Map<
+          string,
+          { readonly nativeThreadId: string; readonly task: OrchestrationV2PendingBackgroundTask }
+        >();
+        // A starting turn carries the thread's new run ownership; a record published before the
+        // turn records it would roll that back, so publishes wait for the start to finish.
+        const startingRootTurns = new Set<string>();
+        const deferredAwaitedPublishes = new Set<string>();
+        const publishAwaitedCommands = Effect.fnUntraced(function* (nativeThreadId: string) {
+          if (startingRootTurns.has(nativeThreadId)) {
+            deferredAwaitedPublishes.add(nativeThreadId);
+            return;
+          }
+          const providerThread = rootProviderThreads.get(nativeThreadId);
+          if (providerThread === undefined) return;
+          const updated: OrchestrationV2ProviderThread = {
+            ...providerThread,
+            pendingBackgroundTasks: [...awaitedCommands.values()].flatMap((awaited) =>
+              awaited.nativeThreadId === nativeThreadId ? [awaited.task] : [],
+            ),
+            updatedAt: yield* DateTime.now,
+          };
+          rootProviderThreads.set(nativeThreadId, updated);
+          const turnRunning = [...(yield* Ref.get(activeTurns)).values()].some(
+            (context) =>
+              context.subagent === null &&
+              context.providerThread.nativeThreadRef?.nativeId === nativeThreadId,
+          );
+          yield* emitProviderEvent({
+            type: "provider_thread.updated",
+            driver: CODEX_PROVIDER,
+            providerThread: updated,
+          });
+          if (turnRunning) return;
+          yield* emitProviderEvent({
+            type: "provider_thread.updated",
+            driver: CODEX_PROVIDER,
+            providerThread: updated,
+            sessionScoped: true,
+          });
+        });
+        const whileRootTurnStarts = <A, E, R>(
+          providerThread: OrchestrationV2ProviderThread,
+          effect: Effect.Effect<A, E, R>,
+        ) =>
+          Effect.suspend(() => {
+            const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
+            if (nativeThreadId == null) return effect;
+            const recordBeforeStart = rootProviderThreads.get(nativeThreadId);
+            startingRootTurns.add(nativeThreadId);
+            return effect.pipe(
+              Effect.ensuring(
+                Effect.suspend(() => {
+                  startingRootTurns.delete(nativeThreadId);
+                  if (rootProviderThreads.get(nativeThreadId) === recordBeforeStart) {
+                    rootProviderThreads.set(nativeThreadId, providerThread);
+                  }
+                  return deferredAwaitedPublishes.delete(nativeThreadId)
+                    ? publishAwaitedCommands(nativeThreadId)
+                    : Effect.void;
+                }),
+              ),
+            );
+          });
+        const releaseAwaitedCommands = Effect.fnUntraced(function* (itemIds: Iterable<string>) {
+          const nativeThreadIds = new Set<string>();
+          for (const itemId of itemIds) {
+            const awaited = awaitedCommands.get(itemId);
+            if (awaited === undefined) continue;
+            awaitedCommands.delete(itemId);
+            nativeThreadIds.add(awaited.nativeThreadId);
+          }
+          for (const nativeThreadId of nativeThreadIds)
+            yield* publishAwaitedCommands(nativeThreadId);
+        });
+
         /**
          * When a turn is interrupted or failed, Codex often leaves commandExecution
          * items mid-flight (no item/completed). Emit terminal turn items before
@@ -3640,6 +3797,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               turnItem,
             });
           }
+          yield* releaseAwaitedCommands(only ?? [...items.values()].map((tracked) => tracked.id));
         });
 
         const terminateBackgroundTerminal = Effect.fn("CodexAdapter.terminateBackgroundTerminal")(
@@ -4072,6 +4230,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               asyncMessageIds: new Set(),
               runningCompactionItemIds: new Set(),
               runningWebSearchItems: new Map(),
+              runningFileChangeItems: new Map(),
             };
             beginTurnTokenUsage(activeContext);
             endSessionApprovalsOnModeChange(activeContext);
@@ -5143,17 +5302,29 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           function* (
             context: ActiveCodexTurnContext,
             item: Extract<
-              CodexSchema.V2ItemCompletedNotification__ThreadItem,
+              | CodexSchema.V2ItemStartedNotification__ThreadItem
+              | CodexSchema.V2ItemCompletedNotification__ThreadItem,
               { type: "fileChange" }
             >,
+            override?: {
+              readonly status: "cancelled" | "interrupted" | "failed";
+              readonly updatedAt: DateTime.Utc;
+            },
           ) {
             const firstChange = item.changes[0];
             if (firstChange === undefined) {
               return null;
             }
 
-            const updatedAt = yield* DateTime.now;
-            const status = codexItemStatus(item.status);
+            const updatedAt = override?.updatedAt ?? (yield* DateTime.now);
+            const status =
+              override !== undefined
+                ? {
+                    completed: true,
+                    node: override.status,
+                    turnItem: override.status,
+                  }
+                : codexItemStatus(item.status);
             const completedAt = status.completed ? updatedAt : null;
             const nodeId = idAllocator.derive.nodeFromProviderItem({
               driver: CODEX_PROVIDER,
@@ -5216,6 +5387,32 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             return { node, turnItem };
           },
         );
+
+        const emitFileChangeArtifacts = Effect.fnUntraced(function* (
+          context: ActiveCodexTurnContext,
+          item: Extract<
+            | CodexSchema.V2ItemStartedNotification__ThreadItem
+            | CodexSchema.V2ItemCompletedNotification__ThreadItem,
+            { type: "fileChange" }
+          >,
+          override?: {
+            readonly status: "cancelled" | "interrupted" | "failed";
+            readonly updatedAt: DateTime.Utc;
+          },
+        ) {
+          const artifacts = yield* buildFileChangeArtifacts(context, item, override);
+          if (artifacts === null) return;
+          yield* emitProviderEvent({
+            type: "node.updated",
+            driver: CODEX_PROVIDER,
+            node: artifacts.node,
+          });
+          yield* emitProviderEvent({
+            type: "turn_item.updated",
+            driver: CODEX_PROVIDER,
+            turnItem: artifacts.turnItem,
+          });
+        });
 
         const buildWebSearchArtifacts = Effect.fn("CodexAdapter.buildWebSearchArtifacts")(
           function* (input: {
@@ -6089,7 +6286,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               payload.turnId,
               payload.tokenUsage,
             );
-            const context = yield* awaitActiveTurn(payload.turnId);
+            // Usage comes after turn/started, so a missing turn cannot register while this read loop waits;
+            // it is usually an earlier turn's report, which Codex restores on resume and fork.
+            const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
             if (context === undefined) {
               return;
             }
@@ -6122,7 +6321,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         );
 
         yield* client.handleServerNotification("thread/settings/updated", (payload) =>
-          Effect.sync(() => reroutedThreads.delete(payload.threadId)).pipe(
+          Effect.sync(() => {
+            reroutedThreads.delete(payload.threadId);
+            Option.match(decodeCodexSandboxPolicy(payload.threadSettings.sandboxPolicy), {
+              onNone: () => threadSandboxes.delete(payload.threadId),
+              onSome: (sandbox) => threadSandboxes.set(payload.threadId, sandbox),
+            });
+          }).pipe(
             Effect.andThen(
               updateSubagentSelection(
                 payload.threadId,
@@ -6604,6 +6809,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 payload.item.id,
                 Object.fromEntries(payload.item.changes.map(({ path, kind }) => [path, kind])),
               );
+              if (!codexItemStatus(payload.item.status).completed) {
+                context.runningFileChangeItems.set(payload.item.id, payload.item);
+              }
+              yield* emitFileChangeArtifacts(context, payload.item);
               return;
             }
 
@@ -6811,6 +7020,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   ...artifacts,
                   sessionScoped: settledUnknown,
                 });
+                yield* releaseAwaitedCommands([item.id]);
                 if (
                   settled &&
                   context.subagent === null &&
@@ -6892,20 +7102,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
 
             if (payload.item.type === "fileChange") {
               context.fileChangeKindsByItem.delete(payload.item.id);
-              const artifacts = yield* buildFileChangeArtifacts(context, payload.item);
-              if (artifacts === null) {
-                return;
-              }
-              yield* emitProviderEvent({
-                type: "node.updated",
-                driver: CODEX_PROVIDER,
-                node: artifacts.node,
-              });
-              yield* emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CODEX_PROVIDER,
-                turnItem: artifacts.turnItem,
-              });
+              context.runningFileChangeItems.delete(payload.item.id);
+              yield* emitFileChangeArtifacts(context, payload.item);
               return;
             }
 
@@ -7113,9 +7311,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 payload,
               );
             }
+            // A managed `prompt-user` checkpoint needs a fresh human decision every time.
+            const humanCommand = payload.kind === "humanCommand";
             // T3's Full access policy is granular, under which Codex still asks before commands it
             // deems dangerous. Managed-network asks enforce the user's allowlist, so they still ask.
             if (
+              !humanCommand &&
               context.input.runtimePolicy.runtimeMode === "full-access" &&
               context.input.runtimePolicy.approvalPolicy === undefined &&
               context.input.runtimePolicy.sandboxPolicy === undefined &&
@@ -7127,7 +7328,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
             }
             const allowance = sessionAllowance(payload.threadId, context);
-            if (allowance.has("command")) {
+            if (!humanCommand && allowance.has("command")) {
               return {
                 decision: "acceptForSession",
               } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
@@ -7141,6 +7342,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               requestKind: "command",
               prompt: codexCommandApprovalPrompt(payload) ?? null,
               reason: payload.reason,
+              ...(humanCommand ? { options: CODEX_HUMAN_COMMAND_APPROVAL_OPTIONS } : {}),
             });
             const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
             yield* Ref.update(pendingRuntimeRequests, (current) => {
@@ -7180,6 +7382,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               // Codex withdraws a request with serverRequest/resolved, which interrupts this handler.
               Effect.onInterrupt(() => cancelWithdrawnRequest(artifacts)),
             );
+            if (humanCommand) {
+              return {
+                decision:
+                  resolved === "acceptForSession" || resolved === "acceptAlways"
+                    ? "accept"
+                    : resolved,
+              } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
+            }
             if (resolved === "acceptForSession" || resolved === "acceptAlways") {
               allowance.add("command");
             }
@@ -8449,6 +8659,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 });
               }
               input.context.runningWebSearchItems.clear();
+              for (const item of input.context.runningFileChangeItems.values()) {
+                yield* emitFileChangeArtifacts(input.context, item, {
+                  status: unfinishedToolStatus,
+                  updatedAt: input.completedAt,
+                });
+              }
+              input.context.runningFileChangeItems.clear();
               yield* terminalizeRunningDynamicTools(
                 input.context,
                 input.nativeTurnId,
@@ -8863,6 +9080,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             asyncMessageIds: new Set(),
             runningCompactionItemIds: new Set(),
             runningWebSearchItems: new Map(),
+            runningFileChangeItems: new Map(),
           };
           const providerTurn = {
             id: context.providerTurnId,
@@ -9032,7 +9250,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 return Effect.fail(cause);
               },
             }),
-            Effect.tap(() =>
+            Effect.tap((response) =>
               Effect.sync(() => {
                 archivedThreads.delete(threadId);
                 recordLoad(
@@ -9041,6 +9259,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   Object.hasOwn(params.config, "features.async_compaction"),
                   Object.hasOwn(params.config, `mcp_servers.${CODEX_T3_MCP_SERVER}`),
                 );
+                recordThreadSandbox(response);
               }),
             ),
             // A resume applies new settings without sending thread/settings/updated.
@@ -9268,21 +9487,45 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             pendingTurn.hasPrompt = input.length > 0;
             pendingTurn.startSent = true;
             const turnTrigger = pendingTurn.hasPrompt ? codexTurnTrigger(turnInput) : undefined;
-            const started = yield* client
-              .request("turn/start", {
-                ...turnStartParams,
-                input,
-                ...(turnTrigger === undefined ? {} : { turnTrigger }),
-                // Retries and continuations resend no prompt, so they carry no steers to confirm.
-                ...(turnInput.message.carriedSteerMessageIds === undefined || input.length === 0
-                  ? {}
-                  : { clientUserMessageId: turnInput.message.messageId }),
-              })
-              .pipe(withAppServerDeadline("turn/start"), (request) =>
-                continuation === undefined
-                  ? request
-                  : Effect.raceFirst(request, Deferred.await(continuation.unloaded)),
-              );
+            const startParams = {
+              ...turnStartParams,
+              input,
+              ...(turnTrigger === undefined ? {} : { turnTrigger }),
+              // Retries and continuations resend no prompt, so they carry no steers to confirm.
+              ...(turnInput.message.carriedSteerMessageIds === undefined || input.length === 0
+                ? {}
+                : { clientUserMessageId: turnInput.message.messageId }),
+            };
+            const { sandboxPolicy: _modeSandbox, ...managedSandboxParams } = startParams;
+            const workspaceRoots = [
+              ...(turnInput.runtimePolicy.cwd == null ? [] : [turnInput.runtimePolicy.cwd]),
+              ...(turnInput.runtimePolicy.workspace?.extraRoots ?? []),
+            ];
+            const startTurn = (params: typeof startParams | typeof managedSandboxParams) =>
+              client
+                .request("turn/start", params)
+                .pipe(withAppServerDeadline("turn/start"), (request) =>
+                  continuation === undefined
+                    ? request
+                    : Effect.raceFirst(request, Deferred.await(continuation.unloaded)),
+                );
+            const started = yield* startTurn(startParams).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  if (startParams.sandboxPolicy != null)
+                    threadSandboxes.set(threadId, startParams.sandboxPolicy);
+                }),
+              ),
+              // Full access may keep any managed sandbox; a workspace mode only one no wider.
+              Effect.catchIf(
+                (error) =>
+                  turnInput.runtimePolicy.sandboxPolicy === undefined &&
+                  codexModeProfileRejected(error, startParams.sandboxPolicy) &&
+                  (startParams.sandboxPolicy?.type === "dangerFullAccess" ||
+                    codexSandboxWithinWorkspace(threadSandboxes.get(threadId), workspaceRoots)),
+                () => startTurn(managedSandboxParams),
+              ),
+            );
             const previousTurn =
               previousTurns.get(started.turn.id) ??
               (yield* Ref.get(activeTurns)).get(started.turn.id);
@@ -9790,6 +10033,51 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             }
             return false;
           }),
+          awaitBackgroundTasks: Effect.fn("CodexAdapter.awaitBackgroundTasks")(function* ({
+            providerThread,
+            taskIds,
+            awaited,
+            needsUserAction,
+          }) {
+            const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
+            if (nativeThreadId == null) return { matched: [] };
+            const turns = [
+              ...(yield* Ref.get(activeTurns)).values(),
+              ...(yield* Ref.get(settledTurns)).values(),
+            ];
+            const running = yield* Ref.get(runningCommandItemsByTurn);
+            const commands = turns.flatMap((context) =>
+              context.subagent === null &&
+              context.providerThread.nativeThreadRef?.nativeId === nativeThreadId
+                ? [...(running.get(context.nativeTurnId)?.values() ?? [])]
+                : [],
+            );
+            const matched = [...new Set(taskIds)].filter((taskId) => {
+              const command = commands.find(
+                (candidate) => candidate.id === taskId || candidate.processId === taskId,
+              );
+              if (command === undefined) return false;
+              if (!awaited) {
+                awaitedCommands.delete(command.id);
+                return true;
+              }
+              const description = command.command.trim();
+              awaitedCommands.set(command.id, {
+                nativeThreadId,
+                task: {
+                  taskId: command.id,
+                  kind: "command",
+                  command: command.command,
+                  ...(description.length === 0 ? {} : { description }),
+                  awaited: true,
+                  ...(needsUserAction === true ? { needsUserAction: true } : {}),
+                },
+              });
+              return true;
+            });
+            if (matched.length > 0) yield* publishAwaitedCommands(nativeThreadId);
+            return { matched };
+          }),
           // Untraced: the run's event stream calls this once per provider event.
           hasPendingBackgroundWorkForThread: Effect.fnUntraced(function* (providerThread) {
             const contexts = [
@@ -9848,6 +10136,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                           backgroundCompaction,
                           mcpSession !== undefined,
                         );
+                        recordThreadSandbox(response);
                       }),
                     ),
                   ),
@@ -10103,6 +10392,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 continuesRestartGoal,
               );
             }).pipe(
+              (effect) => whileRootTurnStarts(turnInput.providerThread, effect),
               // Kept until the turn starts: Codex can report the turn it started on load until then.
               Effect.tap(() =>
                 Effect.sync(() => {
@@ -11324,6 +11614,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 forkBackgroundCompaction,
                 mcpSession !== undefined,
               );
+              recordThreadSandbox(response);
               let forkedThread = response.thread;
               if (boundary.rollbackTurnCount > 0) {
                 const { historyMode } = yield* ensureInitialized.pipe(

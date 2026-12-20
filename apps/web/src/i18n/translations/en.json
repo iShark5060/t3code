@@ -3845,6 +3845,7 @@
   "f1a5c9265c6696b0": "Declined command",
   "0e2fac3a29f00795": "Stopped command",
   "88a050751d858e0e": "Ran command",
+  "0cfbaaa7b9cc0a58": "Changed files",
   "07376fb60aafbb40": ["Declined · ", ["path"]],
   "fab434b13ad60559": ["Stopped · ", ["path"]],
   "ab679a5ba95bf9b2": ["Failed to create ", ["label"]],
@@ -3901,6 +3902,9 @@
     ]
   ],
   "87c10abe82b4aaef": "Searched files",
+  "47e42d183b693f86": "Allow once",
+  "bb83060b761c8f25": "Always allow",
+  "53ba69bbc26f9ad6": "Allow for this thread",
   "7701f3e9568afec7": [
     [
       "count",
@@ -5875,6 +5879,7 @@
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], " left"],
   "f9caec72d5132aad": "Use",
   "ba8e8fdf3b1af88d": [["label"], ": ", ["description"], " This cannot be undone."],
+  "67c807957d43f2a9": "can't be used yet",
   "749971a0806cfceb": "No reset credits banked",
   "aabca63ff16b7016": [["count"], " banked · expires in ", ["expires"]],
   "3ad4d91af683023d": [["count"], " banked"],
@@ -9537,6 +9542,7 @@
   "1ed68d1bf9db2d7a": "No effort levels",
   "c4a614427d045f96": "Cancel",
   "b4707ca271ed6492": "Decline",
+  "9b21cb7d12ee73d7": "Deny",
   "bf587ec07350b1ba": "Always allow this session",
   "a33947f17a81a235": "Approve",
   "a8175464e9a87042": "More approval options",
@@ -10642,6 +10648,8 @@
   "5c22704c8f35eb62": "Continue on another machine",
   "f174b5d3c91658f9": "The thread moves with its conversation and its code, including commits you have not pushed and uncommitted changes. This copy becomes read-only.",
   "619892264737e0aa": "Asking linked machines…",
+  "71d6b85f86f3fc7f": ["Continue on ", ["machine"], "…"],
+  "539eb895fa7e7f0f": [["machine"], " can't take this thread now. Pick another machine."],
   "560be3ec0622a04c": "running",
   "f854bef94bef8739": "failed",
   "5eec9a47686ed263": "stopped",
@@ -23478,5 +23486,7 @@
   "4b0d04596075e4c8": "Every repository uses the default account. Add an override to use another login for one owner or repository.",
   "1c62629150f90c20": "All of this owner's repositories",
   "d474542c17ada902": "Add override",
-  "8077d6efcae6cf94": "Loading issues"
+  "8077d6efcae6cf94": "Loading issues",
+  "0476e6727f6abe67": "That address is not an http or https address.",
+  "46391a4ebd801f7a": "Some labels couldn't be loaded"
 }

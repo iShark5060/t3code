@@ -13,6 +13,7 @@ import {
   AssetWorkspacePathValidationError,
   AssetWorkspaceResolutionError,
   AssetWorkspaceRootNormalizationError,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   SOURCE_CONTROL_MEDIA_ASSET,
   ThreadId,
   NativeAppIconReference,
@@ -36,6 +37,7 @@ import { isNetworkPath } from "@t3tools/shared/path";
 import { MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH, toolOutputImages } from "@t3tools/shared/toolOutput";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
@@ -47,7 +49,16 @@ import * as Stream from "effect/Stream";
 import { base64UrlDecodeUtf8, base64UrlEncode } from "../auth/utils.ts";
 import * as AssetSigner from "./AssetSigner.ts";
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
-import { parseAttachmentFileExtension, resolveAttachmentPathById } from "../attachmentStore.ts";
+import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
+import {
+  findReplyImageSnapshot,
+  parseAttachmentFileExtension,
+  replyImageSnapshotId,
+  replyImageSnapshotPaths,
+  resolveAttachmentPathById,
+  toolOutputImageAttachmentId,
+} from "../attachmentStore.ts";
+import { inferImageExtension } from "../imageMime.ts";
 import * as ServerConfig from "../config.ts";
 import { findThemeBackground } from "../environmentTheme.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -280,6 +291,20 @@ const readToolOutputImage = Effect.fn("AssetAccess.readToolOutputImage")(functio
   const item = yield* orchestrator.getTurnItem(input);
   const image =
     item?.type === "dynamic_tool" ? toolOutputImages(item.output)[input.index] : undefined;
+  if (item !== null && image?.attachmentId !== undefined) {
+    const config = yield* ServerConfig.ServerConfig;
+    const filePath = resolveAttachmentPathById({
+      attachmentsDir: config.attachmentsDir,
+      attachmentId: image.attachmentId,
+    });
+    if (filePath === null) return null;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const bytes = yield* fileSystem.readFile(filePath);
+    const extension = inferImageExtension({ mimeType: image.mimeType });
+    return toolOutputImageAttachmentId(item.threadId, bytes, extension) === image.attachmentId
+      ? { mimeType: image.mimeType, bytes }
+      : null;
+  }
   return image?.data === undefined || image.data.length > MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH
     ? null
     : { mimeType: image.mimeType, bytes: Buffer.from(image.data, "base64") };
@@ -658,6 +683,116 @@ const finalizeWorkspaceFileAsset = Effect.fn("AssetAccess.finalizeWorkspaceFileA
   },
 );
 
+type MediaFileResource = Extract<AssetResource, { readonly _tag: "media-file" }>;
+
+/**
+ * Copies the images a finished reply embeds by absolute path into the attachment store, so the
+ * reply keeps them when the files are deleted. Only a file `media-file` would serve is copied.
+ */
+export const snapshotReplyImages = Effect.fn("AssetAccess.snapshotReplyImages")(function* (input: {
+  readonly threadId: ThreadId;
+  readonly text: string;
+}) {
+  const imagePaths = replyImageSnapshotPaths(input.text);
+  if (imagePaths.length === 0) return;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const config = yield* ServerConfig.ServerConfig;
+  const random = yield* SecureRandom.SecureRandom;
+  for (const imagePath of imagePaths) {
+    const attachmentId = replyImageSnapshotId(input.threadId, imagePath);
+    const extension = path.extname(imagePath).toLowerCase();
+    const snapshotPath =
+      attachmentId === null
+        ? null
+        : resolveAttachmentRelativePath({
+            attachmentsDir: config.attachmentsDir,
+            relativePath: `${attachmentId}${extension}`,
+          });
+    if (snapshotPath === null) continue;
+    yield* Effect.gen(function* () {
+      const requestedPath = yield* toHostDrivePath(imagePath);
+      if (!path.isAbsolute(requestedPath)) return;
+      const { claims } = yield* finalizeAbsoluteMediaFileAsset({
+        requestedPath,
+        workspaceRoot: undefined,
+        resource: { _tag: "media-file", threadId: input.threadId, path: imagePath },
+        expiresAt: 0,
+      });
+      // The copy is stored, and later served, under the extension the reply names.
+      if (path.extname(claims.filePath).toLowerCase() !== extension) return;
+      const info = yield* fileSystem.stat(claims.filePath);
+      if (info.size > BigInt(PROVIDER_SEND_TURN_MAX_IMAGE_BYTES)) return;
+      const bytes = yield* fileSystem.readFile(claims.filePath);
+      // Renamed into place, so a request never reads a half-written copy.
+      const partPath = `${snapshotPath}.${yield* random.uuidV4()}.part`;
+      yield* fileSystem.makeDirectory(path.dirname(snapshotPath), { recursive: true });
+      yield* fileSystem.writeFile(partPath, bytes).pipe(
+        Effect.andThen(fileSystem.rename(partPath, snapshotPath)),
+        Effect.onError(() => fileSystem.remove(partPath, { force: true }).pipe(Effect.ignore)),
+      );
+    }).pipe(
+      // A reply may name a file that is not there or is not an image; nothing to keep then.
+      Effect.catchTags({
+        AssetWorkspaceAssetNotFoundError: () => Effect.void,
+        AssetPreviewTypeValidationError: () => Effect.void,
+      }),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to keep a copy of a reply's image.", {
+          threadId: input.threadId,
+          cause,
+        }),
+      ),
+    );
+  }
+});
+
+/**
+ * An asset for the copy kept of an image this thread, or a thread it was forked from, showed in
+ * a reply. Null when there is none.
+ */
+const replyImageSnapshotAsset = Effect.fn("AssetAccess.replyImageSnapshotAsset")(function* (input: {
+  readonly resource: MediaFileResource;
+  readonly fileName: string;
+  readonly expiresAt: number;
+}) {
+  const config = yield* ServerConfig.ServerConfig;
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const seen = new Set<ThreadId>();
+  let threadId: ThreadId | null = input.resource.threadId;
+  while (threadId !== null && !seen.has(threadId)) {
+    seen.add(threadId);
+    const snapshot = findReplyImageSnapshot({
+      attachmentsDir: config.attachmentsDir,
+      threadIds: [threadId],
+      path: input.resource.path,
+    });
+    if (snapshot !== null) {
+      return {
+        claims: {
+          version: 1 as const,
+          kind: "attachment" as const,
+          attachmentId: snapshot.attachmentId,
+          ...(input.resource.disposition === "attachment" ? { download: true } : {}),
+          fileName: input.fileName,
+          expiresAt: input.expiresAt,
+        },
+        fileName: input.fileName,
+        imageDimensions: yield* readImageDimensionsFromHeader(snapshot.path),
+        fileRevision: undefined,
+      };
+    }
+    // A fork shows its source's earlier replies, whose copies stay with the source thread.
+    threadId = yield* orchestrator.getThreadRecords(threadId, []).pipe(
+      Effect.map(({ thread }) =>
+        thread.forkedFrom?.type === "run" ? thread.forkedFrom.threadId : null,
+      ),
+      Effect.orElseSucceed(() => null),
+    );
+  }
+  return null;
+});
+
 export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (input: {
   readonly resource: AssetResource;
   readonly workspaceRoot?: string;
@@ -695,12 +830,28 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
           );
         requestedPath = path.resolve(workspaceRoot, requestedPath);
       }
+      const resource = input.resource;
       const finalized = yield* finalizeAbsoluteMediaFileAsset({
         requestedPath,
         workspaceRoot: input.workspaceRoot,
-        resource: input.resource,
+        resource,
         expiresAt,
-      });
+      }).pipe(
+        // The file is gone; a reply that embedded it still shows the copy taken then.
+        Effect.catchTags({
+          AssetWorkspaceAssetNotFoundError: (error) =>
+            replyImageSnapshotAsset({
+              resource,
+              fileName: path.basename(requestedPath),
+              expiresAt,
+            }).pipe(
+              Effect.filterOrFail(
+                (snapshot): snapshot is NonNullable<typeof snapshot> => snapshot !== null,
+                () => error,
+              ),
+            ),
+        }),
+      );
       claims = finalized.claims;
       fileName = finalized.fileName;
       imageDimensions = finalized.imageDimensions;

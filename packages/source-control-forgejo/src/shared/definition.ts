@@ -4,6 +4,7 @@ import {
   buildCommitUrl,
   changeRequestUrlBelow,
   type ChangeRequestHostIdentity,
+  defaultRepositorySelector,
   defineSourceControl,
   isChangeRequestAuthorityOfProject,
   isChangeRequestInProjectRepository,
@@ -14,6 +15,7 @@ import {
   repositoryUrlFromPagePath,
   projectChangeRequestHost,
   remoteWebOrigin,
+  type SourceControlMediaUrl,
 } from "@t3tools/source-control-core/shared/definition";
 import { icon } from "./icon.ts";
 
@@ -27,7 +29,19 @@ const COMMIT_PATH = /^\/([^/]+(?:\/[^/]+)+)\/commit\/([0-9a-f]+)\/?$/iu;
 const ISSUE_PATH = /^\/([^/]+(?:\/[^/]+)+)\/issues\/(\d+)(?:\/|$)/u;
 const REPOSITORY_PAGE_PATH = /^\/([^/]+(?:\/[^/]+)+?)\/src\/(?:branch|tag|commit)\/[^/]/u;
 
+const ATTACHMENT_PATH =
+  /^\/attachments\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/iu;
+
 const KIND = SourceControlProviderKind.make("forgejo");
+
+/** An upload, which a private repository serves only to a signed-in request. */
+function attachmentMediaUrl(url: URL): SourceControlMediaUrl | null {
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  const uuid = ATTACHMENT_PATH.exec(url.pathname)?.[1]?.toLowerCase();
+  return uuid === undefined
+    ? null
+    : { fetchUrl: `${url.origin}/attachments/${uuid}`, fileName: uuid, immutable: true };
+}
 
 function isForgejoHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
@@ -103,6 +117,9 @@ export const definition = defineSourceControl({
   // unless a Forgejo project on that host vouches for it.
   parseIssueUrl: (url, known) =>
     known || isForgejoHost(url.hostname) ? parseIssuePath(url, ISSUE_PATH) : null,
+  issueScope: (identity) =>
+    resolvedWebUrl(identity)?.pathname.replace(/^\/+|\/+$/g, "") ||
+    defaultRepositorySelector(identity),
   changeRequestUrlFromReferenceAutolink: () => null,
   commitUrl: (input) => buildCommitUrl(input, "commit"),
   parseCommitUrl: (url) => parseCommitPath(url, COMMIT_PATH),
@@ -157,6 +174,8 @@ export const definition = defineSourceControl({
     );
   },
   // A server mounted below a path serves only repositories under that mount.
+  // Forgejo runs on any host; the driver sends a token only to a server fj is signed in to.
+  mediaUrl: attachmentMediaUrl,
   canReadChangeRequestOnHost: (identity, link) => {
     const web = resolvedWebUrl(identity);
     if (!web) return isChangeRequestOnProjectHost(changeRequestHost(identity), identity, link);

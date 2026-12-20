@@ -12,7 +12,15 @@ import * as FileSystem from "effect/FileSystem";
 import * as Semaphore from "effect/Semaphore";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- fj storage paths use explicit Windows and POSIX layouts, independently of this process's platform.
 import * as NodePath from "node:path";
-import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientError,
+  HttpClientRequest,
+  type HttpClientResponse,
+} from "effect/http";
+import type * as Scope from "effect/Scope";
+import type { SourceControlMediaRequest } from "@t3tools/source-control-core/server/driver";
 import { ChildProcessSpawner } from "effect/process";
 import { VcsProcessExitError } from "@t3tools/contracts";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
@@ -218,8 +226,18 @@ export class ForgejoCli extends Context.Service<
     readonly api: (
       input: ForgejoApiInput,
     ) => Effect.Effect<SourceControlHost.SourceControlProcessOutput, ForgejoCliError>;
+    /** Fetches an attachment the definition's `mediaUrl` claimed, signed in when fj is. */
+    readonly fetchMedia: (
+      request: SourceControlMediaRequest,
+    ) => Effect.Effect<
+      HttpClientResponse.HttpClientResponse | null,
+      HttpClientError.HttpClientError,
+      Scope.Scope
+    >;
   }
 >()("@t3tools/source-control-forgejo/server/ForgejoCli") {}
+
+const MAX_MEDIA_REDIRECTS = 3;
 
 export const NO_DEFAULT_GT_SERVER =
   "Several gt servers are signed in and gt's default server has no account. Choose one with `gt config set default_host <server-url>`.";
@@ -966,7 +984,55 @@ export const make = Effect.gen(function* () {
       });
     return result;
   });
-  return ForgejoCli.of({ execute, listLogins, getAccount, resolveRepository, api });
+  const mediaHttpClient = HttpClient.withScope(httpClient);
+  const fetchMedia = Effect.fn("ForgejoCli.fetchMedia")(function* (
+    request: SourceControlMediaRequest,
+  ) {
+    const origin = URL.parse(request.url);
+    if (origin === null || (origin.protocol !== "https:" && origin.protocol !== "http:")) {
+      return null;
+    }
+    const keys = yield* readKeys(".").pipe(Effect.orElseSucceed(() => null));
+    const host = origin.host.toLowerCase();
+    // fj stores a server without its scheme and assumes HTTPS unless the user named a port.
+    const token =
+      origin.protocol === "https:" || origin.port !== "" ? keys?.hosts[host]?.token : undefined;
+    let target = origin;
+    for (let hop = 0; ; hop += 1) {
+      // A redirect to object storage carries its own signature; the token stays on its server.
+      const authorization =
+        token !== undefined && target.origin === origin.origin ? `token ${token}` : null;
+      const response: HttpClientResponse.HttpClientResponse = yield* mediaHttpClient
+        .execute(
+          HttpClientRequest.get(target.toString()).pipe(
+            HttpClientRequest.setHeaders({
+              ...request.headers,
+              "accept-encoding": "identity",
+              ...(authorization === null ? {} : { authorization }),
+            }),
+          ),
+        )
+        .pipe(
+          Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+          Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
+        );
+      if (response.status < 300 || response.status >= 400) return response;
+      const location = response.headers.location;
+      if (!location || hop >= MAX_MEDIA_REDIRECTS) return null;
+      const next = URL.parse(location, target.href);
+      if (
+        next === null ||
+        (next.protocol !== "https:" && next.protocol !== "http:") ||
+        next.username ||
+        next.password
+      ) {
+        return null;
+      }
+      target = next;
+    }
+  });
+
+  return ForgejoCli.of({ execute, listLogins, getAccount, resolveRepository, api, fetchMedia });
 });
 
 export const layer = Layer.effect(ForgejoCli, make);

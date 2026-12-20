@@ -193,14 +193,15 @@ const escapeAttribute = (value: string) =>
 
 /** The route's sandbox header keeps origins opaque; the document CSP can only tighten it. */
 export function injectMcpAppCsp(html: string, csp: McpAppCsp | undefined): string {
+  const source = html.startsWith("\uFEFF") ? html.slice(1) : html;
   const meta = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(
     mcpAppContentSecurityPolicy(csp),
   )}">`;
   // Insert after the doctype to preserve standards mode; the parser moves it into the head.
-  const doctype = /^\uFEFF?\s*<!doctype[^>]*>/i.exec(html);
+  const doctype = /^\s*<!doctype[^>]*>/i.exec(source);
   return doctype
-    ? `${doctype[0]}${meta}${html.slice(doctype[0].length)}`
-    : `<!doctype html>${meta}${html}`;
+    ? `${doctype[0]}${meta}${source.slice(doctype[0].length)}`
+    : `<!doctype html>${meta}${source}`;
 }
 
 /** Opaque origins require authenticating bridge messages by parent window. */
@@ -296,7 +297,7 @@ host.postMessage({t3:${JSON.stringify(MCP_APP_DOCUMENT_MESSAGE)},proof:${JSON.st
 })();</script>`;
   // Preserve captured CSP ahead of executable code, including this bootstrap.
   const prefix =
-    /^(?:\uFEFF?\s*<!doctype\s+html\s*>\s*)?(?:<meta http-equiv="Content-Security-Policy" content="[^"]*">)?/i.exec(
+    /^(?:\uFEFF?\s*<!doctype[^>]*>\s*)?(?:<meta http-equiv="Content-Security-Policy" content="[^"]*">)?/i.exec(
       html,
     )![0];
   return `${prefix || "<!doctype html>"}${bootstrap}${html.slice(prefix.length)}`;

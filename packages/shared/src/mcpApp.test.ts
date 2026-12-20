@@ -50,9 +50,32 @@ describe("injectMcpAppCsp", () => {
     expect(injected.indexOf("connect-src 'none'")).toBeLessThan(injected.indexOf("<script>"));
     expect(injectMcpAppCsp("<p>hi</p>", undefined).startsWith("<!doctype html><meta")).toBe(true);
   });
+
+  it("drops a leading BOM so it does not land after the injected doctype", () => {
+    const body = "<html><head><title>App</title></head><body>Hi</body></html>";
+    const injected = injectMcpAppCsp(`\uFEFF${body}`, undefined);
+    expect(injected).not.toContain("\uFEFF");
+    expect(injected.startsWith("<!doctype html><meta")).toBe(true);
+    expect(injected.endsWith(body)).toBe(true);
+  });
 });
 
 describe("injectMcpAppDocumentBootstrap", () => {
+  it("keeps non-HTML5 doctypes and captured CSP ahead of bootstrap scripts", () => {
+    for (const doctype of [
+      '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd">',
+      '<!DOCTYPE html SYSTEM "about:legacy-compat">',
+    ]) {
+      const saved = injectMcpAppCsp(`${doctype}<html><body>hi</body></html>`, undefined);
+      const served = injectMcpAppDocumentBootstrap(
+        injectMcpAppCookieBootstrap(saved),
+        "document-proof",
+      );
+      expect(served.startsWith(`${doctype}<meta http-equiv="Content-Security-Policy"`)).toBe(true);
+      expect(served.indexOf("Content-Security-Policy")).toBeLessThan(served.indexOf("<script>"));
+    }
+  });
+
   it("stops processing port messages once the document's listeners are cleared", () => {
     const html = injectMcpAppDocumentBootstrap("<p>App</p>", "document-proof");
     const script = html.slice(html.indexOf("<script>") + 8, html.indexOf("</script>"));

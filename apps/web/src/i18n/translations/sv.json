@@ -3915,6 +3915,7 @@
   "f1a5c9265c6696b0": "Avböjt kommando",
   "0e2fac3a29f00795": "Stoppat kommando",
   "88a050751d858e0e": "Körde kommando",
+  "0cfbaaa7b9cc0a58": "Ändrade filer",
   "07376fb60aafbb40": ["Nekad · ", ["path"]],
   "fab434b13ad60559": ["Stoppad · ", ["path"]],
   "ab679a5ba95bf9b2": ["Kunde inte skapa ", ["label"]],
@@ -3971,6 +3972,9 @@
     ]
   ],
   "87c10abe82b4aaef": "Sökte i filer",
+  "47e42d183b693f86": "Tillåt en gång",
+  "bb83060b761c8f25": "Tillåt alltid",
+  "53ba69bbc26f9ad6": "Tillåt för den här tråden",
   "7701f3e9568afec7": [
     [
       "count",
@@ -9636,6 +9640,7 @@
   "1ed68d1bf9db2d7a": "Inga ansträngningsnivåer",
   "c4a614427d045f96": "Avbryt",
   "b4707ca271ed6492": "Avböj",
+  "9b21cb7d12ee73d7": "Neka",
   "bf587ec07350b1ba": "Tillåt alltid under den här sessionen",
   "a33947f17a81a235": "Godkänn",
   "a8175464e9a87042": "Fler godkännandealternativ",

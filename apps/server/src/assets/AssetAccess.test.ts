@@ -32,6 +32,7 @@ import { HttpClientRequest, HttpClientResponse, HttpRouter, HttpServerResponse }
 import * as AssetSigner from "./AssetSigner.ts";
 import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { toolOutputImageAttachmentId } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -42,7 +43,14 @@ import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { assetFileResponse, layerAssetRoute } from "../http.ts";
-import { ASSET_ROUTE_PREFIX, issueAssetUrl, readMcpAppHtml, resolveAsset } from "./AssetAccess.ts";
+import { threadReplyImageSnapshotIds } from "../attachmentStore.ts";
+import {
+  ASSET_ROUTE_PREFIX,
+  issueAssetUrl,
+  readMcpAppHtml,
+  resolveAsset,
+  snapshotReplyImages,
+} from "./AssetAccess.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -117,6 +125,28 @@ const oversizedScreenshotItem = {
   },
 };
 
+const storedScreenshotAttachmentId = toolOutputImageAttachmentId(
+  screenshotItem.threadId,
+  screenshotPng,
+  ".png",
+)!;
+// A stored row can carry any id a provider put in its image block.
+const foreignAttachmentId = toolOutputImageAttachmentId("thread-2", screenshotPng, ".png")!;
+const storedScreenshotItem = {
+  ...screenshotItem,
+  id: TurnItemId.make("tool-screenshot-stored"),
+  output: {
+    content: [{ type: "image", mimeType: "image/png", attachmentId: storedScreenshotAttachmentId }],
+  },
+};
+const foreignScreenshotItem = {
+  ...screenshotItem,
+  id: TurnItemId.make("tool-screenshot-foreign"),
+  output: {
+    content: [{ type: "image", mimeType: "image/png", attachmentId: foreignAttachmentId }],
+  },
+};
+
 const gitHubMedia = sourceControlDefinitions.mediaUrl(
   "https://raw.githubusercontent.com/owner/repo/main/shot.png",
 )!.definition;
@@ -183,6 +213,24 @@ const layerOrchestrator = Layer.effectDiscard(
           occurredAt: oversizedScreenshotItem.startedAt,
           payload: oversizedScreenshotItem,
         },
+        {
+          id: EventId.make("event:tool-screenshot-stored"),
+          type: "turn-item.updated",
+          threadId: storedScreenshotItem.threadId,
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId: codexInstanceId,
+          occurredAt: storedScreenshotItem.startedAt,
+          payload: storedScreenshotItem,
+        },
+        {
+          id: EventId.make("event:tool-screenshot-foreign"),
+          type: "turn-item.updated",
+          threadId: foreignScreenshotItem.threadId,
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId: codexInstanceId,
+          occurredAt: foreignScreenshotItem.startedAt,
+          payload: foreignScreenshotItem,
+        },
       ],
     });
   }),
@@ -239,31 +287,44 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
     );
   });
 
-  it.effect("serves an image a tool returned inline from the stored item", () =>
+  it.effect("serves an image a tool returned from the stored item or its attachment file", () =>
     Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+      for (const attachmentId of [storedScreenshotAttachmentId, foreignAttachmentId]) {
+        yield* fs.writeFile(path.join(config.attachmentsDir, `${attachmentId}.png`), screenshotPng);
+      }
       const resource = {
         _tag: "tool-output-image" as const,
         threadId: screenshotItem.threadId,
         itemId: screenshotItem.id,
         index: 0,
       };
-      const result = yield* issueAssetUrl({ resource });
-      expect(result.imageDimensions).toEqual({ width: 390, height: 844 });
-      const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
-      const separator = suffix.indexOf("/");
-      expect(yield* resolveAsset(suffix.slice(0, separator), suffix.slice(separator + 1))).toEqual({
-        kind: "bytes",
-        mimeType: "image/png",
-        bytes: Buffer.from(screenshotPng),
-      });
+      for (const itemId of [screenshotItem.id, storedScreenshotItem.id]) {
+        const result = yield* issueAssetUrl({ resource: { ...resource, itemId } });
+        expect(result.imageDimensions).toEqual({ width: 390, height: 844 });
+        const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const separator = suffix.indexOf("/");
+        expect(
+          yield* resolveAsset(suffix.slice(0, separator), suffix.slice(separator + 1)),
+        ).toEqual({
+          kind: "bytes",
+          mimeType: "image/png",
+          bytes: Buffer.from(screenshotPng),
+        });
+      }
       const missing = yield* issueAssetUrl({ resource: { ...resource, index: 1 } }).pipe(
         Effect.flip,
       );
       expect(missing._tag).toBe("AssetWorkspaceAssetNotFoundError");
-      const oversized = yield* issueAssetUrl({
-        resource: { ...resource, itemId: oversizedScreenshotItem.id },
-      }).pipe(Effect.flip);
-      expect(oversized._tag).toBe("AssetWorkspaceAssetNotFoundError");
+      for (const itemId of [oversizedScreenshotItem.id, foreignScreenshotItem.id]) {
+        const unserved = yield* issueAssetUrl({ resource: { ...resource, itemId } }).pipe(
+          Effect.flip,
+        );
+        expect(unserved._tag).toBe("AssetWorkspaceAssetNotFoundError");
+      }
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -289,6 +350,63 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
       yield* fs.remove(imagePath);
       expect(yield* resolveAsset(token, suffix.slice(separator + 1))).toBeNull();
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps showing an image a reply embedded after its file is deleted", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const config = yield* ServerConfig.ServerConfig;
+      const scratch = yield* fs.makeTempDirectoryScoped({ prefix: "t3-reply-image-" });
+      const filePath = path.join(scratch, "shot one.png");
+      const png = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+        "base64",
+      );
+      yield* fs.writeFile(filePath, png);
+      const threadId = screenshotItem.threadId;
+      const text = `Here it is:\n\n![Shot](<${filePath}>)\n\n![Missing](${path.join(scratch, "gone.png")}) ![Relative](shot.png)`;
+      const issue = (thread: ThreadId) =>
+        issueAssetUrl({
+          resource: { _tag: "media-file", threadId: thread, path: filePath },
+        });
+      const served = Effect.fnUntraced(function* (thread: ThreadId) {
+        const result = yield* issue(thread);
+        const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const separator = suffix.indexOf("/");
+        const asset = yield* resolveAsset(suffix.slice(0, separator), suffix.slice(separator + 1));
+        return { result, asset };
+      });
+
+      yield* snapshotReplyImages({ threadId, text });
+      const snapshotIds = threadReplyImageSnapshotIds(threadId, [text]);
+      expect(snapshotIds).toHaveLength(2);
+      const stored = (id: string | undefined) =>
+        fs.exists(path.join(config.attachmentsDir, `${id}.png`));
+      expect([yield* stored(snapshotIds[0]), yield* stored(snapshotIds[1])]).toEqual([true, false]);
+
+      // While the file is there, the reply shows it as it is now.
+      yield* fs.writeFileString(filePath, "edited");
+      expect((yield* served(threadId)).asset).toMatchObject({
+        kind: "file",
+        path: yield* fs.realPath(filePath),
+      });
+
+      yield* fs.remove(filePath);
+      const { result, asset } = yield* served(threadId);
+      expect(result.imageDimensions).toEqual({ width: 1, height: 1 });
+      expect(result.relativeUrl.endsWith("/shot%20one.png")).toBe(true);
+      expect(asset).toMatchObject({
+        kind: "file",
+        path: path.join(config.attachmentsDir, `${snapshotIds[0]}.png`),
+      });
+      if (asset?.kind !== "file") throw new Error("Expected a file asset.");
+      expect(Buffer.from(yield* fs.readFile(asset.path)).equals(png)).toBe(true);
+      // A thread that never showed the image gets nothing.
+      expect((yield* issue(ThreadId.make("thread-2")).pipe(Effect.flip))._tag).toBe(
+        "AssetWorkspaceAssetNotFoundError",
+      );
+    }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("issues exact URLs for media and browser documents outside the workspace", () =>

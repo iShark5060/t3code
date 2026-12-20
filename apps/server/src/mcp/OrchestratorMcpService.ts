@@ -50,6 +50,7 @@ import {
   type OrchestratorMcpThreadListResult,
   type OrchestratorMcpThreadReadInput,
   type OrchestratorMcpThreadReadResult,
+  type OrchestrationV2ProviderFailure,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadSendInput,
   type OrchestratorMcpThreadSendResult,
@@ -3451,13 +3452,52 @@ const make = Effect.gen(function* () {
         (yield* threadLaunch.isNonGitProject(parent.thread.projectId))
       ) {
         const repositories = yield* childRepositories();
-        // A plain project folder has no commit of its own: each repository starts from the
-        // parent's branch where it has it, and `HEAD` leaves it on its default branch.
-        workspaceStrategy = {
-          type: "worktree",
-          baseRef: parent.thread.branch ?? "HEAD",
-          ...repositories,
-        };
+        // A parent working in one of the folder's repositories (one a Scratch thread made, say)
+        // names it, so the child gets its worktree at the parent's commit whatever the default
+        // selection would drop.
+        const parentCheckout = parent.thread.worktreePath;
+        const parentPrefix =
+          parentCheckout === null
+            ? null
+            : yield* gitDriver
+                .execute({
+                  operation: "OrchestratorMcpService.delegateTask",
+                  cwd: parentCheckout,
+                  args: ["rev-parse", "--show-prefix"],
+                })
+                .pipe(
+                  Effect.map((result) => result.stdout.trim()),
+                  Effect.orElseSucceed(() => null),
+                );
+        let parentRepository = parentPrefix === null ? null : parentCheckout;
+        const depth = (parentPrefix ?? "").split("/").filter((segment) => segment !== "").length;
+        for (let level = 0; level < depth && parentRepository !== null; level++) {
+          const trimmed = parentRepository.replace(/[\\/]+$/, "");
+          parentRepository = trimmed.slice(
+            0,
+            Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")),
+          );
+        }
+        const parentCommit =
+          parentCheckout === null || parentRepository === null
+            ? null
+            : yield* gitDriver.resolveCommit({ cwd: parentCheckout, revision: "HEAD" }).pipe(
+                Effect.map((resolved) => resolved.commitSha),
+                Effect.orElseSucceed(() => null),
+              );
+        workspaceStrategy =
+          parentRepository !== null && parentCommit !== null
+            ? {
+                type: "worktree",
+                baseRef: parentCommit,
+                startFromOrigin: false,
+                repositories: [{ path: parentRepository }],
+              }
+            : {
+                type: "worktree",
+                baseRef: parent.thread.branch ?? "HEAD",
+                ...repositories,
+              };
       } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
         const project = yield* requireProject(parent.thread.projectId);
         const base = yield* gitDriver
@@ -3600,31 +3640,7 @@ const make = Effect.gen(function* () {
         return yield* remoteDelegation.cancel(scope, remoteTask, input);
       }
       const key = yield* requestKey(input.clientRequestId);
-      const parentProjection = yield* loadThreadRecords(scope.thread.threadId, []);
-      // Cancelling stops the child and every task under it, each a write to a
-      // thread its user may have raised above the parent's modes since it was
-      // delegated. All of them are checked before anything is stopped.
-      const assertStoppable = Effect.fn("OrchestratorMcpService.assertStoppable")(function* (
-        threadId: ThreadId,
-      ): Effect.fn.Return<void, OrchestratorMcpFailure> {
-        const shell = yield* threadManagement
-          .getThreadShell(threadId)
-          .pipe(Effect.mapError(threadManagementFailure));
-        if (shell !== null && shell.deletedAt === null) {
-          yield* resolveRuntimeMode(parentProjection.thread.runtimeMode, shell.runtimeMode);
-          yield* resolveInteractionMode(
-            parentProjection.thread.interactionMode,
-            shell.interactionMode,
-          );
-        }
-        const childThreadIds = yield* threadManagement
-          .listAppOwnedChildThreadIds(threadId)
-          .pipe(Effect.mapError(threadManagementFailure));
-        for (const childThreadId of childThreadIds) {
-          yield* assertStoppable(childThreadId);
-        }
-      });
-      yield* assertStoppable(childThreadId);
+      // Stopping only reduces activity, so it goes through whatever modes the child now runs in.
       const parentTask = (yield* loadTasks(scope.thread.threadId, [input.taskId])).find(
         (task) => task.id === input.taskId && task.origin === "app_owned",
       );
@@ -3714,30 +3730,6 @@ const make = Effect.gen(function* () {
             .pipe(Effect.mapError(threadManagementFailure));
         }
       });
-      // Checked above; a user raising one of these threads meanwhile is
-      // caught again under that thread's lock, which leaves it running.
-      const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
-      const stopWithinLimit = stopChild.pipe(
-        Effect.provideService(DispatchModeLimit, {
-          runtimeMode: parentProjection.thread.runtimeMode,
-          interactionMode: parentProjection.thread.interactionMode,
-          refused,
-        }),
-        Effect.catch((error) =>
-          Effect.flatMap(Ref.get(refused), (refusal) =>
-            Effect.fail(
-              refusal === undefined
-                ? error
-                : failure(
-                    refusal.mode === "runtime"
-                      ? "runtime_mode_escalation_denied"
-                      : "interaction_mode_escalation_denied",
-                    `Thread ${refusal.threadId} now runs in ${refusal.runtimeMode}/${refusal.interactionMode} mode, above this thread's; its user changed it while the task was being cancelled.`,
-                  ),
-            ),
-          ),
-        ),
-      );
       // A follow-up that lost its child run stays running on the parent, while its
       // status here comes from the child's last run. Stop on the parent cancels that task.
       const cancelOrphan = Effect.gen(function* () {
@@ -3763,7 +3755,7 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.mapError(threadManagementFailure));
       if (isTerminalTaskStatus(current.status)) {
         // The child can still run work for another turn, so it is stopped either way.
-        yield* stopWithinLimit;
+        yield* stopChild;
         const cancelled = yield* cancelOrphan;
         yield* disposeCompletionDelivery;
         return {
@@ -3787,7 +3779,7 @@ const make = Effect.gen(function* () {
           `Delegated task ${input.taskId} has no interruptible child run.`,
         );
       }
-      yield* stopWithinLimit;
+      yield* stopChild;
       yield* disposeCompletionDelivery.pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("orchestrator-mcp.cancel-task.delivery-dispose-failed", {
@@ -4203,13 +4195,39 @@ const make = Effect.gen(function* () {
         firstPage,
       );
       const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
-      const recentRuns =
+      const shownRuns =
         effectiveRunLimit === 0
           ? []
           : target.runs
               .toSorted((left, right) => right.ordinal - left.ordinal)
-              .slice(0, effectiveRunLimit)
-              .map((run) => threadRun(target, run));
+              .slice(0, effectiveRunLimit);
+      // A workflow waiting on this thread from another environment backs off on the failure class.
+      const failedRunIds = shownRuns.flatMap((run) => (run.status === "failed" ? [run.id] : []));
+      const failures = new Map<string, OrchestrationV2ProviderFailure>();
+      if (failedRunIds.length > 0) {
+        const { turnItems } = yield* threadManagement
+          .getThreadRecords(input.threadId, ["turnItems"], {
+            turnItemRunIds: failedRunIds,
+            turnItemTypes: ["error"],
+          })
+          .pipe(Effect.mapError(threadManagementFailure));
+        for (const item of turnItems) {
+          if (item.type === "error" && item.runId !== null) failures.set(item.runId, item.failure);
+        }
+      }
+      const recentRuns = shownRuns.map((run) => {
+        const failure = failures.get(run.id);
+        return failure === undefined
+          ? threadRun(target, run)
+          : {
+              ...threadRun(target, run),
+              failure: {
+                class: failure.class,
+                message: failure.message,
+                ...(failure.resetAt === undefined ? {} : { resetAt: failure.resetAt }),
+              },
+            };
+      });
       const { items, start } = timelineItemsWithinBudget(
         {
           thread,
@@ -4418,9 +4436,9 @@ const make = Effect.gen(function* () {
       } satisfies OrchestratorMcpThreadWaitResult;
     }),
     interruptThread: Effect.fn("OrchestratorMcpService.interruptThread")(function* (scope, input) {
-      const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
+      const { parent, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
-      yield* assertTargetWithinLimits(limits, target.thread, scope.client);
+      // Interrupting only reduces activity, so it goes through whatever modes the thread runs in.
       const key = yield* requestKey(input.clientRequestId);
       // A peer from before `stop` drops it when decoding, so it interrupts
       // the run instead, as this call did then.
@@ -4439,13 +4457,11 @@ const make = Effect.gen(function* () {
               ),
             ),
           );
-        const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
         const stopped = yield* Effect.gen(function* () {
           const stopped = yield* threadManagement.dispatch({
             type: "thread.stop",
             commandId,
             threadId: input.threadId,
-            // Descendants are stopped below, under the same mode limit, not by the orchestrator.
             stopDelegatedTasks: false,
             reason,
           });
@@ -4456,23 +4472,7 @@ const make = Effect.gen(function* () {
             reason,
           });
           return stopped;
-        }).pipe(
-          Effect.provideService(DispatchModeLimit, { ...limits, refused }),
-          Effect.catch((error) =>
-            Effect.flatMap(Ref.get(refused), (refusal) =>
-              refusal === undefined
-                ? stopFailed(error)
-                : Effect.fail(
-                    failure(
-                      refusal.mode === "runtime"
-                        ? "runtime_mode_escalation_denied"
-                        : "interaction_mode_escalation_denied",
-                      `Thread ${refusal.threadId} now runs in ${refusal.runtimeMode}/${refusal.interactionMode} mode, above this caller's.`,
-                    ),
-                  ),
-            ),
-          ),
-        );
+        }).pipe(Effect.catch(stopFailed));
         // The run this stop interrupted, from its own events, so a retry
         // reports the same run even if another has started since. Stop also
         // holds queued runs and marks runs it could not interrupt, with no

@@ -16,6 +16,52 @@ export const parseGitfileTarget = (contents: string): string | undefined => {
 const splitNul = (stdout: string) => stdout.split("\0").filter((entry) => entry !== "");
 
 /**
+ * The main worktree of the repository whose linked worktree is exactly `workspaceRoot`, or
+ * undefined for a main worktree, a subfolder, or anything Git cannot answer for.
+ */
+export const makeLinkedWorktreeMain = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const processRunner = yield* ProcessRunner.ProcessRunner;
+  const platform = yield* HostProcess.Platform;
+  const env = {
+    ...unsetInheritedRepositoryEnv(process.env, platform),
+    ...explicitBareRepositoryEnv(process.env, platform),
+  };
+  const realPath = (target: string) => fileSystem.realPath(target).pipe(Effect.option);
+  const git = (cwd: string, args: ReadonlyArray<string>) =>
+    processRunner
+      .run({
+        command: "git",
+        args: ["-C", cwd, ...args],
+        env,
+        timeoutBehavior: "timedOutResult",
+      })
+      .pipe(
+        Effect.map((result) => (result.code === 0 && !result.timedOut ? result.stdout : null)),
+        Effect.orElseSucceed(() => null),
+      );
+
+  return Effect.fn("ProjectService.linkedWorktreeMain")(function* (workspaceRoot: string) {
+    const root = yield* realPath(workspaceRoot);
+    if (root._tag === "None") return undefined;
+    const worktrees =
+      (yield* git(workspaceRoot, ["worktree", "list", "--porcelain", "-z"])) ??
+      (yield* git(workspaceRoot, ["worktree", "list", "--porcelain"]))?.replaceAll("\n", "\0") ??
+      null;
+    if (worktrees === null) return undefined;
+    const [main, ...linked] = splitNul(worktrees)
+      .filter((field) => field.startsWith("worktree "))
+      .map((field) => field.slice("worktree ".length));
+    if (main === undefined) return undefined;
+    for (const worktreePath of linked) {
+      const worktree = yield* realPath(worktreePath);
+      if (worktree._tag === "Some" && worktree.value === root.value) return main;
+    }
+    return undefined;
+  });
+});
+
+/**
  * Whether a folder only holds a repository's metadata and worktrees: its `.git` file points at
  * metadata inside it, a linked worktree lives inside it, and either the repository is bare or it
  * has commits but no index. A checkout whose tracked files are all deleted keeps its index, and a

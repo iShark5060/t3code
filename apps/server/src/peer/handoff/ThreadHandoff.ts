@@ -18,6 +18,7 @@ import {
   type ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -399,6 +400,34 @@ const make = Effect.gen(function* () {
     return yield* new ThreadHandoffError({ reason: "project_required", message: match.reason });
   });
 
+  /**
+   * Refuses before anything is packed or sent when the branch there would refuse the move.
+   * Applying it there checks again; a machine too old to answer is not asked.
+   */
+  const checkRemoteBranch = Effect.fn("ThreadHandoff.checkRemoteBranch")(function* (
+    scope: McpInvocationContext.McpThreadInvocationScope,
+    environmentId: EnvironmentId,
+    projectId: ProjectId,
+    cwd: string,
+  ) {
+    const head = yield* git.head(cwd);
+    if (head === null) return;
+    const there = yield* forwarding
+      .call(scope, ProjectToolkit.tools.t3_handoff_branch_check, environmentId, {
+        projectId,
+        branch: head.branch,
+      })
+      .pipe(Effect.option);
+    if (Option.isNone(there)) return;
+    yield* git
+      .checkBranch({ cwd, ...head, there: there.value })
+      .pipe(
+        Effect.mapError(
+          (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
+        ),
+      );
+  });
+
   /** The thread's subagents, newest last, each with the thread it ran in. */
   const subagentsOf = Effect.fn("ThreadHandoff.subagentsOf")(function* (threadId: ThreadId) {
     const { subagents } = yield* threads
@@ -530,7 +559,10 @@ const make = Effect.gen(function* () {
                   continue;
                 const imported = {
                   role: message.role === "user" ? ("user" as const) : ("assistant" as const),
-                  text: message.text.slice(0, 200_000),
+                  text: message.text.slice(
+                    0,
+                    splitsSurrogatePair(message.text, 200_000) ? 199_999 : 200_000,
+                  ),
                   createdAt: DateTime.formatIso(message.createdAt),
                 };
                 bytes += Buffer.byteLength(JSON.stringify(imported)) + 1;
@@ -953,11 +985,18 @@ const make = Effect.gen(function* () {
                   "This thread's folder is not a Git repository with a commit, so it cannot move.",
               };
             }
+            const scope = scopeFor(records.thread);
             return yield* inspectRemoteProject(
-              scopeFor(records.thread),
+              scope,
               link.environmentId,
               records.thread.projectId,
             ).pipe(
+              // A branch there that would refuse the move disables it before anyone accepts.
+              Effect.tap((match) =>
+                match.projectId === null || cwd === undefined
+                  ? Effect.void
+                  : checkRemoteBranch(scope, link.environmentId, match.projectId, cwd),
+              ),
               Effect.map((match) => ({ ...destination, ...match })),
               Effect.catch((error) =>
                 Effect.succeed({ ...destination, projectId: null, reason: error.message }),
@@ -1167,6 +1206,15 @@ const make = Effect.gen(function* () {
         thread,
         projectHint,
       );
+      const cwd =
+        thread.worktreePath ??
+        (yield* projects.getById(thread.projectId).pipe(
+          Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot),
+          Effect.orElseSucceed(() => undefined),
+        ));
+      if (cwd !== undefined && projectId !== undefined) {
+        yield* checkRemoteBranch(scopeFor(thread), input.environmentId, projectId, cwd);
+      }
       const handoffId = (yield* random.uuidV4()).replaceAll("-", "");
       const busy = records.runs.some((run) =>
         ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES.some((status) => status === run.status),

@@ -228,6 +228,56 @@ it.effect("t3_mcp_server_update saves a secretRef as a secret and never shows it
   );
 });
 
+it.effect.each([
+  {
+    clientId: "google-client",
+    endpoints: {
+      issuer: "https://accounts.google.com",
+      tokenEndpoint: "https://oauth2.googleapis.com/token",
+    },
+  },
+  { clientId: "other-client", endpoints: {} },
+])("t3_mcp_server_update keeps OAuth endpoints only for the saved client ($clientId)", (row) =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const settings = yield* Settings.ServerSettingsService;
+    yield* toolkit
+      .handle("t3_mcp_server_update", {
+        name: "drive",
+        server: { url: "https://drive.example.com/mcp", oauth: { clientId: row.clientId } },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect((yield* settings.getSettings).mcpServers.drive?.transport).toEqual({
+      type: "http",
+      url: "https://drive.example.com/mcp",
+      headers: [],
+      oauth: { clientId: row.clientId, ...row.endpoints },
+    });
+  }).pipe(
+    Effect.provide(
+      layerEnvironment({
+        settings: {
+          mcpServers: {
+            drive: {
+              enabled: true,
+              transport: {
+                type: "http",
+                url: "https://drive.example.com/mcp",
+                headers: [],
+                oauth: {
+                  clientId: "google-client",
+                  issuer: "https://accounts.google.com",
+                  tokenEndpoint: "https://oauth2.googleapis.com/token",
+                },
+              },
+            },
+          },
+        },
+      }),
+    ),
+  ),
+);
+
 it.effect("t3_mcp_server_update refuses to keep a secret across a change of transport", () => {
   const existing = {
     enabled: true,
@@ -308,6 +358,37 @@ it.effect("t3_mcp_server_update with projectId switches the environment's server
     ),
   );
 });
+
+it.effect("t3_mcp_server_update with projectId rejects oauth without url or command", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const result = yield* toolkit
+      .handle("t3_mcp_server_update", {
+        projectId,
+        name: "docs",
+        server: { oauth: { clientId: "docs-client" } },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+
+    expect(result.at(-1)?.result).toMatchObject({
+      code: "invalid_request",
+      message: "Give `command` or `url`, or only `enabled` to switch the environment's.",
+    });
+  }).pipe(
+    Effect.provide(
+      layerEnvironment({
+        settings: {
+          mcpServers: {
+            docs: {
+              enabled: true,
+              transport: { type: "stdio", command: "docs-mcp", args: [], env: [] },
+            },
+          },
+        },
+      }),
+    ),
+  ),
+);
 
 it("preferences cuts writing-style instructions at a whole grapheme", () => {
   const view = (customInstructions: string) =>
