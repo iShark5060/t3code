@@ -109,6 +109,11 @@ export function applyUsageLimitsUpdate(input: {
   for (const window of update.windows) {
     const existing = merged.get(window.id);
     const usedPercent = clampPercent(window.usedPercent);
+    // Months differ in length, so a new monthly period never inherits the last one's duration.
+    const newMonthlyPeriod =
+      window.kind === "monthly" &&
+      window.resetsAt !== undefined &&
+      window.resetsAt !== existing?.resetsAt;
     const next: ServerProviderUsageWindow = {
       ...window,
       usedPercent:
@@ -118,7 +123,9 @@ export function applyUsageLimitsUpdate(input: {
       ...(window.resetsAt === undefined && existing?.resetsAt !== undefined
         ? { resetsAt: existing.resetsAt }
         : {}),
-      ...(window.windowDurationMins === undefined && existing?.windowDurationMins !== undefined
+      ...(window.windowDurationMins === undefined &&
+      existing?.windowDurationMins !== undefined &&
+      !newMonthlyPeriod
         ? { windowDurationMins: existing.windowDurationMins }
         : {}),
     };
