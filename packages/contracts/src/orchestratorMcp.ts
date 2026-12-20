@@ -196,7 +196,7 @@ export type OrchestratorMcpTerminalDelegatedTaskStatus =
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.
-  target: Schema.optional(
+  target: Schema.optionalKey(
     Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
   ),
   title: Schema.optional(OrchestratorMcpTitle),
@@ -606,6 +606,7 @@ export const OrchestratorMcpThreadRun = Schema.Struct({
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
   requestedAt: IsoDateTime,
   startedAt: Schema.NullOr(IsoDateTime),
+  workStartedAt: Schema.optional(IsoDateTime),
   completedAt: Schema.NullOr(IsoDateTime),
   /** What the provider reported when a failed run ended. Absent from older servers. */
   failure: Schema.optional(

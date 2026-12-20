@@ -147,7 +147,7 @@ export const checkMuseProviderStatus = Effect.fn("checkMuseProviderStatus")(func
   }
   const models = catalog.success.value;
   // MSP has no auth signal and serves cached models while logged out; failures surface on first turn.
-  return snapshot(
+  const provider = snapshot(
     {
       installed: true,
       version,
@@ -162,4 +162,6 @@ export const checkMuseProviderStatus = Effect.fn("checkMuseProviderStatus")(func
     },
     models,
   );
+  // An empty catalog usually means no login or allowance, so text generation must not fall back here.
+  return models.length > 0 ? provider : { ...provider, supportsTextGeneration: false };
 });

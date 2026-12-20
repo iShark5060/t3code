@@ -5126,7 +5126,7 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
         title: "Repair",
         workspaceRoot: missing,
       });
-      const createThread = (suffix: string) =>
+      const createThread = (suffix: string, branch: string | null = null) =>
         orchestrator
           .dispatch({
             type: "thread.create",
@@ -5139,12 +5139,34 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
             modelSelection,
             runtimeMode: "full-access",
             interactionMode: "default",
-            branch: null,
+            branch,
             worktreePath: null,
           })
           .pipe(Effect.as(ThreadId.make(`${prefix}-${suffix}`)));
-      const failed = yield* createThread("failed");
-      const idle = yield* createThread("idle");
+      const failed = yield* createThread("failed", "feature/old-folder");
+      const idle = yield* createThread("idle", "feature/old-folder");
+      const tracked = status === "completed" ? idle : failed;
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.sync",
+        commandId: CommandId.make(`${prefix}-pr-sync`),
+        threadId: tracked,
+        projectId,
+        snapshotSequence: (yield* orchestrator.getShellSnapshot()).snapshotSequence,
+        expected: {
+          workspaceRoot: missing,
+          branch: "feature/old-folder",
+          worktreePath: null,
+          linkedPullRequest: null,
+          branchPullRequest: null,
+        },
+        branchPullRequest: {
+          projectId,
+          repository: "owner/repository",
+          number: 42,
+          url: "https://github.com/owner/repository/pull/42",
+        },
+      });
+      assert.equal((yield* shellOf(tracked))?.branchPullRequest?.number, 42);
       const providerSessionId = ProviderSessionId.make(`${prefix}-session`);
       yield* orchestrator.dispatch({
         type: "message.dispatch",
@@ -5275,6 +5297,9 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
       });
       assert.equal((yield* root).workspaceRoot, replacement);
       assert.isUndefined(yield* session);
+      const repaired = yield* shellOf(tracked);
+      assert.isNull(repaired?.branch);
+      assert.isNull(repaired?.branchPullRequest);
     }).pipe(Effect.scoped),
   );
 });

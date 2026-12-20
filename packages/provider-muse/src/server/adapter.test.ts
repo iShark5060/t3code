@@ -1033,6 +1033,62 @@ describe("MuseAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
+  it.effect("keeps loading a long saved session past the command deadline", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeMuse();
+      const loaded = {
+        session: { sessionId: "saved-session", modelId: MODEL, activeTurnId: null },
+        history: { items: [] },
+      };
+      const resume = pendingPromise<Record<string, unknown>>();
+      fake.queueResponse("session/resume", resume.promise);
+      const opening = yield* openMuse(fake, { initialNativeThreadId: "saved-session" }).pipe(
+        Effect.forkScoped,
+      );
+      yield* fake.takeCall("session/resume");
+      yield* TestClock.adjust("1 minute");
+      resume.resolve(loaded);
+      const { thread } = yield* Fiber.join(opening);
+      assert.strictEqual(thread.currentProviderThread().nativeThreadRef?.nativeId, "saved-session");
+
+      const read = pendingPromise<Record<string, unknown>>();
+      fake.queueResponse("session/read", read.promise);
+      const reading = yield* thread.readSnapshot().pipe(Effect.forkScoped);
+      yield* fake.takeCall("session/read");
+      yield* TestClock.adjust("1 minute");
+      read.resolve(loaded);
+      yield* Fiber.join(reading);
+      assert.strictEqual(fake.closeCount(), 0);
+    }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
+  it.effect.each(["session/resume", "session/read", "session/start"] as const)(
+    "closes the host when %s exceeds its deadline",
+    (method) =>
+      Effect.gen(function* () {
+        const fake = yield* makeMuse();
+        const opened =
+          method === "session/read"
+            ? yield* openMuse(fake, { initialNativeThreadId: "saved-session" })
+            : undefined;
+        fake.queueResponse(method, pendingPromise<Record<string, unknown>>().promise);
+        const operation = opened
+          ? opened.thread.readSnapshot().pipe(Effect.asVoid)
+          : openMuse(
+              fake,
+              method === "session/resume" ? { initialNativeThreadId: "saved-session" } : {},
+            ).pipe(Effect.asVoid);
+        const opening = yield* operation.pipe(Effect.exit, Effect.forkScoped);
+        yield* fake.takeCall(method);
+        yield* TestClock.adjust(method === "session/start" ? "29999 millis" : "599999 millis");
+        assert.strictEqual(fake.closeCount(), 0);
+        yield* TestClock.adjust("1 millis");
+        const result = yield* Fiber.join(opening);
+        assert.strictEqual(result._tag, "Failure");
+        assert.strictEqual(fake.closeCount(), 1);
+      }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
   it.effect.each([
     { resume: true, label: "resumes the saved session" },
     { resume: false, label: "starts a fresh session" },

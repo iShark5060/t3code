@@ -652,7 +652,10 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
               status: "completed",
             }),
           ),
-          makeRun({ id: activeRunId, ordinal: 6, status: "running" }),
+          {
+            ...makeRun({ id: activeRunId, ordinal: 6, status: "running" }),
+            workStartedAt: DateTime.makeUnsafe("2026-08-04T11:00:00.000Z"),
+          },
         ],
       });
       const rows: ReadonlyArray<OrchestrationV2ThreadProjection["visibleTurnItems"][number]> = [
@@ -792,6 +795,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
 
         expect(first.recentRuns.map((run) => run.ordinal)).toEqual([6]);
         expect("executedModel" in first.recentRuns[0]!).toBe(false);
+        expect(first.recentRuns[0]?.workStartedAt).toBe("2026-08-04T11:00:00.000Z");
         expect("pullRequests" in first.thread).toBe(false);
         expect("pullRequestCount" in first.thread).toBe(false);
         expect("openPullRequestCount" in first.thread).toBe(false);
@@ -815,6 +819,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           runLimit: 4,
         });
         expect(explicit.recentRuns.map((run) => run.ordinal)).toEqual([6, 5, 4, 3]);
+        expect("workStartedAt" in explicit.recentRuns[1]!).toBe(false);
 
         const read = { threadId: parentThreadId, itemId: replyId, maxCharsPerItem: 1_500 };
         const page = (yield* service.readThread(makeScope(), read)).items[0]!;

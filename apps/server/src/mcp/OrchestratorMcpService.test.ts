@@ -3570,7 +3570,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               const error = yield* service
                 .delegateTask(scope, {
                   task: "Summarize the diff.",
-                  target,
+                  ...(target === undefined ? {} : { target }),
                   mode: "async",
                   clientRequestId: `delegate-select-${testCase.name}`,
                 })
@@ -3620,7 +3620,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             }
             const result = yield* service.delegateTask(scope, {
               task: "Summarize the diff.",
-              target,
+              ...(target === undefined ? {} : { target }),
               mode: "async",
               clientRequestId: `delegate-select-${testCase.name}`,
             });

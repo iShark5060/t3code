@@ -39,6 +39,8 @@ const PROBE_TIMEOUT_MS = 30_000;
 
 const UPDATE_MESSAGE = `Update Antigravity to ${ANTIGRAVITY_USAGE_MIN_VERSION} or newer to see limits.`;
 const SIGN_IN_MESSAGE = "Sign in with Google to see Antigravity limits.";
+const LOCATION_UNAVAILABLE_MESSAGE =
+  "This account is not eligible for Antigravity in your location.";
 const FAILED_MESSAGE = "Could not read Antigravity limits. Refresh provider status to retry.";
 
 const UsageBucket = Schema.Struct({
@@ -321,6 +323,16 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         checkedAt,
         reason: "unsupported",
         message: SIGN_IN_MESSAGE,
+      });
+    }
+    if (/no quota summary is available for this account/i.test(stderr.text)) {
+      return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
+    }
+    if (/not currently available in your location/i.test(stderr.text)) {
+      return makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "unsupported",
+        message: LOCATION_UNAVAILABLE_MESSAGE,
       });
     }
     // An unversioned custom or PATH executable has no known version until it rejects the subcommand.
