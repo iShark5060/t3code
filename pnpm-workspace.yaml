@@ -76,7 +76,6 @@ catalog:
   "@tailwindcss/vite": 4.3.3
   "@types/culori": ^4.0.1
   "@types/node": 24.12.4
-  "@types/plist": 3.0.5
   "@types/react": ~19.3.0
   "@types/react-dom": ~19.3.0
   "@types/ws": 8.18.2
@@ -92,7 +91,7 @@ catalog:
   pele: ^1.8.0
   # The relay deploy runs Alchemy migrations, whose Postgres executor needs the raw pg driver.
   pg: 8.23.1
-  plist: 3.1.1
+  plist: 5.2.2
   react: 19.3.0
   react-dom: 19.3.0
   tailwindcss: 4.3.3
@@ -263,6 +262,11 @@ overrides:
   node-forge: 1.4.5
   dompurify: 3.5.2
   http-cache-semantics: 4.3.0
+  # GHSA-rwwr-mcmf-whxp. 6.0.0 returns large integers as bigint; these callers expect numbers.
+  plist: 5.2.2
+  # GHSA-wp8c-jm64-5g84. hast-util-raw 9.1.0 still asks for parse5 7, and that tokenizer is what 9.2 rewrote for parse5 8.
+  hast-util-raw: 9.2.2
+  parse5: 8.1.1
 
 packageExtensions:
   # Our patch makes @effect/vitest import vite-plus/test. A catalog: spec here
@@ -367,6 +371,8 @@ patchedDependencies:
   # Its warning pill's window took the status bar, keeping the iPhone Duo's clock in the rail over sheets.
   nitro-ui-dev@0.6.1: patches/nitro-ui-dev@0.6.1.patch
   nitro-ui-runtime@0.6.1: patches/nitro-ui-runtime@0.6.1.patch
+  # plist 5 has no default export. @electron/osx-sign still imports the module object.
+  plist@5.2.2: patches/plist@5.2.2.patch
 
 # Unmet peers fail resolution, so a pin outside a dependency's peer range is
 # caught when the lockfile changes instead of scrolling past as a warning.

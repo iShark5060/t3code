@@ -826,6 +826,9 @@ function SidebarContent({
       {fixedHeader ? <div className="w-full shrink-0">{fixedHeader}</div> : null}
       <ScrollArea
         observeContent
+        // The measured wrapper is the child of the viewport, so its min-height is the viewport
+        // height. Shelves use mt-auto, which only reaches the bottom when that wrapper is tall.
+        contentClassName={cn("flex flex-col", className)}
         scrollFade
         scrollFadePadding={false}
         // Rows provide keyboard access; exclude the viewport from tab order to flatten VoiceOver's WebKit
@@ -837,9 +840,8 @@ function SidebarContent({
         {/* overflow-x-clip: touch hit areas (Button's 44px ::after) at the right edge must not give the list a sideways scroll. */}
         <div
           className={cn(
-            "flex w-full min-w-0 flex-col overflow-x-clip [overflow-anchor:none] group-data-[collapsible=icon]:overflow-hidden [&>[data-sidebar=group]+[data-sidebar=group]]:pt-0",
+            "flex w-full min-w-0 flex-1 flex-col overflow-x-clip [overflow-anchor:none] group-data-[collapsible=icon]:overflow-hidden [&>[data-sidebar=group]+[data-sidebar=group]]:pt-0",
             fixedHeader && "[&>[data-sidebar=group]:first-child]:pt-0",
-            className,
           )}
           data-sidebar="content"
           data-slot="sidebar-content"
