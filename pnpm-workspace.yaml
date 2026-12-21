@@ -262,6 +262,7 @@ overrides:
   katex: 0.18.11
   node-forge: 1.4.5
   dompurify: 3.5.2
+  http-cache-semantics: 4.3.0
 
 packageExtensions:
   # Our patch makes @effect/vitest import vite-plus/test. A catalog: spec here
