@@ -59,6 +59,8 @@ export interface InMemoryStorage {
   readonly disabledEnvs: Set<EnvironmentId>;
   readonly removedEnvs: Set<EnvironmentId>;
   readonly pinnedEnvs: Set<EnvironmentId>;
+  settingsMasterEnv: EnvironmentId | null;
+  settingsInheritedEnvs: Set<EnvironmentId>;
   readonly lastConnectedRoutes: Map<EnvironmentId, string>;
   readonly awaitLastConnectedRoute: (
     environmentId: EnvironmentId,
@@ -187,6 +189,8 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
     disabledEnvs,
     removedEnvs,
     pinnedEnvs,
+    settingsMasterEnv: null as EnvironmentId | null,
+    settingsInheritedEnvs: new Set<EnvironmentId>(),
     lastConnectedRoutes,
     awaitLastConnectedRoute,
     profiles,
@@ -214,6 +218,8 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
           listDisabled: Effect.sync(() => Array.from(disabledEnvs)),
           listRemoved: Effect.sync(() => Array.from(removedEnvs)),
           listPinned: Effect.sync(() => Array.from(pinnedEnvs)),
+          listSettingsMaster: Effect.sync(() => storage.settingsMasterEnv),
+          listSettingsInherited: Effect.sync(() => Array.from(storage.settingsInheritedEnvs)),
           listLastConnectedRoutes: Effect.sync(
             () => new Map<EnvironmentId, string>(lastConnectedRoutes),
           ),
@@ -313,6 +319,10 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
             if (options?.preservePin !== true) {
               pinnedEnvs.delete(environmentId);
             }
+            storage.settingsInheritedEnvs.delete(environmentId);
+            if (storage.settingsMasterEnv === environmentId) {
+              storage.settingsMasterEnv = null;
+            }
           }),
           setEnabled: (environmentId, enabled) =>
             Effect.sync(() => {
@@ -326,6 +336,17 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
             Effect.sync(() => {
               if (pinned) pinnedEnvs.add(environmentId);
               else pinnedEnvs.delete(environmentId);
+            }),
+          setSettingsMaster: (environmentId, currentEnvironmentIds) =>
+            Effect.sync(() => {
+              storage.settingsMasterEnv = environmentId;
+              if (environmentId !== null) {
+                storage.settingsInheritedEnvs = new Set(currentEnvironmentIds);
+              }
+            }),
+          markSettingsInherited: (environmentId) =>
+            Effect.sync(() => {
+              storage.settingsInheritedEnvs.add(environmentId);
             }),
           setLastConnectedRoute: (environmentId, routeId) =>
             Effect.sync(() => {

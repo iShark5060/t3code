@@ -198,6 +198,13 @@ export class EnvironmentRegistry extends Context.Service<
       void,
       EnvironmentNotRegisteredError | Persistence.ConnectionPersistenceError
     >;
+    readonly settingsMaster: SubscriptionRef.SubscriptionRef<EnvironmentId | null>;
+    readonly setSettingsMaster: (
+      environmentId: EnvironmentId | null,
+    ) => Effect.Effect<
+      void,
+      EnvironmentNotRegisteredError | Persistence.ConnectionPersistenceError
+    >;
     readonly setCompatibility: (
       environmentId: EnvironmentId,
       error: ConnectionBlockedError | null,
@@ -261,6 +268,7 @@ export const make = Effect.gen(function* () {
   const persistedTargets = yield* storage.list;
   const disabledEnvironmentIds = new Set(yield* storage.listDisabled);
   const initialPinnedEnvironmentIds = new Set(yield* storage.listPinned);
+  const initialSettingsMaster = yield* storage.listSettingsMaster;
   const initialLastConnectedRoutes = yield* storage.listLastConnectedRoutes;
   const loadRoute = Effect.fn("EnvironmentRegistry.loadRoute")(function* (
     target: ConnectionTarget,
@@ -320,6 +328,7 @@ export const make = Effect.gen(function* () {
   const pinnedEnvironmentIds = yield* Ref.make<ReadonlySet<EnvironmentId>>(
     initialPinnedEnvironmentIds,
   );
+  const settingsMaster = yield* SubscriptionRef.make<EnvironmentId | null>(initialSettingsMaster);
   const lastConnectedRoutes = yield* Ref.make<ReadonlyMap<EnvironmentId, string>>(
     initialLastConnectedRoutes,
   );
@@ -1042,6 +1051,9 @@ export const make = Effect.gen(function* () {
       next.delete(environmentId);
       return next;
     });
+    if ((yield* SubscriptionRef.get(settingsMaster)) === environmentId) {
+      yield* SubscriptionRef.set(settingsMaster, null);
+    }
     yield* forgetLastConnectedRoute(environmentId);
     yield* SubscriptionRef.update(entries, (current) => {
       const next = new Map(current);
@@ -1340,6 +1352,17 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  const setSettingsMaster = Effect.fn("EnvironmentRegistry.setSettingsMaster")(function* (
+    environmentId: EnvironmentId | null,
+  ) {
+    if (environmentId !== null) {
+      yield* getEntry(environmentId);
+    }
+    const currentIds = [...(yield* SubscriptionRef.get(entries)).keys()];
+    yield* registrations.setSettingsMaster(environmentId, currentIds);
+    yield* SubscriptionRef.set(settingsMaster, environmentId);
+  });
+
   const setPinned = Effect.fn("EnvironmentRegistry.setPinned")(function* (
     environmentId: EnvironmentId,
     pinned: boolean,
@@ -1470,6 +1493,8 @@ export const make = Effect.gen(function* () {
     retryNow,
     setEnabled,
     setPinned,
+    settingsMaster,
+    setSettingsMaster,
     setCompatibility,
     state,
     stateChanges,

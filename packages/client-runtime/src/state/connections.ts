@@ -198,6 +198,26 @@ export function createEnvironmentCatalogAtoms<R, E>(
         Effect.flatMap((registry) => registry.setPinned(input.environmentId, input.pinned)),
       ),
   });
+  const settingsMasterAtom = runtime.atom(
+    Stream.unwrap(
+      EnvironmentRegistry.EnvironmentRegistry.pipe(
+        Effect.map((registry) => SubscriptionRef.changes(registry.settingsMaster)),
+      ),
+    ),
+    { initialValue: null as EnvironmentIdType | null },
+  );
+  const settingsMasterValueAtom = Atom.make((get) =>
+    AsyncResult.getOrElse(get(settingsMasterAtom), () => null),
+  ).pipe(Atom.withLabel("environment-settings-master-value"));
+  const setSettingsMaster = createRuntimeCommand(runtime, {
+    label: "environment-catalog:set-settings-master",
+    scheduler: commandScheduler,
+    concurrency: serial,
+    execute: (environmentId: EnvironmentIdType | null) =>
+      EnvironmentRegistry.EnvironmentRegistry.pipe(
+        Effect.flatMap((registry) => registry.setSettingsMaster(environmentId)),
+      ),
+  });
   const removeRoute = createRuntimeCommand(runtime, {
     label: "environment-catalog:remove-route",
     scheduler: commandScheduler,
@@ -248,5 +268,7 @@ export function createEnvironmentCatalogAtoms<R, E>(
     checkHttpOrigin,
     setEnabled,
     setPinned,
+    settingsMasterValueAtom,
+    setSettingsMaster,
   };
 }

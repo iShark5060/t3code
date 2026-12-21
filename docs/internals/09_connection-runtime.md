@@ -30,6 +30,9 @@ consume the runtime. Keeping retry and session ownership here prevents competing
   a manual step. It never adds a T3 Connect route to an environment saved over another route. The
   catalog records each removal so a removed environment is not saved again; registering it by hand
   or the sign-out cleanup forgets the record.
+- The catalog can name one settings master. After that, a newly registered environment copies the
+  master's non-default settings once the client can write them. Machines already in the catalog when
+  the master is chosen stay as they are.
 
 ## HTTP authorization vs. socket lifetime
 

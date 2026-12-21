@@ -7400,11 +7400,6 @@
   "1519e7e4a83d00bb": "Falha ao conectar. Reconectando...",
   "279a88b41264b2ee": "As preferências de roteamento de pull requests não estão disponíveis neste cliente.",
   "6321741d2a855181": "Este ambiente não tem um endpoint de conexão salvo.",
-  "d6aa71d561ac0bcd": [
-    "That machine reports the same environment ID as ",
-    ["host"],
-    ", so it can't be added. This happens when one machine's T3 data was copied to another."
-  ],
   "d1e6755c9ba29266": [
     "Esse endereço afirma ser ",
     ["host"],

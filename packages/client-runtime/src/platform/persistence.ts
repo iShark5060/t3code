@@ -30,11 +30,14 @@ export class ConnectionPersistenceError extends Schema.TaggedError<ConnectionPer
       "list-targets",
       "list-disabled-targets",
       "list-pinned-targets",
+      "list-settings-master",
       "register-connection",
       "set-connection-routes",
       "remove-connection",
       "set-connection-enabled",
       "set-connection-pinned",
+      "set-settings-master",
+      "mark-settings-inherited",
       "load-shell",
       "save-shell",
       "load-thread",
@@ -61,6 +64,11 @@ export class ConnectionTargetStore extends Context.Service<
     /** Environments removed on this device and not registered again since. */
     readonly listRemoved: Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;
     readonly listPinned: Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;
+    readonly listSettingsMaster: Effect.Effect<EnvironmentId | null, ConnectionPersistenceError>;
+    readonly listSettingsInherited: Effect.Effect<
+      ReadonlyArray<EnvironmentId>,
+      ConnectionPersistenceError
+    >;
     readonly listLastConnectedRoutes: Effect.Effect<
       ReadonlyMap<EnvironmentId, string>,
       ConnectionPersistenceError
@@ -98,6 +106,13 @@ export class ConnectionRegistrationStore extends Context.Service<
     readonly setPinned: (
       environmentId: EnvironmentId,
       pinned: boolean,
+    ) => Effect.Effect<void, ConnectionPersistenceError>;
+    readonly setSettingsMaster: (
+      environmentId: EnvironmentId | null,
+      currentEnvironmentIds: ReadonlyArray<EnvironmentId>,
+    ) => Effect.Effect<void, ConnectionPersistenceError>;
+    readonly markSettingsInherited: (
+      environmentId: EnvironmentId,
     ) => Effect.Effect<void, ConnectionPersistenceError>;
     readonly setLastConnectedRoute: (
       environmentId: EnvironmentId,

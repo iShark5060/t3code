@@ -123,6 +123,7 @@ import {
 } from "~/state/environments";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { useSetEnvironmentPinned } from "~/hooks/useEnvironmentPin";
+import { useSetSettingsMaster } from "~/hooks/useSettingsMaster";
 import { useUpdateEnvironmentSettings } from "~/hooks/useSettings";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { environmentIdsKey } from "~/state/environmentAtomList";
@@ -181,6 +182,55 @@ function LocalVersionStatusLabel() {
     <span className="text-xs text-muted-foreground">
       {resolveLocalVersionStatusLabel(updateState, m)}
     </span>
+  );
+}
+
+function SettingsMasterRow({
+  environments,
+}: {
+  readonly environments: ReadonlyArray<EnvironmentPresentation>;
+}) {
+  const gt = useGT();
+  const masterId = useAtomValue(environmentCatalog.settingsMasterValueAtom);
+  const setMaster = useSetSettingsMaster();
+  const items = {
+    "": gt`None`,
+    ...Object.fromEntries(
+      environments.map((environment) => [environment.environmentId, environment.label]),
+    ),
+  };
+  return (
+    <SettingsRow
+      title={gt`Settings master`}
+      description={gt`A machine added later copies this environment's non-default settings, without secrets or login data. Later edits stay on the master unless you apply them to all environments.`}
+      control={
+        <Select
+          value={masterId ?? ""}
+          items={items}
+          onValueChange={(value) => {
+            setMaster(value === "" || value === null ? null : EnvironmentId.make(value));
+          }}
+        >
+          <SelectTrigger size="sm" className="w-48" aria-label={gt`Settings master`}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectPopup>
+            <SelectItem hideIndicator value="">
+              {gt`None`}
+            </SelectItem>
+            {environments.map((environment) => (
+              <SelectItem
+                hideIndicator
+                key={environment.environmentId}
+                value={environment.environmentId}
+              >
+                {environment.label}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      }
+    />
   );
 }
 
@@ -1904,6 +1954,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           </div>
         }
       >
+        <SettingsMasterRow environments={environments} />
         {environmentsView === "map" ? (
           <EnvironmentsMap
             footerId={searchableSetting("linked-environments").id}
