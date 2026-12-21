@@ -10,6 +10,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as Persistence from "../platform/persistence.ts";
 import * as EnvironmentServers from "./environmentServers.ts";
@@ -99,14 +100,27 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const watchEntries = (entries: ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>) =>
+    SubscriptionRef.get(registry.settingsMaster).pipe(
+      Effect.flatMap((masterId) =>
+        masterId === null
+          ? Effect.void
+          : Effect.forEach(entries.keys(), watchConfig, { discard: true }).pipe(
+              Effect.andThen(run),
+            ),
+      ),
+    );
+
   yield* SubscriptionRef.changes(registry.entries).pipe(
-    Stream.runForEach((entries) =>
-      Effect.forEach(entries.keys(), watchConfig, { discard: true }).pipe(Effect.andThen(run)),
-    ),
+    Stream.runForEach(watchEntries),
     Effect.forkScoped,
   );
   yield* SubscriptionRef.changes(registry.settingsMaster).pipe(
-    Stream.runForEach(() => run),
+    Stream.runForEach((masterId) =>
+      masterId === null
+        ? Effect.void
+        : SubscriptionRef.get(registry.entries).pipe(Effect.flatMap(watchEntries)),
+    ),
     Effect.forkScoped,
   );
 });
