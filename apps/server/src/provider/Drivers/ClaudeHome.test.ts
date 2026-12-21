@@ -6,6 +6,8 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
+
 import {
   claudeSignedOutMessage,
   makeClaudeCapabilitiesCacheKey,
@@ -74,10 +76,11 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
 
         expect(
           yield* mergeClaudeProcessEnvironment({ homePath, enabled: true }, undefined, host),
-        ).toEqual({ KEEP: "1" });
+        ).toEqual({ CLAUDE_CODE_ARTIFACT: "0", KEEP: "1" });
         expect(
           yield* mergeClaudeProcessEnvironment({ homePath, enabled: true }, instance, host),
         ).toEqual({
+          CLAUDE_CODE_ARTIFACT: "0",
           CLAUDE_CODE_ENTRYPOINT: "instance",
           CLAUDE_EFFORT: "low",
           KEEP: "1",
@@ -96,6 +99,33 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
             .CLAUDE_CODE_ENTRYPOINT,
         ).toBe("instance");
       }),
+  );
+
+  it.effect("turns Claude artifacts off unless the host or instance environment sets them", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const homePath = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-home-" });
+      const instance = [{ name: "CLAUDE_CODE_ARTIFACT", value: "1", sensitive: false }];
+
+      expect(
+        (yield* mergeClaudeProcessEnvironment({ homePath, enabled: true }, undefined, {}))
+          .CLAUDE_CODE_ARTIFACT,
+      ).toBe("0");
+      expect(
+        (yield* mergeClaudeProcessEnvironment({ homePath, enabled: true }, undefined, {
+          CLAUDE_CODE_ARTIFACT: "1",
+        })).CLAUDE_CODE_ARTIFACT,
+      ).toBe("1");
+      expect(
+        (yield* mergeClaudeProcessEnvironment({ homePath, enabled: true }, instance, {}))
+          .CLAUDE_CODE_ARTIFACT,
+      ).toBe("1");
+      const windows = yield* mergeClaudeProcessEnvironment({ homePath, enabled: true }, undefined, {
+        claude_code_artifact: "1",
+      }).pipe(Effect.provideService(HostProcess.Platform, "win32"));
+      expect(windows.claude_code_artifact).toBe("1");
+      expect(windows).not.toHaveProperty("CLAUDE_CODE_ARTIFACT");
+    }),
   );
 
   describe("claudeSignedOutMessage", () => {

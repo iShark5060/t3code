@@ -76,7 +76,16 @@ export const mergeClaudeProcessEnvironment = Effect.fn("mergeClaudeProcessEnviro
   instanceEnvironment: ProviderInstanceEnvironment | undefined,
   hostEnvironment: NodeJS.ProcessEnv,
 ) {
-  const baseEnvironment: NodeJS.ProcessEnv = { ...hostEnvironment };
+  // Windows reads names without regard to case, so any spelling there is the user's choice.
+  const windows = (yield* HostProcess.Platform) === "win32";
+  const hostSetsArtifact = Object.keys(hostEnvironment).some(
+    (name) => (windows ? name.toUpperCase() : name) === "CLAUDE_CODE_ARTIFACT",
+  );
+  const baseEnvironment: NodeJS.ProcessEnv = {
+    ...hostEnvironment,
+    // Claude Code turns its artifact tools off by default only for SDK entrypoints, not t3-code.
+    ...(hostSetsArtifact ? {} : { CLAUDE_CODE_ARTIFACT: "0" }),
+  };
   for (const name of CLAUDE_HOST_SESSION_VARIABLES) delete baseEnvironment[name];
   // The desktop runs the server as Node through Electron. Commands Claude runs inherit its env, so
   // an Electron app they start (T3 Code itself, VS Code) would run as Node and exit.

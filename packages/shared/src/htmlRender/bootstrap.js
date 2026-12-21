@@ -56,6 +56,10 @@ function listenForLinks() {
       } catch {
         return;
       }
+      if (url.protocol === "t3-thread:" && window.parent !== window) {
+        event.preventDefault();
+        return;
+      }
       if (!/^https?:$/.test(url.protocol) || url.href.split("#")[0] === location.href.split("#")[0])
         return;
       if (window.parent === window) {

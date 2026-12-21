@@ -611,6 +611,19 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.isUndefined(options.extraArgs?.["dangerously-skip-permissions"]);
   });
 
+  it("asks Claude to forward subagent thinking and text, not just tool calls", () => {
+    const options = ClaudeAdapter.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-subagent-thinking",
+      resume: false,
+      cwd: "/workspace",
+    });
+    assert.isTrue(
+      options.forwardSubagentText,
+      "without forwardSubagentText the SDK drops subagent thinking and text blocks",
+    );
+  });
+
   it("keeps prompt suggestions on near the usage limit only when T3 asks for them", () => {
     const flag = (environment: NodeJS.ProcessEnv, promptSuggestions: boolean) =>
       ClaudeAdapter.makeClaudeQueryOptions({

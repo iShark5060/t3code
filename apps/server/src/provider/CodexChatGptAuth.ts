@@ -558,7 +558,7 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
           "OpenAI rejected this app's client registration. Check the ChatGPT connection configuration.",
         );
       if (body.get("grant_type") === "authorization_code" && oauthError === "invalid_grant")
-        return yield* failure("code-expired", "This sign-in code expired. Start again.");
+        return yield* failure("code-rejected", "OpenAI rejected this sign-in code. Start again.");
       if (TRANSIENT_OAUTH_ERRORS.has(oauthError))
         return yield* new TransientExchangeError({
           detail: "ChatGPT could not complete sign-in. Try again.",
@@ -761,12 +761,12 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
             if (error._tag === "CodexChatGptTransientExchangeError") {
               return yield* failure("exchange", error.detail);
             }
-            if (error.operation === "code-expired") {
+            if (error.operation === "code-rejected") {
               if (!registeredClientId)
                 yield* withSessionLock(saveRegistration({ clientId, redirectUri }));
               return yield* failure(
                 "exchange",
-                "This sign-in code expired. Reconnect the saved ChatGPT profile to start a fresh sign-in.",
+                "OpenAI rejected this sign-in code. Reconnect the saved ChatGPT profile to start a fresh sign-in.",
               );
             }
             return yield* error;

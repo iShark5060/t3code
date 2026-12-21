@@ -134,6 +134,56 @@ describe("HtmlRenderDocument", () => {
     );
   });
 
+  it("cancels thread links so the report is not navigated away, and leaves mailto to the browser", async () => {
+    const html = injectHtmlRenderBootstrap(`<!doctype html><html><head><style>
+      a { position: fixed; left: 0; right: 0; height: 50vh; display: block; }
+      #thread { top: 0; } #mail { top: 50vh; }
+    </style></head><body>
+      <a id="thread" href="t3-thread://v2/environment-1/thread-1">Open owner</a>
+      <a id="mail" href="mailto:someone@example.com">Mail owner</a>
+    <script>
+      document.addEventListener("click", function(event) {
+        var link = event.target.closest("a");
+        parent.postMessage({ type: "link-click", id: link && link.id, defaultPrevented: event.defaultPrevented }, "*");
+      });
+      parent.postMessage({ type: "ready" }, "*");
+    </script></body></html>`);
+    const src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    const clicks: Array<{ id: string; defaultPrevented: boolean }> = [];
+    const messages = new AbortController();
+    using _messages = { [Symbol.dispose]: () => messages.abort() };
+    const ready = new Promise<void>((resolve) =>
+      window.addEventListener(
+        "message",
+        (event) => {
+          if (event.data?.type === "ready") resolve();
+          if (event.data?.type === "link-click") clicks.push(event.data);
+        },
+        { signal: messages.signal },
+      ),
+    );
+    await using screen = await render(
+      <>
+        <style>{`iframe[title="Links"] { display: block; width: 400px; height: 200px; border: 0; }`}</style>
+        <HtmlRenderDocument src={src} title="Links" onContentHeight={() => {}} />
+      </>,
+    );
+    await ready;
+
+    const frame = screen.getByTitle("Links");
+    for (const y of [50, 150]) {
+      await userEvent.click(frame, { position: { x: 200, y } });
+    }
+
+    await vi.waitFor(() =>
+      expect(clicks).toEqual([
+        { type: "link-click", id: "thread", defaultPrevented: true },
+        { type: "link-click", id: "mail", defaultPrevented: false },
+      ]),
+    );
+  });
+
   it("forwards Ctrl+Shift+] typed as } on a Japanese keyboard", async () => {
     using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
     const html = injectHtmlRenderBootstrap(`<!doctype html><html><body><p>Loading</p><script>

@@ -462,7 +462,7 @@ it.effect("gives Claude the desktop session display a boot-started Linux server 
 
 it.effect("times out a CLI that never boots", () =>
   Effect.gen(function* () {
-    const bootWait = "5 minutes" as const;
+    const bootWait = "11 minutes" as const;
     const attempts = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
     const booted = Promise.withResolvers<void>();
     let queryCallCount = 0;
