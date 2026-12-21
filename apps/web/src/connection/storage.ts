@@ -15,6 +15,9 @@ import {
   setConnectionEnabledInCatalog,
   setConnectionPinnedInCatalog,
   setLastConnectedRouteInCatalog,
+  markSettingsInheritedInCatalog,
+  setSettingsMasterInCatalog,
+  settingsInheritedEnvironmentIdsFromCatalog,
   setRoutesInCatalog,
   replaceCatalogValue,
   Persistence,
@@ -157,6 +160,8 @@ const PERSISTENCE_FAILURE = {
     msg`Could not list disabled targets: ${{ cause }}`,
   "list-pinned-targets": ({ cause }: { cause: string }) =>
     msg`Could not list pinned targets: ${{ cause }}`,
+  "list-settings-master": ({ cause }: { cause: string }) =>
+    msg`Could not read the settings master: ${{ cause }}`,
   "register-connection": ({ cause }: { cause: string }) =>
     msg`Could not register connection: ${{ cause }}`,
   "set-connection-routes": ({ cause }: { cause: string }) =>
@@ -167,6 +172,10 @@ const PERSISTENCE_FAILURE = {
     msg`Could not set connection enabled: ${{ cause }}`,
   "set-connection-pinned": ({ cause }: { cause: string }) =>
     msg`Could not set connection pinned: ${{ cause }}`,
+  "set-settings-master": ({ cause }: { cause: string }) =>
+    msg`Could not set the settings master: ${{ cause }}`,
+  "mark-settings-inherited": ({ cause }: { cause: string }) =>
+    msg`Could not record inherited settings: ${{ cause }}`,
   "load-shell": ({ cause }: { cause: string }) => msg`Could not load shell: ${{ cause }}`,
   "save-shell": ({ cause }: { cause: string }) => msg`Could not save shell: ${{ cause }}`,
   "load-thread": ({ cause }: { cause: string }) => msg`Could not load thread: ${{ cause }}`,
@@ -961,6 +970,18 @@ export const layer = Layer.effectContext(
         Effect.map((document) => document.pinnedEnvironmentIds),
         Effect.mapError((cause) => persistenceError("list-pinned-targets", cause)),
       ),
+      listSettingsMaster: catalog.read.pipe(
+        Effect.map((document) => document.settingsMasterEnvironmentId ?? null),
+        Effect.mapError((cause) => persistenceError("list-settings-master", cause)),
+      ),
+      listSettingsInherited: catalog.read.pipe(
+        Effect.map((document) =>
+          settingsInheritedEnvironmentIdsFromCatalog(document, [
+            ...new Set(document.targets.map((target) => target.environmentId)),
+          ]),
+        ),
+        Effect.mapError((cause) => persistenceError("list-settings-master", cause)),
+      ),
       listLastConnectedRoutes: catalog.read.pipe(
         Effect.map(lastConnectedRoutesFromCatalog),
         Effect.mapError((cause) => persistenceError("list-targets", cause)),
@@ -1008,6 +1029,22 @@ export const layer = Layer.effectContext(
             .pipe(Effect.mapError((cause) => persistenceError("set-connection-pinned", cause)));
         },
       ),
+      setSettingsMaster: Effect.fn("Persistence.ConnectionRegistrationStore.setSettingsMaster")(
+        function (environmentId, currentEnvironmentIds) {
+          return catalog
+            .update((document) =>
+              setSettingsMasterInCatalog(document, environmentId, currentEnvironmentIds),
+            )
+            .pipe(Effect.mapError((cause) => persistenceError("set-settings-master", cause)));
+        },
+      ),
+      markSettingsInherited: Effect.fn(
+        "Persistence.ConnectionRegistrationStore.markSettingsInherited",
+      )(function (environmentId) {
+        return catalog
+          .update((document) => markSettingsInheritedInCatalog(document, environmentId))
+          .pipe(Effect.mapError((cause) => persistenceError("mark-settings-inherited", cause)));
+      }),
       setLastConnectedRoute: Effect.fn(
         "Persistence.ConnectionRegistrationStore.setLastConnectedRoute",
       )(function (environmentId, routeId) {

@@ -42,6 +42,8 @@ export const ConnectionCatalogDocument = Schema.Struct({
     Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
   lastConnectedRoutes: Schema.optionalKey(Schema.Array(StoredLastConnectedRoute)),
+  settingsMasterEnvironmentId: Schema.optionalKey(EnvironmentId),
+  settingsInheritedEnvironmentIds: Schema.optionalKey(Schema.Array(EnvironmentId)),
 });
 export type ConnectionCatalogDocument = typeof ConnectionCatalogDocument.Type;
 
@@ -188,7 +190,7 @@ export function removeConnectionFromCatalog(
   options?: { readonly preservePin?: boolean },
 ): ConnectionCatalogDocument {
   const next = setRoutesInCatalog(document, environmentId, []);
-  return {
+  const removed: ConnectionCatalogDocument = {
     ...next,
     removedEnvironmentIds: [
       ...(next.removedEnvironmentIds ?? []).filter((id) => id !== environmentId),
@@ -207,6 +209,13 @@ export function removeConnectionFromCatalog(
     pinnedEnvironmentIds: options?.preservePin
       ? next.pinnedEnvironmentIds
       : removeCatalogValue(next.pinnedEnvironmentIds, (value) => value, environmentId),
+    ...(next.settingsInheritedEnvironmentIds === undefined
+      ? {}
+      : {
+          settingsInheritedEnvironmentIds: next.settingsInheritedEnvironmentIds.filter(
+            (id) => id !== environmentId,
+          ),
+        }),
     ...(next.githubRoutingPermissions === undefined
       ? {}
       : {
@@ -215,6 +224,9 @@ export function removeConnectionFromCatalog(
           ),
         }),
   };
+  if (removed.settingsMasterEnvironmentId !== environmentId) return removed;
+  const { settingsMasterEnvironmentId: _removedMaster, ...withoutMaster } = removed;
+  return withoutMaster;
 }
 
 export function setConnectionEnabledInCatalog(
@@ -258,6 +270,55 @@ export function setConnectionPinnedInCatalog(
   return {
     ...document,
     pinnedEnvironmentIds: pinned ? [...without, environmentId] : without,
+  };
+}
+
+export function settingsInheritedEnvironmentIdsFromCatalog(
+  document: ConnectionCatalogDocument,
+  currentEnvironmentIds: ReadonlyArray<EnvironmentId>,
+): ReadonlyArray<EnvironmentId> {
+  if (document.settingsInheritedEnvironmentIds !== undefined) {
+    return document.settingsInheritedEnvironmentIds;
+  }
+  // A catalog from before inherit existed must not rewrite machines already in the fleet.
+  return document.settingsMasterEnvironmentId === undefined ? [] : currentEnvironmentIds;
+}
+
+export function setSettingsMasterInCatalog(
+  document: ConnectionCatalogDocument,
+  environmentId: EnvironmentId | null,
+  currentEnvironmentIds: ReadonlyArray<EnvironmentId>,
+): ConnectionCatalogDocument {
+  if (environmentId === null) {
+    if (document.settingsMasterEnvironmentId === undefined) return document;
+    const { settingsMasterEnvironmentId: _removed, ...rest } = document;
+    return rest;
+  }
+  if (!currentEnvironmentIds.includes(environmentId)) return document;
+  const inherited = [...new Set(currentEnvironmentIds)];
+  if (
+    document.settingsMasterEnvironmentId === environmentId &&
+    document.settingsInheritedEnvironmentIds?.length === inherited.length &&
+    inherited.every((id) => document.settingsInheritedEnvironmentIds?.includes(id) === true)
+  ) {
+    return document;
+  }
+  return {
+    ...document,
+    settingsMasterEnvironmentId: environmentId,
+    settingsInheritedEnvironmentIds: inherited,
+  };
+}
+
+export function markSettingsInheritedInCatalog(
+  document: ConnectionCatalogDocument,
+  environmentId: EnvironmentId,
+): ConnectionCatalogDocument {
+  const current = document.settingsInheritedEnvironmentIds ?? [];
+  if (current.includes(environmentId)) return document;
+  return {
+    ...document,
+    settingsInheritedEnvironmentIds: [...current, environmentId],
   };
 }
 

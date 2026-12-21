@@ -20,6 +20,9 @@ import {
   setConnectionEnabledInCatalog,
   setConnectionPinnedInCatalog,
   setLastConnectedRouteInCatalog,
+  markSettingsInheritedInCatalog,
+  setSettingsMasterInCatalog,
+  settingsInheritedEnvironmentIdsFromCatalog,
   setRoutesInCatalog,
 } from "@t3tools/client-runtime/platform";
 import * as Context from "effect/Context";
@@ -101,11 +104,14 @@ type TargetOperation =
   | "list-targets"
   | "list-disabled-targets"
   | "list-pinned-targets"
+  | "list-settings-master"
   | "register-connection"
   | "set-connection-routes"
   | "remove-connection"
   | "set-connection-enabled"
-  | "set-connection-pinned";
+  | "set-connection-pinned"
+  | "set-settings-master"
+  | "mark-settings-inherited";
 
 const targetError = (operation: TargetOperation) => (error: ConnectionTransientError) =>
   new Persistence.ConnectionPersistenceError({ operation, message: error.message });
@@ -135,6 +141,18 @@ export const layer = Layer.effectContext(
       listPinned: catalog.read.pipe(
         Effect.map((document) => document.pinnedEnvironmentIds),
         Effect.mapError(targetError("list-pinned-targets")),
+      ),
+      listSettingsMaster: catalog.read.pipe(
+        Effect.map((document) => document.settingsMasterEnvironmentId ?? null),
+        Effect.mapError(targetError("list-settings-master")),
+      ),
+      listSettingsInherited: catalog.read.pipe(
+        Effect.map((document) =>
+          settingsInheritedEnvironmentIdsFromCatalog(document, [
+            ...new Set(document.targets.map((target) => target.environmentId)),
+          ]),
+        ),
+        Effect.mapError(targetError("list-settings-master")),
       ),
       listLastConnectedRoutes: catalog.read.pipe(
         Effect.map(lastConnectedRoutesFromCatalog),
@@ -174,6 +192,21 @@ export const layer = Layer.effectContext(
           catalog
             .update((document) => setConnectionPinnedInCatalog(document, environmentId, pinned))
             .pipe(Effect.mapError(targetError("set-connection-pinned"))),
+      ),
+      setSettingsMaster: Effect.fn("Persistence.ConnectionRegistrationStore.setSettingsMaster")(
+        (environmentId, currentEnvironmentIds) =>
+          catalog
+            .update((document) =>
+              setSettingsMasterInCatalog(document, environmentId, currentEnvironmentIds),
+            )
+            .pipe(Effect.mapError(targetError("set-settings-master"))),
+      ),
+      markSettingsInherited: Effect.fn(
+        "Persistence.ConnectionRegistrationStore.markSettingsInherited",
+      )((environmentId) =>
+        catalog
+          .update((document) => markSettingsInheritedInCatalog(document, environmentId))
+          .pipe(Effect.mapError(targetError("mark-settings-inherited"))),
       ),
       setLastConnectedRoute: Effect.fn(
         "Persistence.ConnectionRegistrationStore.setLastConnectedRoute",
