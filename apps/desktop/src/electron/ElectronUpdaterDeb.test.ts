@@ -72,6 +72,18 @@ const failedDebInstall = (tools: Record<string, string>) =>
       Effect.sync(() => vi.stubEnv("PATH", `${bin}:${inheritedPath}`)),
       () => Effect.sync(() => vi.unstubAllEnvs()),
     );
+    // electron-updater skips pkexec when getuid() is 0, which is how the Forgejo runner runs.
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const original = process.getuid;
+        process.getuid = () => 1000;
+        return original;
+      }),
+      (original) =>
+        Effect.sync(() => {
+          if (original !== undefined) process.getuid = original;
+        }),
+    );
     autoUpdater.logger = null;
     // A previous install in this process leaves quitAndInstallCalled set.
     Object.assign(autoUpdater, {
