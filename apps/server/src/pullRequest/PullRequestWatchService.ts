@@ -189,8 +189,8 @@ const make = Effect.gen(function* () {
       wasWatching,
       state,
     });
-    // A closed snapshot still gets a read below, since the PR may have reopened.
-    if (watching && before?.snapshot?.state === "merged") return alreadyEnded("merged");
+    // A closed or merged snapshot still gets a read below: the PR may have reopened, and a
+    // recreated repository reuses numbers while stored merged snapshots are never re-read.
     // A pending rollup has no failure yet, so any failure the first read finds is news.
     let checksPendingAtStart: boolean | undefined;
     let checksStateAtStart: PullRequestChecksState | undefined;

@@ -102,6 +102,10 @@ import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./Favic
 import { DEFAULT_RECORDING_INPUT_OPTIONS, type RecordingInputOptions } from "./RecordingInput.ts";
 import { holdBackgroundThrottlingOff } from "../window/backgroundThrottling.ts";
 
+// Every guest of a focused window reports focus; GuestInput handles guests without a focused frame.
+export const previewHoldsKeyboardFocus = (contents: Electron.WebContents): boolean =>
+  contents.isFocused() && contents.focusedFrame !== null;
+
 export type PreviewNavStatus =
   | { kind: "Idle" }
   | { kind: "Loading"; url: string; title: string }
@@ -1772,8 +1776,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       );
     };
     // Every guest of a focused window reports focus; GuestInput handles guests without a focused frame.
-    const holdsKeyboardFocus = (contents: Electron.WebContents) =>
-      contents.isFocused() && contents.focusedFrame !== null;
+    const holdsKeyboardFocus = previewHoldsKeyboardFocus;
     const syncMenuShortcuts = (contents: Electron.WebContents, input: Electron.Input): void => {
       if (input.type !== "keyDown") return;
       contents.setIgnoreMenuShortcuts(

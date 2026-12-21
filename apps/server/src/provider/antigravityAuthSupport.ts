@@ -61,6 +61,14 @@ const browserHelperSource =
   `process.stderr.on("error",()=>process.exit(0)).write(` +
   `"${ANTIGRAVITY_AUTH_BROWSER_MARKER}"+JSON.stringify(process.argv[1])+"\\n",` +
   `()=>process.exit(0))`;
+// Node process warnings (e.g. NODE_USE_ENV_PROXY's) would break the helper's exact stderr contract.
+const browserHelperArguments = (url: string) => [
+  "--no-warnings",
+  "-e",
+  browserHelperSource,
+  "--",
+  url,
+];
 const browserPreflightUrl = "https://example.invalid/t3-antigravity-browser-preflight";
 const verifiedBrowserHelpers = new Map<string, string>();
 
@@ -706,7 +714,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     ));
   const helperExecutable =
     platform === "win32" ? runtimeExecutablePath.replaceAll("\\", "/") : runtimeExecutablePath;
-  const browserArguments = [helperExecutable, "-e", browserHelperSource, "--", "%s"];
+  const browserArguments = [helperExecutable, ...browserHelperArguments("%s")];
   const browserCommand = browserArguments.map(quoteBrowserArgument).join(" ");
   if (
     browserCommand.includes(platform === "win32" ? ";" : ":") ||
@@ -749,15 +757,11 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   if (!alreadyVerified) {
     yield* Effect.gen(function* () {
       const child = yield* spawner.spawn(
-        ChildProcess.make(
-          helperExecutable,
-          ["-e", browserHelperSource, "--", browserPreflightUrl],
-          {
-            env: environment,
-            extendEnv: false,
-            shell: false,
-          },
-        ),
+        ChildProcess.make(helperExecutable, browserHelperArguments(browserPreflightUrl), {
+          env: environment,
+          extendEnv: false,
+          shell: false,
+        }),
       );
       const [stdout, stderr, exitCode] = yield* Effect.all(
         [

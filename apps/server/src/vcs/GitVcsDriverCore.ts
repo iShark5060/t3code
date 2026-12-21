@@ -10379,7 +10379,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             ...(borrowEnv ? { env: borrowEnv } : {}),
             ...(onSubmoduleLine
               ? {
-                  env: { ...borrowEnv, LANGUAGE: "C" },
+                  env: { ...STATUS_UPSTREAM_REFRESH_ENV, ...borrowEnv, LANGUAGE: "C" },
                   progress: { onStdoutLine: onSubmoduleLine, onStderrLine: onSubmoduleLine },
                   // Progress for many submodules can pass the output cap; truncate instead of failing.
                   appendTruncationMarker: true,
