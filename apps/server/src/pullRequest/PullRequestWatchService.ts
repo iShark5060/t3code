@@ -211,9 +211,17 @@ const make = Effect.gen(function* () {
             // Host and transport errors can recover while the watch is active.
             // A failed read leaves the seed to the link's last sync.
             PullRequestOperationError: () => Effect.undefined,
+            PullRequestUnavailableError: () => Effect.undefined,
           }),
         );
-      if (read?.state === "merged" || read?.state === "closed") return alreadyEnded(read.state);
+      const ended =
+        read?.state === "merged" || read?.state === "closed"
+          ? read.state
+          : read === undefined &&
+              (before?.snapshot?.state === "merged" || before?.snapshot?.state === "closed")
+            ? before.snapshot.state
+            : undefined;
+      if (ended !== undefined) return alreadyEnded(ended);
       checksPendingAtStart = read === undefined ? undefined : read.checksState === "pending";
       checksStateAtStart = read?.checksState ?? undefined;
     }

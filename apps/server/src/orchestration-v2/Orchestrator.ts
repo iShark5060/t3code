@@ -5344,21 +5344,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Thread ${command.threadId} is already archived.`,
       });
     }
-    // Archive detaches the provider session, which would kill a live turn
-    // mid-flight. Queued and preparing runs have no turn yet and are cancelled
-    // by the archive below.
-    if (command.type === "thread.archive") {
-      const records = yield* projectionStore
-        .getThreadRecords(command.threadId, ["runs"])
-        .pipe(mapDispatchError(command));
-      if (records.runs.some((run) => ["starting", "running", "waiting"].includes(run.status))) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Thread ${command.threadId} has an active turn. Wait for it or stop it before archiving.`,
-        });
-      }
-    }
     const archive =
       command.type === "thread.archive"
         ? yield* loadProjectionForCommand(
@@ -10715,9 +10700,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : yield* readProviderSwitchItems(command.threadId, replayRunIds)),
         ];
     const providerSwitchTransferId =
-      providerSwitchItems.length === 0 ||
-      latestHandoffRun === undefined ||
-      providerSwitchFromProviderInstanceId === undefined
+      providerSwitchItems.length === 0 || providerSwitchFromProviderInstanceId === undefined
         ? null
         : yield* mapDispatchError(command)(
             idAllocator.allocate.contextTransfer({

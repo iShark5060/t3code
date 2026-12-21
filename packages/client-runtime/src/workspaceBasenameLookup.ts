@@ -195,7 +195,7 @@ export function pickCaseInsensitiveLinkMatch(
   own: WorkspaceSearch,
   projects: ReadonlyArray<WorkspaceSearch>,
 ): string | null {
-  const target = relativePath.trim();
+  const target = withoutParentSegments(relativePath.trim());
   if (needsWorkspaceBasenameLookup(target)) return null;
   const matchesIn = ({ root, entries }: WorkspaceSearch) =>
     isWindowsAbsolutePath(root)

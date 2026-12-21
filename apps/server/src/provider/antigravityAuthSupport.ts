@@ -579,8 +579,14 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
     yield* Effect.gen(function* () {
       const parentDir = path.dirname(link);
       if (parentDir !== input.profileDirectory && (yield* isSymlink(fs, parentDir))) return;
-      const retireSkillLink =
-        !input.linkSkillDirectories && (link === links[0] || link === links[1]);
+      const skillDirectoryLink = link === links[0] || link === links[1];
+      const straySkillFile =
+        skillDirectoryLink &&
+        (yield* fs.stat(link).pipe(
+          Effect.map((info) => info.type === "File"),
+          Effect.orElseSucceed(() => false),
+        ));
+      const retireSkillLink = !input.linkSkillDirectories && skillDirectoryLink && !straySkillFile;
       if (retireSkillLink || !(yield* fs.exists(target))) {
         // We create absolute links. Normalizing a custom link can collapse ".." across a symlink.
         const previous = yield* fs.readLink(link).pipe(Effect.option);

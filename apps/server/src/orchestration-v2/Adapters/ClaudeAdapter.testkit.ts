@@ -697,13 +697,23 @@ function makeReplayQueryRunner(
       typeof message === "object" && message !== null ? Reflect.get(message, "uuid") : undefined;
     return typeof uuid === "string" ? uuid : undefined;
   };
-  const withoutPromptOfferUuid = (frame: unknown): unknown => {
-    if (promptOfferUuid(frame) === undefined || typeof frame !== "object" || frame === null) {
+  const withoutPromptOfferUuid = (frame: unknown, dropOrigin: boolean): unknown => {
+    if (
+      typeof frame !== "object" ||
+      frame === null ||
+      Reflect.get(frame, "type") !== "prompt.offer"
+    ) {
       return frame;
     }
-    const message = Reflect.get(frame, "message") as Record<string, unknown>;
-    const { uuid: _uuid, ...rest } = message;
-    return { ...frame, message: rest };
+    const message = Reflect.get(frame, "message");
+    if (typeof message !== "object" || message === null) {
+      return frame;
+    }
+    const { uuid: _uuid, origin, ...rest } = message as Record<string, unknown>;
+    return {
+      ...frame,
+      message: dropOrigin || origin === undefined ? rest : { ...rest, origin },
+    };
   };
 
   const assertNextOutboundFrame = (actual: ClaudeOutboundFrame) => {
@@ -734,8 +744,18 @@ function makeReplayQueryRunner(
     const expected = entry.frame;
     const expectedUuid = promptOfferUuid(expected);
     const actualUuid = promptOfferUuid(actual);
+    // Older transcripts recorded prompt offers before Claude stamped origin and uuid.
+    const dropOrigin =
+      typeof expected === "object" &&
+      expected !== null &&
+      typeof Reflect.get(expected, "message") === "object" &&
+      Reflect.get(expected, "message") !== null &&
+      Reflect.get(Reflect.get(expected, "message") as object, "origin") === undefined;
     if (
-      !sameFrame(withoutPromptOfferUuid(expected), withoutPromptOfferUuid(actual)) ||
+      !sameFrame(
+        withoutPromptOfferUuid(expected, dropOrigin),
+        withoutPromptOfferUuid(actual, dropOrigin),
+      ) ||
       (expectedUuid !== undefined && actualUuid === undefined)
     ) {
       fail(

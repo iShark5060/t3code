@@ -5,6 +5,7 @@ import {
   NonNegativeInt,
   ModelSelection,
   PROJECT_TRACKED_FOLDERS_MAX,
+  NonBlankString,
   TrimmedNonEmptyString,
   ThreadId,
   RunId,
@@ -148,7 +149,7 @@ const ThreadLaunchWorkspaceStrategy = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("existing_worktree"),
-    worktreePath: TrimmedNonEmptyString,
+    worktreePath: NonBlankString,
     branch: Schema.optional(GitRefName),
   }),
   Schema.Struct({

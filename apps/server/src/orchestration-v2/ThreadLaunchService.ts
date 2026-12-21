@@ -947,15 +947,17 @@ const make = Effect.gen(function* () {
             }));
           }
         }
-        const unborn = yield* Effect.gen(function* () {
-          const cwd = project.workspaceRoot;
-          if (yield* git.hasCommit({ cwd, refName: "HEAD" })) return null;
-          // Only the unborn branch itself has nothing to check out; Git resolves any other base.
-          const current = yield* git.currentBranch(cwd);
-          if (startRef !== "HEAD" && startRef !== current) return null;
-          if (yield* git.hasCommit({ cwd, refName: startRef })) return null;
-          return { branch: current };
-        }).pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
+        const unborn = !projectIsRepository
+          ? null
+          : yield* Effect.gen(function* () {
+              const cwd = project.workspaceRoot;
+              if (yield* git.hasCommit({ cwd, refName: "HEAD" })) return null;
+              // Only the unborn branch itself has nothing to check out; Git resolves any other base.
+              const current = yield* git.currentBranch(cwd);
+              if (startRef !== "HEAD" && startRef !== current) return null;
+              if (yield* git.hasCommit({ cwd, refName: startRef })) return null;
+              return { branch: current };
+            }).pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
         if (unborn !== null) {
           // A branch with no commits has nothing to check out; run in the project folder.
           branch = unborn.branch;

@@ -162,7 +162,11 @@ describe("ssh auth", () => {
       }
 
       assert.equal(yield* fs.exists(`${dir}\\ssh-askpass.cmd`), false);
-      assert.notInclude(yield* fs.readFileString(`${dir}\\ssh-askpass.cjs`), "process.argv");
+      assert.include(
+        yield* fs.readFileString(`${dir}\\ssh-askpass.cjs`),
+        "process.env.T3_SSH_AUTH_SECRET",
+      );
+      assert.notInclude(yield* fs.readFileString(`${dir}\\ssh-askpass.cjs`), "process.argv[2]");
       assert.include(
         yield* fs.readFileString(`${dir}\\ssh-askpass.sh`),
         'printf "%s\\n" "$T3_SSH_AUTH_SECRET"',

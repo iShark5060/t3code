@@ -64,7 +64,7 @@ const CONNECTION_ESTABLISHMENT_TIMEOUT = "15 seconds";
 const establishmentTimeout = Duration.fromInputUnsafe(CONNECTION_ESTABLISHMENT_TIMEOUT);
 const synchronizationTimeout = Duration.fromInputUnsafe("75 seconds");
 const CONNECTION_PROBE_TIMEOUT = "15 seconds";
-const QUICK_CONNECTION_PROBE_TIMEOUT = "6 seconds";
+const QUICK_CONNECTION_PROBE_TIMEOUT = "3 seconds";
 // After a long suspension pooled connections are often dead too, so the host
 // check can hang with the socket. A replacement is cheaper than the wait.
 const LONG_RESUME_PROBE_TIMEOUT = "1500 millis";
@@ -1216,7 +1216,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         if (next.reason !== "application-active-probe" && next.reason !== "network-changed") {
           return undefined;
         }
-        // Only loopback and LAN answer within 6 seconds reliably. A tailnet
+        // Only loopback and LAN answer within 3 seconds reliably. A tailnet
         // over DERP, a VPN, or the relay can spike past it on a live socket;
         // a dead one is still caught early by the silent socket check.
         return answersQuickly(routeKind)

@@ -3047,6 +3047,7 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__t3_worktree_list",
   "mcp__t3-code__t3_project_list",
   "mcp__t3-code__t3_project_read",
+  "mcp__t3-code__t3_handoff_branch_check",
   "mcp__t3-code__t3_thread_search",
   "mcp__t3-code__t3_preview_list",
   "mcp__t3-code__t3_environment_read",
@@ -3270,16 +3271,6 @@ function claudeStopHookFeedback(message: SDKMessage): string | undefined {
       ? content
       : content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
   return text.startsWith(prefix) ? text.slice(prefix.length) : undefined;
-}
-
-/** The CLI repeats an API error as a synthetic reply; the turn's failure already carries it. */
-function isClaudeApiErrorNotice(message: SDKMessage): boolean {
-  return (
-    message.type === "assistant" &&
-    message.parent_tool_use_id === null &&
-    message.message.model === "<synthetic>" &&
-    message.error !== undefined
-  );
 }
 
 /** The CLI confirms a goal change as a synthetic reply; the goal row shows that change instead. */
@@ -9693,16 +9684,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           readonly processExited?: true;
           readonly onlyIfRunningInRun?: RunId | null;
         }) {
-          // Claude reports `completed` when a subagent pauses to wait on its own background
-          // work, then resumes it under the same task id once that work ends.
-          if (
-            input.nativeOutcome?.status === "completed" &&
-            [...(yield* Ref.get(pendingBackgroundTasksByNativeThread)).values()].some((roster) =>
-              [...roster.values()].some((task) => task.parentTaskId === input.taskId),
-            )
-          ) {
-            return;
-          }
           const registeredSubagent = (yield* Ref.get(sessionSubagentsByTaskId)).get(input.taskId);
           const existingSubagent =
             input.onlyIfRunningInRun !== undefined
@@ -14306,7 +14287,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               );
             }
           }
-          if (isClaudeApiErrorNotice(message)) return;
           const assistantText = assistantTextFromSdkMessage(message);
           if (message.type === "assistant" && assistantParentToolUseId === null) {
             context.assistant.lastReply = streamedSnapshotReply;

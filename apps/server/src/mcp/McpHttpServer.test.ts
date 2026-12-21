@@ -1089,7 +1089,7 @@ it.effect("admits provider and OAuth client credentials and points only clients 
       );
       expect((yield* call(clientToken)).status).toBe(200);
       expect(seen.map((scope) => scope.requestNamespace)).toEqual([
-        providerIssued.config.providerSessionId,
+        `thread:${providerIssued.config.threadId}`,
         "client:session-1",
       ]);
 

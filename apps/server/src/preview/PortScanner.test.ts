@@ -1239,7 +1239,7 @@ effectIt.effect(
             run: (input) =>
               Effect.succeed(
                 processOutput(
-                  input.command === "lsof"
+                  isLsofProbe(input)
                     ? `p4242\ncnode\nn*:${port}\np4243\ncnode\nn*:${port + 1}\np4244\ncnode\nn*:${port + 2}\n`
                     : input.args
                         .at(-1)!
@@ -1260,13 +1260,15 @@ effectIt.effect(
 
     return Effect.gen(function* () {
       const scanner = yield* PortScanner.PortDiscovery;
-      scanner.trackAgent()();
+      scanner.trackAgent();
       yield* scanner.retain;
       const first = yield* scanner.scan();
       // Backgrounded with `nohup … &`: the shell that led its process group (4299) has exited.
       rows["4300"] =
         `4300 4200 4299 node next dev PATH=/usr/bin ${PortScanner.AGENT_THREAD_ENV}=thread-a`;
       expect.soft(first).toEqual([]);
+      yield* scanner.scan();
+      yield* TestClock.adjust(Duration.seconds(3));
       expect(yield* scanner.scan()).toMatchObject([{ pid: 4242, agent: { threadId: "thread-a" } }]);
     }).pipe(Effect.scoped, Effect.provide(layer));
   },

@@ -2505,7 +2505,16 @@ it.effect.each([
         }
       }
       for (const command of networkCommands.slice(-2)) {
-        assert.equal(command.options.env?.GIT_SSH_COMMAND, scenario.inherited?.[0]);
+        const inherited = scenario.inherited?.[0];
+        // Background fetch turns on OpenSSH debug so a hung key approval can be detected.
+        const verboseFetch =
+          command.args.includes("fetch") &&
+          scenario.legacy === undefined &&
+          (inherited === undefined || /^(?:\S*[\\/])?ssh(?:\.exe)?$/i.test(inherited.trim()));
+        assert.equal(
+          command.options.env?.GIT_SSH_COMMAND,
+          verboseFetch ? `${inherited ?? "ssh"} -v` : inherited,
+        );
         assert.equal(command.options.env?.GIT_SSH_VARIANT, scenario.inherited?.[1]);
       }
     }),
@@ -8811,8 +8820,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             Effect.gen(function* () {
               if (
                 ChildProcess.isStandardCommand(command) &&
-                command.args[0] === "submodule" &&
-                command.args[1] === "update"
+                command.args.includes("submodule") &&
+                command.args.includes("update")
               ) {
                 yield* Deferred.succeed(updateStarted, undefined);
                 yield* Deferred.await(releaseUpdate);

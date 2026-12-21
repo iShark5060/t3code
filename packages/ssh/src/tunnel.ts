@@ -723,13 +723,20 @@ const REMOTE_MANAGED_SERVER_RUNNING_SCRIPT = `pid_ours() {
 }
 managed_server_running() {
   pid_ours "$1" || return 1
-  if MANAGED_ARGS="$(ps -ww -o args= -p "$1" 2>/dev/null)"; then
-    case "$MANAGED_ARGS" in
-      *" serve --host 127.0.0.1 --port "[0-9]*) return 0 ;;
-    esac
-    return 1
+  if ! MANAGED_ARGS="$(ps -ww -o args= -p "$1" 2>/dev/null)"; then
+    # A ps that fails for this HOME still leaves the command line in /proc.
+    if [ -r "/proc/$1/cmdline" ]; then
+      MANAGED_ARGS="$(tr '\\0' ' ' < "/proc/$1/cmdline" 2>/dev/null || true)"
+    elif ! ps -ww -o args= -p "$$" >/dev/null 2>&1; then
+      return 0
+    else
+      return 1
+    fi
   fi
-  ! ps -ww -o args= -p "$$" >/dev/null 2>&1
+  case "$MANAGED_ARGS" in
+    *" serve --host 127.0.0.1 --port "[0-9]*) return 0 ;;
+  esac
+  return 1
 }`;
 
 // NFS-shared homes can link ~/.t3 to a directory that does not exist yet, and

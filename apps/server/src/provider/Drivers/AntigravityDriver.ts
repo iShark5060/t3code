@@ -1434,9 +1434,6 @@ export const AntigravityDriver: ProviderDriver<
       invalidateCaches: installation.invalidateUpdateCheck,
       refreshModels,
     } satisfies ProviderInstance;
-    if (enabled && authConfigIssue === null) {
-      yield* refreshModels().pipe(Effect.ignore, Effect.forkScoped);
-    }
     return instance;
   }),
 };

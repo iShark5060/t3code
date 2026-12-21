@@ -2000,27 +2000,8 @@ const make = Effect.gen(function* () {
   ) {
     // Read again under the lease: another add or remove may have changed the folder.
     const found = initialFound === null ? null : yield* store.findContaining(target);
-    const inRepository =
-      found !== null &&
-      found.repositories.some((repository) =>
-        isWithinRoot(path, target, path.resolve(repository.worktreePath)),
-      );
-    const sharedRepository =
-      inRepository &&
-      found !== null &&
-      (yield* projections
-        .getThreadWorktreePaths({ includeArchived: true })
-        .pipe(Effect.mapError(fail("remove", "Could not read the threads' folders")))).some(
-        (binding) => {
-          const bound = path.resolve(binding.worktreePath);
-          return bound !== target && isWithinRoot(path, bound, found.root);
-        },
-      );
     const taskFolder =
-      found !== null &&
-      (target === found.root || target === found.projectPath || (inRepository && !sharedRepository))
-        ? found
-        : null;
+      found !== null && (target === found.root || target === found.projectPath) ? found : null;
     if (initialFound !== null && found === null && !(yield* exists(target))) return;
     // A project added through a symbolic link into the worktree only matches once resolved.
     const removedPaths = (yield* Effect.forEach(

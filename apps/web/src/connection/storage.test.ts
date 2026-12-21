@@ -173,6 +173,13 @@ describe("IndexedDB connection recovery", () => {
                   stored.set(key, value);
                   tx.dispatchEvent(new Event("complete"));
                 }),
+              index: () => ({
+                openKeyCursor: () =>
+                  request((req) => {
+                    req.result = null;
+                    req.dispatchEvent(new Event("success"));
+                  }),
+              }),
             }),
           });
           return tx;

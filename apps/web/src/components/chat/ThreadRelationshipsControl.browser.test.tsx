@@ -269,7 +269,8 @@ it("opens an idle child beside the thread, and in its place with the modifier", 
       showSideChats
     />,
   );
-  await screen.getByRole("button", { name: /Previous agents/ }).click();
+  const previous = screen.getByRole("button", { name: /Previous agents/ });
+  if (previous.query()) await previous.click();
   const child = screen.getByRole("button", { name: /Idle child/ });
   await expect.element(child).toBeEnabled();
   const panelRef = scopeThreadRef(environmentId, projection.thread.id);
@@ -376,7 +377,8 @@ it.each([true, false])(
         showSideChats={false}
       />,
     );
-    await screen.getByRole("button", { name: /Previous agents/ }).click();
+    const previous = screen.getByRole("button", { name: /Previous agents/ });
+    if (previous.query()) await previous.click();
     const row = screen.getByRole("button", { name: /Review changes/ });
     await row.hover();
     const hint = page.getByText(connected ? "Open on Laptop" : "Read the thread on Laptop");

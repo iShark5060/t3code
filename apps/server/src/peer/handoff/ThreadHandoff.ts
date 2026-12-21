@@ -1212,10 +1212,25 @@ const make = Effect.gen(function* () {
           Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot),
           Effect.orElseSucceed(() => undefined),
         ));
-      if (cwd !== undefined && projectId !== undefined) {
-        yield* checkRemoteBranch(scopeFor(thread), input.environmentId, projectId, cwd);
-      }
       const handoffId = (yield* random.uuidV4()).replaceAll("-", "");
+      if (cwd !== undefined && projectId !== undefined) {
+        yield* checkRemoteBranch(scopeFor(thread), input.environmentId, projectId, cwd).pipe(
+          Effect.tapError((error) =>
+            setHandoff(
+              input.threadId,
+              current,
+              {
+                state: "failed",
+                handoffId,
+                environmentId: input.environmentId,
+                label: link.label,
+                lastError: error.message,
+              },
+              "failed",
+            ),
+          ),
+        );
+      }
       const busy = records.runs.some((run) =>
         ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES.some((status) => status === run.status),
       );

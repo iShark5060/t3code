@@ -2169,7 +2169,7 @@ export const layerWithOptions = (
             undefined,
             entry.requestIdleRelease,
           );
-        }).pipe(Effect.uninterruptible, Effect.forkIn(layerScope, { startImmediately: true }));
+        }).pipe(Effect.forkIn(layerScope, { startImmediately: true }));
       });
 
       const scheduleIdleRelease = (providerSessionId: ProviderSessionId) =>

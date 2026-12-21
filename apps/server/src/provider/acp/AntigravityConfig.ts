@@ -63,7 +63,7 @@ export function antigravityThinkingConfig(
 // ACP advertises promptCapabilities.audio for the harness, but agy only accepts audio on Gemini models.
 export function antigravityModelSupportsAudioInput(model: string | null | undefined): boolean {
   const normalized = model?.trim().toLowerCase();
-  return normalized !== undefined && normalized.startsWith("gemini-");
+  return normalized === undefined || normalized === "" || normalized.startsWith("gemini-");
 }
 
 /**

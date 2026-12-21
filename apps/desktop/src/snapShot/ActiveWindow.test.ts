@@ -43,7 +43,7 @@ function macLookup(
       path: "/Applications/Editor.app",
       bundleId: "com.example.editor",
     },
-    windows: windows.map((window) => ({ ...window, alpha: window.alpha ?? 1 })),
+    windows: windows.map((window) => ({ ...window, processId: 123, alpha: window.alpha ?? 1 })),
   });
 }
 

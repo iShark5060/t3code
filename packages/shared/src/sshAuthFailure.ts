@@ -5,7 +5,7 @@ export function isSshAuthFailure(error: unknown): boolean {
     /permission denied \((?:publickey|password|keyboard-interactive|hostbased|gssapi-keyex|gssapi-with-mic)[^)]*\)/u.test(
       normalized,
     ) ||
-    /authentication failed/u.test(normalized) ||
+    /\bauthentication failed\b/u.test(normalized) ||
     /too many authentication failures/u.test(normalized)
   );
 }

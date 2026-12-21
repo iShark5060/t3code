@@ -386,8 +386,17 @@ const findLocalImages = (html: string) => {
     if (!span) return [];
     const [start, end] = span;
     const rawPath = html.slice(start, end);
-    while (context && context.index + context[0].length <= start) context = contexts.next().value;
-    if (!context || start < context.index) return [];
+    let textStart = 0;
+    while (context && context.index + context[0].length <= start) {
+      textStart = context.index + context[0].length;
+      context = contexts.next().value;
+    }
+    if (!context || start < context.index) {
+      // A paragraph whose only content is a quoted absolute image path is a local image reference.
+      const textNode = html.slice(textStart, context?.index ?? html.length).trim();
+      if (textNode !== match[0]) return [];
+      return [{ start, end, path: rawPath }];
+    }
     const [source, , rawText] = context;
     const path =
       !rawText && isStartTag(source) && end <= context.index + source.length

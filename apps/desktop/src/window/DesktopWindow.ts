@@ -742,7 +742,11 @@ export const make = Effect.gen(function* () {
           menuTemplate.push({ type: "separator" });
         }
 
-        if (Option.isSome(ElectronShell.parseSafeExternalUrl(params.linkURL))) {
+        const mailtoAddress = parseMailtoAddress(params.linkURL);
+        if (
+          Option.isSome(ElectronShell.parseSafeExternalUrl(params.linkURL)) &&
+          Option.isNone(mailtoAddress)
+        ) {
           menuTemplate.push(
             {
               label: m(msg("Copy Link")),
@@ -754,7 +758,6 @@ export const make = Effect.gen(function* () {
           );
         }
 
-        const mailtoAddress = parseMailtoAddress(params.linkURL);
         if (Option.isSome(mailtoAddress)) {
           menuTemplate.push(
             {

@@ -3138,6 +3138,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
                   ],
                 },
                 labels: {
+                  pageInfo: { hasNextPage: false },
                   nodes: [{ name: "bug", color: "ff0000", description: "Something is broken" }],
                 },
                 commits: {

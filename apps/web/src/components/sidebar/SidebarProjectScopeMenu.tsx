@@ -352,12 +352,8 @@ export function SidebarProjectScopeMenu({
               toggleProjectGroupPin(project);
               return;
             }
-            if (
-              event.key === "Enter" &&
-              !event.shiftKey &&
-              !event.altKey &&
-              isPlatformModKey(event)
-            ) {
+            if (event.ctrlKey || event.altKey || event.metaKey) return;
+            if (event.shiftKey && event.key === "Enter") {
               if (!project) return;
               event.preventDefault();
               onToggleProjectScopeKey(project.projectKey);

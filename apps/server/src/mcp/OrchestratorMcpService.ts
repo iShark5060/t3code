@@ -1209,10 +1209,7 @@ function threadDetail(
     createdBy: projection.thread.createdBy,
     creationSource: projection.thread.creationSource,
     status: threadStatus(shell),
-    latestRunId:
-      projection.runs
-        .filter((run) => !(run.status === "queued" && run.queueHeld === true))
-        .toSorted((left, right) => right.ordinal - left.ordinal)[0]?.id ?? shell.latestRunId,
+    latestRunId: shell.latestRunId,
     activeRunId: detailActiveRunId(shell, projection),
     ...(projection.runs.some((run) => run.status === "queued" && run.queueHeld === true)
       ? { queueHeld: true }
@@ -3721,7 +3718,31 @@ const make = Effect.gen(function* () {
         return yield* remoteDelegation.cancel(scope, remoteTask, input);
       }
       const key = yield* requestKey(input.clientRequestId);
-      // Stopping only reduces activity, so it goes through whatever modes the child now runs in.
+      const parentProjection = yield* loadThreadRecords(scope.thread.threadId, []);
+      // Cancelling stops the child and every task under it, each a write to a
+      // thread its user may have raised above the parent's modes since it was
+      // delegated. All of them are checked before anything is stopped.
+      const assertStoppable = Effect.fn("OrchestratorMcpService.assertStoppable")(function* (
+        threadId: ThreadId,
+      ): Effect.fn.Return<void, OrchestratorMcpFailure> {
+        const shell = yield* threadManagement
+          .getThreadShell(threadId)
+          .pipe(Effect.mapError(threadManagementFailure));
+        if (shell !== null && shell.deletedAt === null) {
+          yield* resolveRuntimeMode(parentProjection.thread.runtimeMode, shell.runtimeMode);
+          yield* resolveInteractionMode(
+            parentProjection.thread.interactionMode,
+            shell.interactionMode,
+          );
+        }
+        const childThreadIds = yield* threadManagement
+          .listAppOwnedChildThreadIds(threadId)
+          .pipe(Effect.mapError(threadManagementFailure));
+        for (const childThreadId of childThreadIds) {
+          yield* assertStoppable(childThreadId);
+        }
+      });
+      yield* assertStoppable(childThreadId);
       const parentTask = (yield* loadTasks(scope.thread.threadId, [input.taskId])).find(
         (task) => task.id === input.taskId && task.origin === "app_owned",
       );
@@ -4508,9 +4529,9 @@ const make = Effect.gen(function* () {
       } satisfies OrchestratorMcpThreadWaitResult;
     }),
     interruptThread: Effect.fn("OrchestratorMcpService.interruptThread")(function* (scope, input) {
-      const { parent, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
+      const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
-      // Interrupting only reduces activity, so it goes through whatever modes the thread runs in.
+      yield* assertTargetWithinLimits(limits, target.thread, scope.client);
       const key = yield* requestKey(input.clientRequestId);
       // A peer from before `stop` drops it when decoding, so it interrupts
       // the run instead, as this call did then.
@@ -4529,11 +4550,13 @@ const make = Effect.gen(function* () {
               ),
             ),
           );
+        const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
         const stopped = yield* Effect.gen(function* () {
           const stopped = yield* threadManagement.dispatch({
             type: "thread.stop",
             commandId,
             threadId: input.threadId,
+            // Descendants are stopped below, under the same mode limit, not by the orchestrator.
             stopDelegatedTasks: false,
             reason,
           });
@@ -4544,7 +4567,23 @@ const make = Effect.gen(function* () {
             reason,
           });
           return stopped;
-        }).pipe(Effect.catch(stopFailed));
+        }).pipe(
+          Effect.provideService(DispatchModeLimit, { ...limits, refused }),
+          Effect.catch((error) =>
+            Effect.flatMap(Ref.get(refused), (refusal) =>
+              refusal === undefined
+                ? stopFailed(error)
+                : Effect.fail(
+                    failure(
+                      refusal.mode === "runtime"
+                        ? "runtime_mode_escalation_denied"
+                        : "interaction_mode_escalation_denied",
+                      `Thread ${refusal.threadId} now runs in ${refusal.runtimeMode}/${refusal.interactionMode} mode, above this caller's.`,
+                    ),
+                  ),
+            ),
+          ),
+        );
         // The run this stop interrupted, from its own events, so a retry
         // reports the same run even if another has started since. Stop also
         // holds queued runs and marks runs it could not interrupt, with no

@@ -1256,8 +1256,7 @@ const make = Effect.gen(function* () {
                 number: entry.target.number,
                 url: entry.target.url,
               };
-              const project = entry.project ?? entry.callerProject;
-              if (project === undefined) {
+              if (entry.project === undefined) {
                 return {
                   ...identity,
                   outcome: "failed" as const,
@@ -1266,6 +1265,7 @@ const make = Effect.gen(function* () {
                   }).message,
                 };
               }
+              const project = entry.project;
               return yield* reviewGuides.generate(guideReference(project, entry.target)).pipe(
                 Effect.map((result) => ({
                   ...identity,

@@ -45,7 +45,7 @@ import {
   shouldRefreshCodexProviderOnInterval,
   withCodexAppServerClient,
 } from "../CodexProvider.ts";
-import { consumeCodexLaunchArgsOverride, resolveCodexLaunchArgs } from "../codexLaunchArgs.ts";
+import { consumeCodexLaunchArgsOverride } from "../codexLaunchArgs.ts";
 import {
   watchDirectoryEntry,
   watchDirectoryReplacements,
@@ -246,7 +246,7 @@ export const CodexDriver: ProviderDriver<
         : config;
     const homeLayout = yield* resolveCodexHomeLayout({
       ...homeConfig,
-      launchArgs: resolveCodexLaunchArgs(homeConfig.launchArgs, instanceEnv),
+      launchArgs,
     });
     const processEnv = withCodexSqliteHome(homeLayout, instanceEnv);
     let login = { changed: Deferred.makeUnsafe<void>(), account: "" };
@@ -414,7 +414,7 @@ export const CodexDriver: ProviderDriver<
       launch: {
         binaryPath: effectiveConfig.binaryPath,
         homePath: effectiveConfig.homePath,
-        launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
+        launchArgs: launchArgs,
         environment: processEnv,
       },
       onChanged: codexHelper.invalidateAll.pipe(
@@ -438,7 +438,7 @@ export const CodexDriver: ProviderDriver<
             probeSkills({
               binaryPath: effectiveConfig.binaryPath,
               homePath: effectiveConfig.homePath,
-              launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
+              launchArgs: launchArgs,
               cwd,
               environment: processEnv,
             }).pipe(
@@ -472,7 +472,7 @@ export const CodexDriver: ProviderDriver<
             const { client } = yield* withCodexAppServerClient({
               binaryPath: effectiveConfig.binaryPath,
               homePath: effectiveConfig.homePath,
-              launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
+              launchArgs: launchArgs,
               cwd: process.cwd(),
               environment: processEnv,
             });

@@ -316,7 +316,7 @@ export function secretRequestAnswerInput(
   }
   const entries: Array<readonly [string, string]> = [];
   for (const input of secretRequestInputs(item)) {
-    const value = secretRequestValue(answer.values, input.key);
+    const value = secretRequestValue(answer.values, input.key).trim();
     if (value.length > 0) entries.push([input.key, value]);
     else if (!input.optional) return null;
   }

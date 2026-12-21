@@ -1066,6 +1066,9 @@ const make = Effect.gen(function* () {
         return { lender, served, resolved };
       };
       if (standalone === null) {
+        if (portIsExact && onAuthority.length === 0) {
+          return yield* new IssueUnavailableError({ reason: "tracker-unsupported" });
+        }
         const found = serve(onTracker);
         if (
           found !== null &&

@@ -1054,6 +1054,7 @@ it.effect.each([
 );
 
 it.effect("drops Linux accessibility context when post-read window verification fails", () => {
+  vi.stubEnv("XDG_SESSION_TYPE", "wayland");
   vi.stubEnv("XDG_CURRENT_DESKTOP", "Hyprland");
   const window = {
     title: "Editor",

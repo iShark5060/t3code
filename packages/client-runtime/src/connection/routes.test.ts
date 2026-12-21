@@ -235,8 +235,8 @@ describe("learned routes", () => {
       allowInsecure: true,
     });
     expect(ids(routes)).toEqual([
-      `learned:${ENVIRONMENT_ID}:http://100.101.102.103:3773@public`,
       `learned:${ENVIRONMENT_ID}:https://desk.tail1234.ts.net@public`,
+      `learned:${ENVIRONMENT_ID}:http://100.101.102.103:3773@public`,
       "public",
       "relay",
     ]);

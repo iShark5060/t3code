@@ -11037,6 +11037,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* Ref.set(runtimeRestartRequired, false);
             yield* reportStartupPhase(undefined);
             yield* Ref.set(activeSessionId, candidate.sessionId);
+            yield* Ref.set(hydratedSessionId, candidate.sessionId);
             yield* Ref.set(resumedSessionAwaitingFirstPrompt, null);
             yield* setActiveSessionSetup(candidate);
             yield* Ref.set(activeSelection, null);
@@ -11123,17 +11124,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           started = yield* startAcpRuntime(input.threadId);
         }
         yield* Ref.set(activeSessionId, started.sessionId);
+        const resumedWithoutHistory =
+          Result.isSuccess(initialStart) &&
+          input.initialNativeThreadId !== undefined &&
+          started.sessionId === input.initialNativeThreadId &&
+          started.initializeResult.agentCapabilities?.sessionCapabilities?.resume != null &&
+          (flavor.preferResumeSession === true ||
+            started.initializeResult.agentCapabilities?.loadSession !== true);
         yield* Ref.set(
           resumedSessionAwaitingFirstPrompt,
-          Result.isSuccess(initialStart) &&
-            input.initialNativeThreadId !== undefined &&
-            started.sessionId === input.initialNativeThreadId &&
-            started.initializeResult.agentCapabilities?.sessionCapabilities?.resume != null &&
-            (flavor.preferResumeSession === true ||
-              started.initializeResult.agentCapabilities?.loadSession !== true)
-            ? started.sessionId
-            : null,
+          resumedWithoutHistory ? started.sessionId : null,
         );
+        yield* Ref.set(hydratedSessionId, resumedWithoutHistory ? null : started.sessionId);
         yield* Ref.set(loadingSessionId, null);
         yield* setActiveSessionSetup(started);
         rememberTerminalEnvironment(
