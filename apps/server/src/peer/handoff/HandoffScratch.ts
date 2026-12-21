@@ -1,3 +1,6 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- tar 8 create/extract require a node:fs/promises binding.
+import * as NodeFSP from "node:fs/promises";
+
 import { OrchestratorMcpFailure, ThreadHandoffError } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -90,6 +93,7 @@ export const pack = Effect.fn("HandoffScratch.pack")(
           {
             cwd: folder,
             file: bundlePath,
+            fs: NodeFSP,
             noDirRecurse: true,
             portable: true,
             strict: true,
@@ -142,36 +146,34 @@ export const unpack = Effect.fn("HandoffScratch.unpack")(function* (file: string
   if (archive.byteLength > MAX_HANDOFF_BUNDLE_BYTES || archive[0] !== 0x2e || archive[1] !== 0x2f) {
     return yield* invalid;
   }
-  yield* Effect.callback<void, OrchestratorMcpFailure>((resume) => {
-    const extractor = Tar.extract({
-      cwd,
-      strict: true,
-      preserveOwner: false,
-      keep: true,
-      zstd: false,
-      brotli: false,
-      filter: (name, entry) => {
-        const relative = name.replace(/^\.\//, "").replace(/\/$/, "");
-        if (name === "./" && "type" in entry && entry.type === "Directory") return false;
-        bytes += entry.size;
-        if (
-          !("type" in entry) ||
-          (entry.type !== "File" && entry.type !== "Directory") ||
-          ((entry.mode ?? 0) & 0o7000) !== 0 ||
-          relative.split("/").some(invalidName) ||
-          paths.has(relative) ||
-          paths.size >= MAX_ENTRIES ||
-          bytes > MAX_HANDOFF_BUNDLE_BYTES
-        ) {
-          refused = true;
-        }
-        if (!refused) paths.add(relative);
-        return !refused;
-      },
-    });
-    extractor.on("error", () => resume(Effect.fail(invalid)));
-    extractor.once("close", () => resume(Effect.void));
-    extractor.end(Buffer.from(archive.buffer, archive.byteOffset, archive.byteLength));
+  yield* Effect.tryPromise({
+    try: () =>
+      Tar.extract({
+        cwd,
+        input: archive,
+        fs: NodeFSP,
+        strict: true,
+        preserveOwner: false,
+        keep: true,
+        filter: (name, entry) => {
+          const relative = name.replace(/^\.\//, "").replace(/\/$/, "");
+          if (name === "./" && entry.type === "Directory") return false;
+          bytes += entry.size;
+          if (
+            (entry.type !== "File" && entry.type !== "Directory") ||
+            ((entry.mode ?? 0) & 0o7000) !== 0 ||
+            relative.split("/").some(invalidName) ||
+            paths.has(relative) ||
+            paths.size >= MAX_ENTRIES ||
+            bytes > MAX_HANDOFF_BUNDLE_BYTES
+          ) {
+            refused = true;
+          }
+          if (!refused) paths.add(relative);
+          return !refused;
+        },
+      }),
+    catch: () => invalid,
   });
   if (refused) return yield* invalid;
   // The destination filesystem decides which names collide. Every archived entry must survive.
