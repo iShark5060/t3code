@@ -1,0 +1,48 @@
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 131baebb18b1d5679f66f3bcd589bed144be265a..d91453ddd7710c5feac04d86a457b1e5fc40c3cd 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -1,7 +1,18 @@
+-export { parse } from './parse.js';
+-export { parseOpenStep } from './parse-openstep.js';
++import { parse } from './parse.js';
++import { parseOpenStep } from './parse-openstep.js';
++import { parseBinary } from './parse-binary.js';
++import { build } from './build.js';
++import { buildBinary } from './build-binary.js';
++
++export { parse, parseOpenStep, parseBinary, build, buildBinary };
+ export type { ParseOptions, PlistValue, PlistValueWithBigInt } from './parse.js';
+-export { parseBinary } from './parse-binary.js';
+-export { build } from './build.js';
+-export { buildBinary } from './build-binary.js';
++
++declare const plist: {
++  parse: typeof parse;
++  parseOpenStep: typeof parseOpenStep;
++  parseBinary: typeof parseBinary;
++  build: typeof build;
++  buildBinary: typeof buildBinary;
++};
++export default plist;
+ //# sourceMappingURL=index.d.ts.map
+diff --git a/dist/index.js b/dist/index.js
+index bdcfcacb71b0eacc9c902f37f3c0010af448ca35..b0ee3cc789a4e5aaa9233154c6f4b1a57773eca2 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1,6 +1,10 @@
+-export { parse } from './parse.js';
+-export { parseOpenStep } from './parse-openstep.js';
+-export { parseBinary } from './parse-binary.js';
+-export { build } from './build.js';
+-export { buildBinary } from './build-binary.js';
++import { parse } from './parse.js';
++import { parseOpenStep } from './parse-openstep.js';
++import { parseBinary } from './parse-binary.js';
++import { build } from './build.js';
++import { buildBinary } from './build-binary.js';
++
++export { parse, parseOpenStep, parseBinary, build, buildBinary };
++// Callers written for plist 3 import the module object and call parse/build on it.
++export default { parse, parseOpenStep, parseBinary, build, buildBinary };
+ //# sourceMappingURL=index.js.map
