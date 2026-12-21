@@ -308,7 +308,15 @@ export const makeCloudflaredRelayClient = Effect.fn("cloudflared.make")(function
     timeout: Duration.Input,
   ) {
     return yield* spawner
-      .string(ChildProcess.make(executablePath, ["version"], { stdin: "ignore", stderr: "ignore" }))
+      .string(
+        ChildProcess.make(executablePath, ["version"], {
+          stdin: "ignore",
+          stderr: "ignore",
+          // Go >= 1.24 aborts at startup when a removed GODEBUG setting (e.g. tlskyber=0) is inherited.
+          env: { GODEBUG: undefined },
+          extendEnv: true,
+        }),
+      )
       .pipe(
         Effect.map(parseCloudflaredVersionOutput),
         Effect.timeoutOption(timeout),

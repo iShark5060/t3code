@@ -322,7 +322,10 @@ export type ClaudeCapabilitiesProbe = {
   readonly slashCommands: ReadonlyArray<ServerProviderSlashCommand>;
   readonly models?: ReadonlyArray<ClaudeModelInfo>;
   /** Undefined means get_usage failed; absent windows on success mean no subscription windows, as with API keys. */
-  readonly usage?: Pick<SDKControlGetUsageResponse, "rate_limits_available" | "rate_limits">;
+  readonly usage?: Pick<
+    SDKControlGetUsageResponse,
+    "rate_limits_available" | "rate_limits" | "subscription_type"
+  >;
   readonly usageCheckedAt?: string;
   /** Each settings source's `maxEffortLevel` caps; Claude Code clamps every higher effort. */
   readonly effortCapSources?: ReadonlyArray<ClaudeEffortCapSource>;
@@ -666,6 +669,7 @@ const probeClaudeCapabilities = (
             ? {
                 rate_limits_available: usageResult.success.rate_limits_available,
                 rate_limits: usageResult.success.rate_limits,
+                subscription_type: usageResult.success.subscription_type,
               }
             : undefined;
         const settings =
@@ -990,7 +994,16 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
           checkedAt: usageCheckedAt,
           tokenSource: capabilities.tokenSource,
         }).limits;
+  // Claude Code reports the shared config's account, not this login's, so Limits keys it by instance.
+  const separateLogin = Boolean(
+    (yield* makeClaudeEnvironment(
+      claudeSettings,
+      resolvedEnvironment,
+    )).CLAUDE_SECURESTORAGE_CONFIG_DIR?.trim(),
+  );
+  // Reset credits read the shared config's token, which belongs to a different login.
   const resetCredits =
+    !separateLogin &&
     resolveResetCredits &&
     capabilities.subscriptionType &&
     !usageLimits.unavailable &&
@@ -1011,8 +1024,10 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
       status: "ready",
       auth: {
         status: "authenticated",
-        ...(capabilities.email ? { email: capabilities.email } : {}),
-        ...(capabilities.workspaceId ? { workspaceId: capabilities.workspaceId } : {}),
+        ...(capabilities.email && !separateLogin ? { email: capabilities.email } : {}),
+        ...(capabilities.workspaceId && !separateLogin
+          ? { workspaceId: capabilities.workspaceId }
+          : {}),
         ...(authMetadata ? authMetadata : {}),
       },
       ...(versionUpgradeMessage ? { message: versionUpgradeMessage } : {}),

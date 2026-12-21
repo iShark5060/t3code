@@ -82,6 +82,9 @@ const QUOTA_EXHAUSTED = /\breason"?\s*:\s*"?QUOTA_EXHAUSTED\b/;
 // history, so every later prompt to that session fails the same way.
 const INVALID_THINKING_SIGNATURE =
   /\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)/;
+// The runtime stores a failed context-summarization step and replays it on every later
+// prompt to that session, whatever first made it fail.
+const FAILED_CHECKPOINT = /\bcontext summarization: checkpoint step \d+ failed\b/;
 // The harness refuses a history whose inline media outgrew its request budget, before any model
 // call. The media sits in the native history, so every later prompt fails the same way.
 const INLINE_MEDIA_BUDGET_EXCEEDED = /\bmediaresolve: request inline media budget exceeded\b/;
@@ -307,8 +310,24 @@ function turnFailure(
   const text = utf8.decode(payload);
   const errorDetails = statusText(payload, text);
   const apiError = API_ERROR.exec(text) ?? statusError(errorDetails);
+  const failedCheckpoint = FAILED_CHECKPOINT.test(text);
   const reusable = (failure: OrchestrationV2ProviderFailure) =>
-    ({ failure, threadDisposition: "reusable" }) as const;
+    failedCheckpoint
+      ? {
+          // A quota failure keeps its reset time so usage-limit recovery can resume the thread.
+          failure:
+            failure.class === "usage_limit"
+              ? failure
+              : makeProviderFailure({
+                  class: "provider_error",
+                  message:
+                    "Antigravity could not summarize this conversation, so its saved session can no longer continue. The next message starts a fresh Antigravity session with this thread's context.",
+                  code: "CHECKPOINT_FAILED",
+                  retryable: true,
+                }),
+          threadDisposition: "broken" as const,
+        }
+      : ({ failure, threadDisposition: "reusable" } as const);
   if (stopReason === "refusal" || QUOTA_EXHAUSTED.test(text)) {
     return reusable(
       makeProviderFailure({

@@ -270,10 +270,18 @@ function antigravityEnvironment(
   baseEnv: NodeJS.ProcessEnv,
   auth: AntigravityAuthConfig,
 ) {
+  // Application Default Credentials are the selected credential here, not an ambient override.
+  const usesApplicationDefaultCredentials = auth.authMethod === "agent-platform" && !auth.apiKey;
   const environment: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
     // Windows treats environment keys as case-insensitive. Remove aliases too.
-    if (!removedEnvironmentKeys.has(key.toUpperCase())) environment[key] = value;
+    const name = key.toUpperCase();
+    if (
+      !removedEnvironmentKeys.has(name) ||
+      (usesApplicationDefaultCredentials && name === "GOOGLE_APPLICATION_CREDENTIALS")
+    ) {
+      environment[key] = value;
+    }
   }
   const credential =
     auth.authMethod === "gemini-api-key" && auth.apiKey ? { GEMINI_API_KEY: auth.apiKey } : {};

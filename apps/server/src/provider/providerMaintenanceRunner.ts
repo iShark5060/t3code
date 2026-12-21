@@ -19,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -174,6 +175,27 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
                   message: `Failed to run update command ${input.command}: ${cause.message}`,
                   cause,
                 }),
+            ),
+            // Node throws some spawn errors synchronously, such as `spawn UNKNOWN`
+            // when policy blocks the executable; `mapError` cannot catch those.
+            Effect.catchDefect((cause) =>
+              Effect.gen(function* () {
+                const platform = yield* HostProcess.Platform;
+                const code =
+                  Predicate.hasProperty(cause, "code") && typeof cause.code === "string"
+                    ? cause.code
+                    : null;
+                const reason =
+                  platform === "win32" && code === "UNKNOWN"
+                    ? "Windows could not start it (spawn UNKNOWN). Smart App Control or an application control policy may be blocking this executable."
+                    : code
+                      ? `spawn ${code}`
+                      : "the process could not be started";
+                return yield* new ProviderMaintenanceCommandError({
+                  message: `Failed to run update command ${input.command}: ${reason}`,
+                  cause,
+                });
+              }),
             ),
           );
         yield* Effect.addFinalizer(() => child.kill().pipe(Effect.ignore));

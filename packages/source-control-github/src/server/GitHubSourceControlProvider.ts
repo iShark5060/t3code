@@ -329,6 +329,8 @@ export const makeDiscovery = Effect.gen(function* () {
       const host = gitHubApiHostForRemote(context.remoteUrl) ?? url.host;
       // A timeout or keyring failure propagates: the registry does not keep that answer.
       return api.credential(host).pipe(
+        // Most unknown hosts are not GitHub: only this span records a failure, and only a real one.
+        Effect.withTracerEnabled(false),
         Effect.as(true),
         Effect.catchTags({
           GitHubCliMissingError: () => Effect.succeed(false),
