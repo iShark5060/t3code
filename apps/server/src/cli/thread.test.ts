@@ -553,23 +553,22 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           port: 3_773,
         }),
       });
-      yield* Effect.acquireRelease(fs.chmod(stateDir, 0o500), () =>
-        fs.chmod(stateDir, 0o700).pipe(Effect.orDie),
-      );
 
-      // A read-only mount refuses chmod, so startup cannot make the directory writable again.
+      // chmod 0500 still looks writable to root, which is how the Forgejo runner executes tests.
       const error = yield* Effect.flip(
         list.pipe(
           Effect.provideService(FileSystem.FileSystem, {
             ...fs,
-            chmod: (path) =>
-              PlatformError.systemError({
-                _tag: "Unknown",
-                module: "FileSystem",
-                method: "chmod",
-                pathOrDescriptor: String(path),
-                description: "EROFS: read-only file system",
-              }),
+            access: (target, options) =>
+              options?.writable === true && String(target) === stateDir
+                ? PlatformError.systemError({
+                    _tag: "Unknown",
+                    module: "FileSystem",
+                    method: "access",
+                    pathOrDescriptor: String(target),
+                    description: "EROFS: read-only file system",
+                  })
+                : fs.access(target, options),
           }),
         ),
       );
