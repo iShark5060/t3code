@@ -53,7 +53,10 @@ export const isLoopbackHost = (host: string | undefined): boolean => {
  * bridges such as `br0`, `br-lan` or Proxmox's `vmbr0` carry the LAN address.
  */
 const VIRTUAL_INTERFACE =
-  /^(docker|br-[0-9a-f]{12}$|veth|virbr|vmnet|vboxnet|vEthernet|podman|cni|flannel|cali|tunl|kube-ipvs|lxcbr|lxdbr|bridge[1-9]\d\d)/;
+  /^(docker|br-[0-9a-f]{12}$|veth|virbr|vmnet|vboxnet|vEthernet|podman|cni|flannel|cali|tunl|kube-ipvs|lxcbr|lxdbr|bridge[1-9]\d\d)|\* \d+$/;
+
+/** VPN and proxy clients put their tunnels in 198.18.0.0/15 (RFC 2544), which is never a LAN. */
+export const isVpnTunnelAddress = (address: string): boolean => /^198\.1[89]\./.test(address);
 
 // VirtualBox and VMware host-only adapters on Windows. Their names are mutable; Linux bridges can inherit these MACs.
 export const WINDOWS_HOST_ADAPTER_MAC = /^(0a:00:27|00:50:56:c0:00):/i;
@@ -181,6 +184,7 @@ const resolveHeadlessConnectionHost = (
       isIpv4Family(entry.family) &&
       (!privateNetworkOnly ||
         (isPrivateNetworkAddress(entry.address) &&
+          !isVpnTunnelAddress(entry.address) &&
           !(platform === "win32" && WINDOWS_HOST_ADAPTER_MAC.test(entry.mac)))),
   );
   // Proxy TUN adapters use 198.18.0.0/15 for fake-IP routing and link-local addresses do not route
