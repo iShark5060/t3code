@@ -489,12 +489,15 @@ it.effect("the reset fallback refreshes its hub, and a stalled hub cannot hold t
       })),
     };
     let current: ReadonlyArray<UsageLimitSourceSnapshot> = [cached];
-    let refresh: Effect.Effect<void> = Effect.sync(() => {
+    let refresh: UsageLimitSources.UsageLimitSources["Service"]["refresh"] = Effect.sync(() => {
       current = [roomLeft];
+      return current;
     });
     const lookup = UsageLimitSources.UsageLimitResetFallback.pipe(
       Effect.flatMap((fallback) =>
-        fallback.resetAt(ProviderDriverKind.make("claudeAgent"), "http://hub.test", null),
+        fallback.resetAt(ProviderDriverKind.make("claudeAgent"), "http://hub.test", null, {
+          freshOnly: false,
+        }),
       ),
       Effect.provide(
         UsageLimitSources.layerResetFallback.pipe(
@@ -529,7 +532,7 @@ it.effect(
     let pollCount = 0;
     const client = HttpClient.make((request) =>
       Effect.sync(() => {
-        if (new URL(request.url).pathname.endsWith("/auth-files")) {
+        if (new URL(request.url).pathname.endsWith("/v8/management/credentials")) {
           pollCount += 1;
           return HttpClientResponse.fromWeb(
             request,
@@ -711,7 +714,7 @@ it.effect(
     };
     const client = HttpClient.make((request) =>
       Effect.sync(() => {
-        if (new URL(request.url).pathname.endsWith("/auth-files")) {
+        if (new URL(request.url).pathname.endsWith("/v8/management/credentials")) {
           return HttpClientResponse.fromWeb(request, Response.json({ files: [] }));
         }
         return HttpClientResponse.fromWeb(request, Response.json({ status_code: 200, body: "{}" }));
@@ -791,7 +794,7 @@ it.effect(
     };
     const client = HttpClient.make((request) =>
       Effect.sync(() => {
-        if (new URL(request.url).pathname.endsWith("/auth-files")) {
+        if (new URL(request.url).pathname.endsWith("/v8/management/credentials")) {
           pollCount += 1;
           return HttpClientResponse.fromWeb(request, Response.json({ files: [] }));
         }

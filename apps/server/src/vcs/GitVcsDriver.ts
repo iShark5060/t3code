@@ -30,6 +30,7 @@ import {
   type ReviewBranchCommitsInput,
   type ReviewBranchCommitsResult,
   type ReviewDiffPreviewInput,
+  type ReviewFetchBaseInput,
   type ReviewDiffPreviewResult,
   type ReviewDiffFileContentsInput,
   type ReviewDiffFileContentsResult,
@@ -192,6 +193,8 @@ export interface CreateWorktreeOptions {
    * of swapping it in later under index.lock.
    */
   readonly refreshIndexBeforeReturning?: boolean;
+  /** The branch `baseRefName` tracks, when the caller already resolved it against the remotes. */
+  readonly baseBranchName?: string;
 }
 
 export interface GitCommitProgress {
@@ -505,6 +508,8 @@ export class GitVcsDriver extends Context.Service<
     readonly getReviewDiffPreview: (
       input: ReviewDiffPreviewInput,
     ) => Effect.Effect<ReviewDiffPreviewResult, GitCommandError>;
+    /** Fetches the remote of the base a review diff compares against; a local base fetches nothing. */
+    readonly fetchReviewBase: (input: ReviewFetchBaseInput) => Effect.Effect<void, GitCommandError>;
     readonly getReviewDiffFileContents: (
       input: ReviewDiffFileContentsInput,
     ) => Effect.Effect<ReviewDiffFileContentsResult, GitCommandError>;
@@ -1187,6 +1192,21 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     };
   });
 
+  // Git lists submodules from the index, so an index without gitlinks has none. A populated
+  // submodule may still be indexed when .gitmodules is absent from the worktree.
+  const hasGitlinks = (cwd: string) =>
+    execute({
+      operation: "GitVcsDriver.checkpoints.hasGitlinks",
+      cwd,
+      args: ["ls-files", "--format=%(objectmode)", "-z"],
+      outputMode: "truncate",
+    }).pipe(
+      Effect.match({
+        onFailure: () => true,
+        onSuccess: (result) => result.stdoutTruncated || result.stdout.includes("160000\0"),
+      }),
+    );
+
   // $displaypath is relative to cwd, so "../" marks submodules outside a nested workspace.
   const listSubmodules = Effect.fn("GitVcsDriver.listSubmodules")(function* (cwd: string) {
     const result = yield* execute({
@@ -1204,14 +1224,16 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   // Set fsync first: Git 2.36 ignores unknown batch without resetting the method.
   // Batch fully flushes refs and equals fsync on macOS HFS+/APFS and Windows NTFS/ReFS.
   // Keep per-object fsync elsewhere; VcsProcess retries unsupported macOS full flushes with plain fsync.
-  const durableWrite = [
+  const perObjectFsync = [
     "-c",
     "core.fsync=objects,reference",
     "-c",
     "core.fsyncMethod=fsync",
-    ...(hostPlatform === "darwin" || hostPlatform === "win32"
-      ? ["-c", "core.fsyncMethod=batch"]
-      : []),
+  ] as const;
+  const batchFsync = hostPlatform === "darwin" || hostPlatform === "win32";
+  const durableWrite = [
+    ...perObjectFsync,
+    ...(batchFsync ? ["-c", "core.fsyncMethod=batch"] : []),
   ] as const;
 
   // Checkpoints must handle existing paths beyond Windows MAX_PATH, even when
@@ -2014,13 +2036,17 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           ),
         );
 
-        const stageFiles = (exclusions: ReadonlyArray<string>, ignoreErrors = false) =>
+        const stageFiles = (
+          exclusions: ReadonlyArray<string>,
+          ignoreErrors = false,
+          fsync: ReadonlyArray<string> = durableWrite,
+        ) =>
           execute({
             operation,
             cwd: input.cwd,
             args: [
               ...indexConfig,
-              ...durableWrite,
+              ...fsync,
               ...longPaths,
               // safecrlf=true refuses LF files under CRLF conversion; capture them as Git's default does.
               "-c",
@@ -2072,6 +2098,11 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             : undefined;
 
         yield* stageFiles([]).pipe(
+          // Git 2.43-2.56.1 under batch fsync loses a big file's pack when a loose object precedes it.
+          Effect.catchTags({
+            VcsProcessExitError: (error) =>
+              batchFsync ? stageFiles([], false, perObjectFsync) : Effect.fail(error),
+          }),
           Effect.catchTags({
             VcsProcessExitError: (error) =>
               Effect.gen(function* () {
@@ -2184,40 +2215,44 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               );
 
         // Read once: it is both where a branch switch is replayed from and the turn's range.
-        const previousCheckpointRef = input.previousCheckpointRef;
-        const previous =
-          previousCheckpointRef === undefined
-            ? null
-            : yield* execute({
-                operation,
+        const readPrevious = (checkpointRef: string) =>
+          execute({
+            operation,
+            cwd: input.cwd,
+            args: [
+              "-c",
+              "log.showSignature=false",
+              "log",
+              "--no-walk",
+              "--format=%H %T %ct %P%n%B",
+              `${checkpointRef}^{commit}`,
+            ],
+            allowNonZeroExit: true,
+          }).pipe(
+            Effect.map((result) => {
+              if (result.exitCode !== 0) return null;
+              const [commit = "", tree = "", capturedAt = "", head = ""] = result.stdout
+                .slice(0, result.stdout.indexOf("\n"))
+                .split(" ");
+              return commit === "" || tree === ""
+                ? null
+                : { commit, tree, capturedAt, head, message: result.stdout };
+            }),
+            Effect.catch((cause) =>
+              Effect.logWarning("previous checkpoint lookup failed", {
                 cwd: input.cwd,
-                args: [
-                  "-c",
-                  "log.showSignature=false",
-                  "log",
-                  "--no-walk",
-                  "--format=%H %T %ct %P%n%B",
-                  `${previousCheckpointRef}^{commit}`,
-                ],
-                allowNonZeroExit: true,
-              }).pipe(
-                Effect.map((result) => {
-                  if (result.exitCode !== 0) return null;
-                  const [commit = "", tree = "", capturedAt = "", head = ""] = result.stdout
-                    .slice(0, result.stdout.indexOf("\n"))
-                    .split(" ");
-                  return commit === "" || tree === ""
-                    ? null
-                    : { commit, tree, capturedAt, head, message: result.stdout };
-                }),
-                Effect.catch((cause) =>
-                  Effect.logWarning("previous checkpoint lookup failed", {
-                    cwd: input.cwd,
-                    checkpointRef: previousCheckpointRef,
-                    errorTag: cause._tag,
-                  }).pipe(Effect.as(null)),
-                ),
-              );
+                checkpointRef,
+                errorTag: cause._tag,
+              }).pipe(Effect.as(null)),
+            ),
+          );
+        const previous =
+          input.previousCheckpointRef === undefined
+            ? null
+            : ((yield* readPrevious(input.previousCheckpointRef)) ??
+              (input.fallbackPreviousCheckpointRef === undefined
+                ? null
+                : yield* readPrevious(input.fallbackPreviousCheckpointRef)));
 
         // Switching branches rewrites files the turn never wrote, and only HEAD's reflog tells a
         // switch from a reset. The trailer marks where that reflog stood for the next checkpoint.
@@ -2630,6 +2665,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         operation,
         cwd: input.cwd,
         args: ["ls-files", "--cached", `--with-tree=${commitOid}`, "-z", "--", ...scope],
+        maxOutputBytes: 1,
+        outputMode: "truncate",
       });
       const config =
         tracked.stdout.length > 0
@@ -2680,6 +2717,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       // An empty index and checkpoint have nothing for git restore's pathspec to match.
       if (tracked.stdout.length > 0) {
         const restore = [...longPaths, "restore", "--source", commitOid, "--worktree", "--staged"];
+        // Convert line endings with the checkpoint's .gitattributes, not ones a turn left on disk.
+        // Git before 2.41 ignores this and reads them from the index and worktree.
+        const attributeSource = { GIT_ATTR_SOURCE: commitOid };
         // restore leaves skip-worktree paths alone. Outside a sparse checkout every such bit was
         // set by hand and capture recorded the file, so override them all.
         const restoreAll = execute({
@@ -2691,6 +2731,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             "--",
             ...scope,
           ],
+          env: attributeSource,
           onSpawn,
         });
         yield* restoreAll;
@@ -2774,6 +2815,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                 "--pathspec-file-nul",
               ],
               stdin: manual.map((entry) => `:(top,literal)${entry}\0`).join(""),
+              env: attributeSource,
             });
           }
         }
@@ -2839,7 +2881,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
       // A submodule without this ref was not captured, and restoring it to HEAD would lose edits.
       // The root is already restored, so a failing submodule must not hide that from the caller.
-      yield* listSubmodules(input.cwd).pipe(
+      yield* hasGitlinks(input.cwd).pipe(
+        Effect.flatMap((gitlinks) => (gitlinks ? listSubmodules(input.cwd) : Effect.succeed([]))),
         Effect.flatMap((submodules) =>
           Effect.forEach(
             submodules,
@@ -3231,19 +3274,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             );
           }
         }
-        // A populated submodule may still be indexed when .gitmodules is absent from the worktree.
-        const hasGitlinks = yield* execute({
-          operation: "GitVcsDriver.checkpoints.hasGitlinks",
-          cwd: input.cwd,
-          args: ["ls-files", "--format=%(objectmode)", "-z"],
-          outputMode: "truncate",
-        }).pipe(
-          Effect.match({
-            onFailure: () => true,
-            onSuccess: (result) => result.stdoutTruncated || result.stdout.includes("160000\0"),
-          }),
-        );
-        if (!hasGitlinks) return;
+        if (!(yield* hasGitlinks(input.cwd))) return;
         const submodules = yield* listSubmodules(input.cwd).pipe(Effect.orElseSucceed(() => []));
         for (const cwd of submodules) {
           yield* checkpoints.deleteCheckpointRefs({ cwd, checkpointRefs: uniqueRefs });

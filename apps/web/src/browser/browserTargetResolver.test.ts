@@ -10,6 +10,25 @@ vi.mock("~/env", () => env);
 describe("browser target resolver", () => {
   beforeEach(() => readPreparedConnection.mockReset());
 
+  it("opens a fresh Google sign-in without replaying rejection state or arbitrary redirects", async () => {
+    const { systemBrowserPreviewUrl } = await import("./browserTargetResolver");
+    const rejected = "https://accounts.google.com/v3/signin/rejected";
+    const chooser = "https://accounts.google.com/AccountChooser";
+    const destination = "https://www.youtube.com/account?state=private";
+    expect(
+      systemBrowserPreviewUrl(
+        `${rejected}?dsh=private&continue=${encodeURIComponent(destination)}`,
+      ),
+    ).toBe(`${chooser}?continue=https%3A%2F%2Fwww.youtube.com`);
+    expect(
+      systemBrowserPreviewUrl(`${rejected}?continue=https://mail.google.com.evil.example`),
+    ).toBe(chooser);
+    const oauth = "https://accounts.google.com/o/oauth2/v2/auth?state=original";
+    expect(systemBrowserPreviewUrl(oauth)).toBe(oauth);
+    const unrelated = "https://example.org/v3/signin/rejected?state=original";
+    expect(systemBrowserPreviewUrl(unrelated)).toBe(unrelated);
+  });
+
   it("refuses public relay hosts until the authenticated gateway exists", async () => {
     readPreparedConnection.mockReturnValue({ httpBaseUrl: "https://relay.example.com" });
     const { resolveDiscoveredServerUrl } = await import("./browserTargetResolver");
@@ -60,6 +79,27 @@ describe("browser target resolver", () => {
     expect(resolveReachableExternalServerUrl(environmentId, "http://0.0.0.0:8081/config")).toBe(
       "http://localhost:8081/config",
     );
+  });
+
+  it("routes a *.localhost preview to a remote environment but keeps its name on this machine", async () => {
+    const { resolveDiscoveredServerUrl, resolveReachableExternalServerUrl } =
+      await import("./browserTargetResolver");
+    const environmentId = EnvironmentId.make("environment-1");
+    readPreparedConnection.mockReturnValue({ httpBaseUrl: "http://192.168.1.25:3773" });
+    expect(resolveReachableExternalServerUrl(environmentId, "http://app.localhost:1355/")).toBe(
+      "http://192.168.1.25:1355/",
+    );
+    // The environment's own browser resolves the name and needs it for hostname routing.
+    expect(resolveDiscoveredServerUrl(environmentId, "http://app.localhost:1355/")).toBe(
+      "http://app.localhost:1355/",
+    );
+    // Hostname-routing proxies need the preview's own *.localhost name, not the environment's.
+    for (const httpBaseUrl of ["http://t3.localhost:3773", "http://127.0.0.1:3773"]) {
+      readPreparedConnection.mockReturnValue({ httpBaseUrl });
+      expect(resolveReachableExternalServerUrl(environmentId, "http://app.localhost:1355/")).toBe(
+        "http://app.localhost:1355/",
+      );
+    }
   });
 
   it("keeps localhost for servers on the desktop's own WSL or primary backend", async () => {

@@ -19,6 +19,7 @@ import { usePrimaryManagedPolicy } from "../../state/managedPolicy";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   canCheckForUpdate,
+  getDesktopUpdateNotAppliedRetryVersion,
   getArm64IntelBuildWarningDescription,
   getDesktopUpdateActionError,
   getDesktopUpdateButtonTooltip,
@@ -67,13 +68,6 @@ type SidebarUpdatePopoverChangeDetails = Parameters<
 >[1];
 type SidebarUpdatePopoverHandle = ReturnType<typeof PopoverCreateHandle>;
 
-function shouldUseSidebarUpdateReleaseNotesPopover(
-  showUpdateDetails: boolean,
-  state: DesktopUpdateState | null,
-): boolean {
-  return showUpdateDetails && (state?.releaseNotes.length ?? 0) > 0;
-}
-
 function handleSidebarUpdateReleaseNotesPopoverOpenChange(
   _open: boolean,
   details: Pick<SidebarUpdatePopoverChangeDetails, "reason" | "cancel">,
@@ -97,14 +91,17 @@ function resolveSidebarUpdatePresentation({
   run,
   isDownloading,
   showCheckIcon,
+  hasNotAppliedUpdate,
 }: {
   readonly action: ReturnType<typeof resolveDesktopUpdateButtonAction>;
   readonly showsEverything: boolean;
   readonly run: UpdateEverythingRun | null;
   readonly isDownloading: boolean;
   readonly showCheckIcon: boolean;
+  readonly hasNotAppliedUpdate: boolean;
 }) {
   const showUpdateDetails = action !== "none" || showsEverything || run !== null || isDownloading;
+  const flagsNotAppliedUpdate = hasNotAppliedUpdate && !showUpdateDetails;
   const iconStatus: DesktopUpdateStatusIconState = showCheckIcon
     ? "checking"
     : isDownloading
@@ -117,14 +114,15 @@ function resolveSidebarUpdatePresentation({
           ? "everything"
           : action === "install"
             ? "downloaded"
-            : action === "download"
+            : action === "download" || flagsNotAppliedUpdate
               ? "available"
               : "idle";
 
   return {
     iconStatus,
     showUpdateDetails,
-    showUpdateIconState: showUpdateDetails && !showCheckIcon,
+    flagsNotAppliedUpdate,
+    showUpdateIconState: (showUpdateDetails || flagsNotAppliedUpdate) && !showCheckIcon,
   } as const;
 }
 
@@ -340,13 +338,15 @@ function SidebarUpdateControl() {
     isChecking: updateStatus === "checking" || isCheckingProviders,
     prefersReducedMotion,
   });
-  const { iconStatus, showUpdateDetails, showUpdateIconState } = resolveSidebarUpdatePresentation({
-    action,
-    showsEverything: runsEverything,
-    run,
-    isDownloading,
-    showCheckIcon,
-  });
+  const { iconStatus, showUpdateDetails, flagsNotAppliedUpdate, showUpdateIconState } =
+    resolveSidebarUpdatePresentation({
+      action,
+      showsEverything: runsEverything,
+      run,
+      isDownloading,
+      showCheckIcon,
+      hasNotAppliedUpdate: getDesktopUpdateNotAppliedRetryVersion(state) !== null,
+    });
   const idleTooltip =
     !showUpdateDetails && !showCheckIcon
       ? getDesktopUpdateIdleTooltip(state, updatesDenial, messages)
@@ -368,8 +368,11 @@ function SidebarUpdateControl() {
         ? isDesktopUpdateButtonDisabled(state)
         : !canCheckForUpdate(state);
   const isInteractionDisabled = disabled || isActionPending || isRunningEverything;
-  const showReleaseNotesPopover =
-    !isRunningEverything && shouldUseSidebarUpdateReleaseNotesPopover(showUpdateDetails, state);
+  const releaseNotes =
+    showUpdateDetails && state?.releaseNotes.length ? (
+      <SidebarUpdateReleaseNotes shell={window.desktopBridge} state={state} />
+    ) : null;
+  const showReleaseNotesPopover = !isRunningEverything && releaseNotes !== null;
 
   const [releaseNotesOpen, setReleaseNotesOpen] = useState(false);
   const [releaseNotesTriggerFocusVisible, setReleaseNotesTriggerFocusVisible] = useState(false);
@@ -506,6 +509,11 @@ function SidebarUpdateControl() {
           ? [gt`Update T3 Code to ${{ version: manualVersion }} manually on this machine.`]
           : []
       }
+      releaseNotes={
+        localUpdateVersion !== null && state && state.releaseNotes.length > 0 ? (
+          <SidebarUpdateReleaseNotes embedded shell={window.desktopBridge} state={state} />
+        ) : null
+      }
       restarts={everything.restarts}
       checking={providerCheck === "dialog"}
       onConfirm={() => void runEverything()}
@@ -519,7 +527,8 @@ function SidebarUpdateControl() {
     getDesktopUpdateDisabledReason(state, updatesDenial, messages) === null;
 
   let control: ReactNode = null;
-  if (canRetryUpdateCheck || showUpdateDetails || showCheckIcon) {
+  // The relaunch after a failed install has no offer to show, so the button stays to retry it.
+  if (canRetryUpdateCheck || flagsNotAppliedUpdate || showUpdateDetails || showCheckIcon) {
     const statusIcon = (
       <DesktopUpdateStatusIcon
         key={showCheckIcon ? checkAnimationKey : iconStatus}
@@ -546,6 +555,7 @@ function SidebarUpdateControl() {
             run={run}
             current={everything.machines}
             local={local}
+            releaseNotes={local?.status === "downloading" ? releaseNotes : null}
             icon={statusIcon}
             {...(run.localVersion === null &&
             action === "install" &&
@@ -675,7 +685,7 @@ function SidebarUpdateControl() {
                 </TooltipPopup>
               ) : null}
             </Tooltip>
-            {showReleaseNotesPopover && state ? (
+            {showReleaseNotesPopover ? (
               <PopoverPopup
                 align="center"
                 aria-label={gt`Update release notes`}
@@ -692,7 +702,7 @@ function SidebarUpdateControl() {
                 side="top"
                 tooltipStyle
               >
-                <SidebarUpdateReleaseNotes shell={window.desktopBridge} state={state} />
+                {releaseNotes}
               </PopoverPopup>
             ) : null}
           </Popover>

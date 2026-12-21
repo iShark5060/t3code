@@ -42,6 +42,7 @@ import * as PayloadSigner from "../auth/PayloadSigner.ts";
 import {
   attachmentFileExtension,
   createAttachmentId,
+  findReplyImageSnapshot,
   removeAttachmentFiles,
   resolveAttachmentPath,
   resolveAttachmentPathById,
@@ -224,6 +225,7 @@ export class GuestShareService extends Context.Service<
 
 /** A reply a guest's stream sent, with its image sources once a media request parsed them. */
 interface SentReply {
+  readonly threadId: ThreadId;
   readonly text: string;
   sources?: ReadonlyArray<string>;
 }
@@ -574,7 +576,7 @@ const make = Effect.gen(function* () {
       // Only replies with image syntax can show an image. One edited to drop its images stops
       // allowing them.
       if (item.text.includes("![") || /<img/i.test(item.text)) {
-        sentRecord(shareId).replies.set(key, { text: item.text });
+        sentRecord(shareId).replies.set(key, { threadId: item.threadId, text: item.text });
       } else {
         sentImageReplies.get(shareId)?.replies.delete(key);
       }
@@ -886,25 +888,33 @@ const make = Effect.gen(function* () {
       () => import("@t3tools/shared/markdownPipeline"),
     );
     // Each sent reply is parsed once, on the first request that needs it.
-    if (
-      !repliesShowImage(
+    const showing = sent.filter((reply) =>
+      repliesShowImage(
         path,
-        sent,
-        (reply) => (reply.sources ??= chatMarkdownImageSources(reply.text)),
-      )
-    ) {
-      return yield* unavailable;
-    }
-    // The bytes must be the image the name says, as for a guest's own upload.
-    const header = yield* fileSystem.open(path, { flag: "r" }).pipe(
-      Effect.flatMap((file) => file.readAlloc(GUEST_UPLOAD_HEADER_BYTES)),
-      Effect.scoped,
-      Effect.mapError(() => unavailable),
+        [reply],
+        (shown) => (shown.sources ??= chatMarkdownImageSources(shown.text)),
+      ),
     );
-    if (Option.isNone(header) || !matchesImageSignature(mimeType, header.value)) {
-      return yield* unavailable;
-    }
-    return { path, mimeType };
+    if (showing.length === 0) return yield* unavailable;
+    // The bytes must be the image the name says, as for a guest's own upload.
+    const readable = (candidate: string) =>
+      fileSystem.open(candidate, { flag: "r" }).pipe(
+        Effect.flatMap((file) => file.readAlloc(GUEST_UPLOAD_HEADER_BYTES)),
+        Effect.scoped,
+        Effect.map(
+          (header) => Option.isSome(header) && matchesImageSignature(mimeType, header.value),
+        ),
+        Effect.orElseSucceed(() => false),
+      );
+    if (yield* readable(path)) return { path, mimeType };
+    // The file is gone or replaced; the copy kept when the reply was recorded still shows.
+    const snapshot = findReplyImageSnapshot({
+      attachmentsDir,
+      threadIds: showing.map((reply) => reply.threadId),
+      path,
+    });
+    if (snapshot === null || !(yield* readable(snapshot.path))) return yield* unavailable;
+    return { path: snapshot.path, mimeType };
   });
 
   return GuestShareService.of({

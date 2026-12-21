@@ -21,6 +21,7 @@ import {
   isAntigravitySignInRequiredError,
   makeAntigravityStderrHandler,
   makeAntigravityStdoutTransform,
+  antigravityAuthConfigIssue,
   antigravityLoginResponse,
   parseAntigravityAuthorizationUrl,
   prepareAntigravityProfile,
@@ -131,8 +132,16 @@ describe("Antigravity process environment", () => {
       gcpProject: "",
       gcpLocation: "",
     });
-    expect(vertexKey.GOOGLE_API_KEY).toBe("vertex-secret");
+    expect(vertexKey.GOOGLE_API_KEY).toBeUndefined();
     expect(vertexKey.GEMINI_API_KEY).toBeUndefined();
+    expect(
+      antigravityAuthConfigIssue({
+        authMethod: "agent-platform",
+        apiKey: "vertex-secret",
+        gcpProject: "proj",
+        gcpLocation: "global",
+      }),
+    ).not.toBeNull();
 
     const business = spawnFor({
       authMethod: "oauth-business",
@@ -572,6 +581,33 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
   );
 
   it.effect.skipIf(!symlinksSupported)(
+    "replaces a stray file where a skill directory link belongs",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(temporaryDirectory, "home");
+        const profileDirectory = path.join(temporaryDirectory, "profile");
+        const configSkills = path.join(userHome, ".gemini", "config", "skills");
+        const cliSkills = path.join(userHome, ".gemini", "antigravity-cli", "skills");
+        const configLink = path.join(profileDirectory, "config", "skills");
+        const cliLink = path.join(profileDirectory, "antigravity-cli", "skills");
+        yield* fs.makeDirectory(configSkills, { recursive: true });
+        yield* fs.makeDirectory(cliSkills, { recursive: true });
+        yield* fs.makeDirectory(path.dirname(configLink), { recursive: true });
+        yield* fs.makeDirectory(path.dirname(cliLink), { recursive: true });
+        // A Cygwin-style fake symlink, as left by tools without native symlink support.
+        yield* fs.writeFileString(configLink, `!<symlink>\uFEFF${configSkills}\0`);
+        yield* fs.writeFileString(cliLink, "");
+
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(yield* fs.readLink(configLink)).toBe(configSkills);
+        expect(yield* fs.readLink(cliLink)).toBe(cliSkills);
+      }),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
     "links the user's global rule files and never replaces the profile's own",
     () =>
       Effect.gen(function* () {
@@ -754,6 +790,33 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       });
       expect(first).not.toContain("vertex-secret");
 
+      yield* prepareAntigravityProfile({ profileDirectory: temporaryDirectory });
+      expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
+        auth: { type: "oauth-personal" },
+      });
+    }),
+  );
+
+  it.effect("keeps user settings such as permission rules across launches", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+      const profile = yield* prepareAntigravityProfile({ profileDirectory: temporaryDirectory });
+      const settingsPath = path.join(profile.acpDirectory, "settings.json");
+      const permissions = { allow: ["mcp(docs/search)"], deny: ["mcp(mail/send)"] };
+      yield* fs.writeFileString(
+        settingsPath,
+        JSON.stringify({ auth: { type: "stale" }, gcp: { project: "old" }, permissions }),
+      );
+
+      yield* prepareAntigravityProfile({ profileDirectory: temporaryDirectory });
+      expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
+        permissions,
+        auth: { type: "oauth-personal" },
+      });
+
+      yield* fs.writeFileString(settingsPath, "not json");
       yield* prepareAntigravityProfile({ profileDirectory: temporaryDirectory });
       expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
         auth: { type: "oauth-personal" },

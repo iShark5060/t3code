@@ -175,7 +175,11 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   };
   const addDiffSurfaceStable = useStableCallback(addDiffSurface);
   const openChangesFromThreadPanel = () => {
-    addDiffSurface();
+    if (!activeThreadRef || !diffAvailable) return;
+    // The row counts branch changes, so it opens that scope whatever the panel last showed.
+    useDiffPanelStore.getState().selectGitScope(activeThreadRef, "branch");
+    useRightPanelStore.getState().open(activeThreadRef, "diff");
+    onDiffPanelOpen?.();
   };
   const openChangesFromThreadPanelStable = useStableCallback(openChangesFromThreadPanel);
   const addFilesSurface = () => {
@@ -223,7 +227,6 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
             source.kind === "device" ? readLoadedDeviceState(activeThreadRef.environmentId) : null,
         });
       }
-      useRightPanelStore.getState().setMaximized(activeThreadRef, false);
       useRightPanelStore.getState().close(activeThreadRef);
     }
   };

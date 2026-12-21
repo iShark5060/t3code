@@ -12,8 +12,11 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
 import * as Layer from "effect/Layer";
 
 import {
@@ -23,6 +26,7 @@ import {
   MAX_PROVIDER_FAILURE_MESSAGE_LENGTH,
   ContextHandoffBudgetError,
   ContextHandoffBackgroundWorkError,
+  sleepWhileAwake,
 } from "./failure.ts";
 import * as IdAllocator from "./IdAllocator.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -103,6 +107,23 @@ it("does not expose arbitrary cause messages and preserves explicit messages", (
       "Provider connection closed.",
     );
   }
+});
+
+it("tells the user to reinstall a provider that exits on a missing shared library, without its output", () => {
+  const message = makeProviderFailure({
+    cause: {
+      _tag: "CodexAppServerProcessExitedError",
+      code: 127,
+      stderr:
+        "node: error while loading shared libraries: libsimdjson.so.37: cannot open shared object file: No such file or directory",
+    },
+  }).message;
+  assert.include(
+    message,
+    "The provider process exited with code 127. It could not load a system library",
+  );
+  assert.include(message, "Reinstall or update the provider CLI or its runtime");
+  assert.notInclude(message, "libsimdjson");
 });
 
 it("preserves actionable T3 errors wrapped by turn startup", () => {
@@ -301,4 +322,29 @@ it.effect("keys terminal failure items by provider turn across retries and fallb
     assert.equal(firstAttempt.id, ingestorFallback.id);
     assert.equal(firstAttempt.ordinal, 101);
   }).pipe(Effect.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)))),
+);
+
+it.effect("does not count time the host spent suspended toward a stall deadline", () =>
+  TestClock.testClockWith((testClock) =>
+    Effect.gen(function* () {
+      let suspendedMillis = 0;
+      const wallClock: Clock.Clock = {
+        ...testClock,
+        currentTimeMillisUnsafe: () => testClock.currentTimeMillisUnsafe() + suspendedMillis,
+        currentTimeMillis: Effect.sync(() => testClock.currentTimeMillisUnsafe() + suspendedMillis),
+      };
+      const done = yield* Deferred.make<void>();
+      yield* sleepWhileAwake(60_000).pipe(
+        Effect.andThen(Deferred.succeed(done, undefined)),
+        Effect.provideService(Clock.Clock, wallClock),
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* TestClock.adjust(20_000);
+      suspendedMillis = 60 * 60_000;
+      yield* TestClock.adjust(69_000);
+      assert.isFalse(yield* Deferred.isDone(done), "the wait ended at the first wake");
+      yield* TestClock.adjust(1_000);
+      assert.isTrue(yield* Deferred.isDone(done));
+    }),
+  ),
 );

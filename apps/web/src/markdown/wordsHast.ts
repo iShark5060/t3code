@@ -50,7 +50,7 @@ export interface MarkdownExtensions {
   };
   /** A change request's body: root-relative media resolve on its host, and references link. */
   readonly changeRequest?: {
-    readonly repositoryUrl: string;
+    readonly url: string;
     readonly autolinks: ((text: string) => ReadonlyArray<ReferenceAutolink>) | null;
   };
   /** Expand GitHub `:alias:` emoji shortcodes in prose outside code. */
@@ -131,12 +131,17 @@ type RenderOptions = Omit<WordsRenderOptions, "frontmatter">;
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 
-// Browsers can disable WebAssembly (JIT off by policy, CSP); renderToHtml then falls back below.
-try {
-  initWords(new WebAssembly.Module(wordsWasm));
-} catch {}
+let wordsInitAttempted = false;
 
 function renderToHtml(markdown: string, options: RenderOptions, fallback = markdown): Uint8Array {
+  // Compiled on the first render, not at startup. Browsers can disable WebAssembly (JIT off by
+  // policy, CSP); the render below then throws and falls back.
+  if (!wordsInitAttempted) {
+    wordsInitAttempted = true;
+    try {
+      initWords(new WebAssembly.Module(wordsWasm));
+    } catch {}
+  }
   try {
     return wordsRenderToHtml(markdown, options);
   } catch {
@@ -682,11 +687,13 @@ function utf16Offsets(source: string): (byte: number) => number {
 const sourceOf = (node: Element, source: string) =>
   node.position ? source.slice(node.position.start.offset, node.position.end.offset) : "";
 
-const textOf = (node: ElementContent): string =>
+const textOf = (node: ElementContent, math?: ReadonlyMap<string, Element>): string =>
   node.type === "text"
     ? node.value
     : node.type === "element"
-      ? node.children.map(textOf).join("")
+      ? (math?.get(String(node.properties.id)) ?? node).children
+          .map((child) => textOf(child, math))
+          .join("")
       : "";
 
 /** A directive's attributes, as strings; anything else Words would never write reads as none. */
@@ -727,7 +734,7 @@ function codexDirective(node: Element, walk: Walk, inLink: boolean): ElementCont
     };
   }
   if (name === "codex-followup") {
-    if (!attributes.prompt?.trim() || !node.children.map(textOf).join("").trim()) return asText();
+    if (!attributes.prompt?.trim() || !textOf(node, walk.math).trim()) return asText();
     return { type: "element", tagName: "span", properties: {}, children: node.children };
   }
   const template = resolveCodexArtifactTemplate(attributes);
@@ -918,8 +925,11 @@ function transform(node: Root | Element, walk: Walk, inLink: boolean, inCode: bo
     if (child.type !== "element") continue;
     // Words gives what it generates a source position; raw HTML that copies its attributes has none.
     if (child.properties.dataDirective !== undefined && child.position) {
-      children[index] = codexDirective(child, walk, inLink);
-      index--;
+      const isFollowUp = child.properties.dataDirective === "codex-followup";
+      if (isFollowUp) transform(child, walk, inLink, inCode);
+      const rendered = codexDirective(child, walk, inLink);
+      children[index] = rendered;
+      if (!isFollowUp || rendered.type === "text") index--;
       continue;
     }
     const { tagName, properties: props } = child;
@@ -968,7 +978,7 @@ function transform(node: Root | Element, walk: Walk, inLink: boolean, inCode: bo
     } else if (tagName === "img" && typeof props.src === "string") {
       const changeRequest = walk.options.extensions.changeRequest;
       const src = changeRequest
-        ? resolveChangeRequestMediaUrl(props.src, changeRequest.repositoryUrl)
+        ? resolveChangeRequestMediaUrl(props.src, changeRequest.url)
         : props.src;
       props.src = windowsPath(src) ?? normalizeUri(src);
     } else if (tagName === "code" && isElement(node, "pre")) {

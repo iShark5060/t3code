@@ -8,6 +8,8 @@
  */
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 
 interface LogicalFrame {
@@ -342,14 +344,48 @@ function runAgent(): void {
       options: scenarios.map((scenario) => ({ value: scenario.id, name: scenario.name })),
     },
   ];
-  const openSession = (sessionId: string, cwd: unknown) =>
+  const PROGRESS_DIR = NodePath.join(NodeOS.tmpdir(), "t3-dev-replay-sessions");
+  const progressPath = (sessionId: string) =>
+    /^[\w-]+$/.test(sessionId) ? NodePath.join(PROGRESS_DIR, `${sessionId}.json`) : undefined;
+  const readProgress = (sessionId: string) => {
+    const path = progressPath(sessionId);
+    if (path === undefined) return undefined;
+    try {
+      const saved = JSON.parse(NodeFS.readFileSync(path, "utf8")) as {
+        model?: string;
+        promptCount?: number;
+      };
+      if (
+        scenarios.some((scenario) => scenario.id === saved.model) &&
+        typeof saved.promptCount === "number"
+      ) {
+        return { model: saved.model, promptCount: saved.promptCount };
+      }
+    } catch {
+      // A new session or a fresh machine has no saved progress.
+    }
+    return undefined;
+  };
+  const saveProgress = (sessionId: string, progress: { model: string; promptCount: number }) => {
+    const path = progressPath(sessionId);
+    if (path === undefined) return;
+    try {
+      NodeFS.mkdirSync(PROGRESS_DIR, { recursive: true });
+      NodeFS.writeFileSync(path, JSON.stringify(progress));
+    } catch {
+      process.stderr.write("dev replay agent could not save session progress\n");
+    }
+  };
+  const openSession = (sessionId: string, cwd: unknown, restore = false) => {
+    const saved = restore ? readProgress(sessionId) : undefined;
     sessions.set(sessionId, {
       cwd: typeof cwd === "string" ? cwd : process.cwd(),
-      model: defaultScenario.id,
-      promptCount: 0,
+      model: saved?.model ?? defaultScenario.id,
+      promptCount: saved?.promptCount ?? 0,
       cancel: undefined,
       background: new AbortController(),
     });
+  };
   const selectScenario = (sessionId: unknown, scenarioId: unknown) => {
     if (!scenarios.some((scenario) => scenario.id === scenarioId)) {
       throw Object.assign(new Error(`Unknown replay scenario ${String(scenarioId)}`), {
@@ -360,6 +396,7 @@ function runAgent(): void {
     if (session !== undefined && session.model !== scenarioId) {
       session.model = String(scenarioId);
       session.promptCount = 0;
+      saveProgress(String(sessionId), { model: session.model, promptCount: 0 });
     }
   };
 
@@ -390,12 +427,13 @@ function runAgent(): void {
         // Loading after a restart keeps the thread usable; T3 already holds its history.
         const sessionId =
           message.method === "session/new" ? NodeCrypto.randomUUID() : String(params.sessionId);
-        openSession(sessionId, params.cwd);
+        openSession(sessionId, params.cwd, message.method !== "session/new");
+        const model = sessions.get(sessionId)?.model ?? defaultScenario.id;
         const setup = PROTOCOL_V2
-          ? { configOptions: modelConfigOptions(defaultScenario.id) }
+          ? { configOptions: modelConfigOptions(model) }
           : {
               models: {
-                currentModelId: defaultScenario.id,
+                currentModelId: model,
                 availableModels: scenarios.map((scenario) => ({
                   modelId: scenario.id,
                   name: scenario.name,
@@ -419,6 +457,7 @@ function runAgent(): void {
         const turns = loadTurns(session.model);
         const turn = turns[session.promptCount % Math.max(turns.length, 1)];
         session.promptCount += 1;
+        saveProgress(sessionId, { model: session.model, promptCount: session.promptCount });
         const controller = new AbortController();
         session.cancel = () => controller.abort();
         // Random, so a session loaded after a restart cannot reuse earlier rows.

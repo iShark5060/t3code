@@ -72,13 +72,16 @@ function stripRepeatedWorkspacePrefix(relativePath: string, cwd: string): string
   return null;
 }
 
+// A reply's `../` starts from the folder the agent worked in, so only what follows can be searched.
+const withoutParentSegments = (path: string) => path.replace(/^(?:\.\.[\\/]+)+/, "");
+
 /**
  * The project search query that may find a chat file link's real file, or null when the link
  * names its file exactly. Agents often cite paths relative to a package (`cloud/http.ts`).
  */
 export function workspaceLinkLookupQuery(relativePath: string, cwd: string): string | null {
-  const trimmed = relativePath.trim();
-  if (isAbsolutePath(trimmed) || /^(?:\.{1,2}|~)[\\/]/.test(trimmed) || /[\\/]$/.test(trimmed)) {
+  const trimmed = withoutParentSegments(relativePath.trim());
+  if (isAbsolutePath(trimmed) || /^[.~][\\/]/.test(trimmed) || /[\\/]$/.test(trimmed)) {
     return null;
   }
   if (needsWorkspaceBasenameLookup(trimmed)) return trimmed;
@@ -102,11 +105,13 @@ function workspaceQualifiedPathMatches(
   cwd: string,
   entries: ReadonlyArray<WorkspaceEntryCandidate>,
 ): ReadonlyArray<string> {
-  const stripped = stripRepeatedWorkspacePrefix(relativePath, cwd);
+  const stripped = stripRepeatedWorkspacePrefix(withoutParentSegments(relativePath), cwd);
   const strippedMatch =
     stripped === null ? null : pickStrippedWorkspaceMatch(stripped, cwd, entries);
   if (strippedMatch !== null) return [strippedMatch];
-  return suffixMatches(relativePath, entries, (path) => path.replaceAll("\\", "/"));
+  return suffixMatches(withoutParentSegments(relativePath), entries, (path) =>
+    path.replaceAll("\\", "/"),
+  );
 }
 
 function suffixMatches(
@@ -190,7 +195,7 @@ export function pickCaseInsensitiveLinkMatch(
   own: WorkspaceSearch,
   projects: ReadonlyArray<WorkspaceSearch>,
 ): string | null {
-  const target = relativePath.trim();
+  const target = withoutParentSegments(relativePath.trim());
   if (needsWorkspaceBasenameLookup(target)) return null;
   const matchesIn = ({ root, entries }: WorkspaceSearch) =>
     isWindowsAbsolutePath(root)
@@ -231,7 +236,10 @@ export async function findAgentDirectoryMatch(
 }
 
 // A quoted string or a comment is one token, so `cd` inside either is not read as a command.
-const SHELL_TOKEN = /(?<![^\s;&|()])#[^\n]*|"[^"]*"|'[^']*'|[;&|()\n]|[ \t]+|[^\s;&|()"']+/g;
+// Windows drive paths are recognized only as cd operands; other words use shell escapes.
+const SHELL_TOKEN =
+  /(?<![^\s;&|()])#[^\n]*|"[^"]*"|'[^']*'|[;&|()\n]|[ \t]+|(?:\\[\s\S]?|[^\s;&|()"'\\])+/g;
+const WINDOWS_CD_OPERAND = /[a-zA-Z]:\\[^\s;&|()"']*/y;
 const SHELL_NAME = /(?:^|\/)(?:ba|z|da|k|mk|a)?sh$/;
 const CD_OPTION = /^-[LPe@]+$/;
 
@@ -261,7 +269,26 @@ function cdOperands(script: string): Array<string> {
     words = [];
     wordOpen = false;
   };
-  for (const [token] of script.matchAll(SHELL_TOKEN)) {
+  for (let index = 0; index < script.length;) {
+    if (script.startsWith("\\\n", index)) {
+      index += 2;
+      continue;
+    }
+    WINDOWS_CD_OPERAND.lastIndex = index;
+    SHELL_TOKEN.lastIndex = index;
+    const match =
+      (words[0] === "cd" && !wordOpen && words.slice(1).every((word) => CD_OPTION.test(word))
+        ? WINDOWS_CD_OPERAND.exec(script)
+        : null) ?? SHELL_TOKEN.exec(script);
+    if (match === null) break;
+    const [rawToken] = match;
+    index = match.index + rawToken.length;
+    const token = /^['#]/.test(rawToken)
+      ? rawToken
+      : rawToken.replace(/\\([\s\S])/g, (escape, character: string) =>
+          character === "\n" ? "" : escape,
+        );
+    if (token === "") continue;
     // A here-document's body is data, and where it ends is the shell's to say.
     if (!/^["'#]/.test(token) && /(?<!<)<<(?!<)/.test(token)) break;
     if (/^[;&|()\n]/.test(token)) endCommand();

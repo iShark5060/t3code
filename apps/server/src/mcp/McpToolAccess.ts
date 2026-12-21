@@ -236,6 +236,24 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
     () => writingCaller,
   );
 
+const assertTargets = Effect.fn("McpToolAccess.assertTargets")(function* (
+  caller: Caller,
+  threadIds: ReadonlyArray<ThreadId | undefined>,
+  modes: "within-limits" | "any",
+) {
+  for (const threadId of threadIds) {
+    if (threadId === undefined || threadId === caller.scope.thread?.threadId) continue;
+    const target = yield* caller.threads
+      .getThreadShell(threadId)
+      .pipe(Effect.mapError(unavailable));
+    if (target !== null && target.deletedAt === null) {
+      if (modes === "within-limits")
+        yield* assertTargetWithinLimits(caller.limits, target, caller.scope.client);
+      yield* assertSameLink(caller, target);
+    }
+  }
+});
+
 export const writesThreads = <P, A, E, R>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
   handle: (params: P) => Effect.Effect<A, E, R>,
@@ -244,16 +262,7 @@ export const writesThreads = <P, A, E, R>(
     (params: P) =>
       Effect.gen(function* () {
         const caller = yield* writingCaller;
-        for (const threadId of threads(params)) {
-          if (threadId === undefined || threadId === caller.scope.thread?.threadId) continue;
-          const target = yield* caller.threads
-            .getThreadShell(threadId)
-            .pipe(Effect.mapError(unavailable));
-          if (target !== null && target.deletedAt === null) {
-            yield* assertTargetWithinLimits(caller.limits, target, caller.scope.client);
-            yield* assertSameLink(caller, target);
-          }
-        }
+        yield* assertTargets(caller, threads(params), "within-limits");
         // Modes can rise after this check; the orchestrator rechecks under lock and records refusal before handlers wrap errors.
         const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
         return yield* handle(params).pipe(
@@ -266,6 +275,23 @@ export const writesThreads = <P, A, E, R>(
             ),
           ),
         );
+      }),
+    () => writingCaller,
+  );
+
+/**
+ * Stops or interrupts threads. That only reduces their activity, so it goes
+ * through whatever modes they run in, and the orchestrator gets no mode limit.
+ */
+export const stopsThreads = <P, A, E, R>(
+  threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
+  handle: (params: P) => Effect.Effect<A, E, R>,
+) =>
+  declare(
+    (params: P) =>
+      Effect.gen(function* () {
+        yield* assertTargets(yield* writingCaller, threads(params), "any");
+        return yield* handle(params).pipe(Effect.provideService(DispatchModeLimit, undefined));
       }),
     () => writingCaller,
   );
@@ -358,9 +384,17 @@ export const afterForwarding = <P, A, E, R, E2, R2>(
     forwarded,
   );
 
-const fullAccessRequired =
-  "Changing projects or environment settings needs a live full-access/default calling thread or a full-access client.";
 const changesEnvironment = "change projects or environment settings";
+
+/** An outside client is held by its own approval, not a thread, so its refusal names that. */
+const fullAccessRequired = ({ scope: { client }, limits }: Caller) => {
+  if (client === undefined)
+    return "Changing projects or environment settings needs a live full-access/default calling thread or a full-access client.";
+  const below = `below the full access needed to ${changesEnvironment}.`;
+  return client.access !== "full-access"
+    ? `This MCP client (${client.label}) was approved with ${client.access} access, ${below} To allow it, reconnect this client and approve it with Full access, or make the change from a T3 thread running with full access.`
+    : `This MCP client (${client.label}) is limited to ${limits.runtimeMode}/${limits.interactionMode} on this request, ${below}`;
+};
 
 /** Recheck after waits before writing; caller modes may have changed. */
 export const writesEnvironment = <P, A, E, R>(
@@ -383,7 +417,7 @@ export const writesEnvironment = <P, A, E, R>(
         : assertNotLinked(caller, changesEnvironment),
     ),
     Effect.tap((caller) =>
-      assertFullAccessNamingLink(caller, fullAccessRequired, changesEnvironment),
+      assertFullAccessNamingLink(caller, fullAccessRequired(caller), changesEnvironment),
     ),
   );
   return declare(
@@ -391,7 +425,7 @@ export const writesEnvironment = <P, A, E, R>(
     // Linked work never reaches a link at all; that is checked as the call goes.
     () =>
       orchestratingCaller.pipe(
-        Effect.tap((caller) => assertFullAccess(caller, fullAccessRequired)),
+        Effect.tap((caller) => assertFullAccess(caller, fullAccessRequired(caller))),
       ),
   );
 };
@@ -498,8 +532,12 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
+        // The peer trusts `delegatedFrom` from this link, so only RemoteDelegation sets it, never a caller.
+        const { delegatedFrom: _claimed, ...forwardedParams } = params as {
+          delegatedFrom?: unknown;
+        };
         const result = yield* forwarding.value.call(scope, tool, target, {
-          ...params,
+          ...forwardedParams,
           environmentId,
         });
         return forwarded === undefined ? result : yield* forwarded(params, target, result);

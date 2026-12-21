@@ -65,17 +65,25 @@ describe("optimistic user messages", () => {
     ]);
     state = reconcileOptimisticUserMessages(state, threadB, ids());
     state = reconcileOptimisticUserMessages(state, threadA, ids());
-    expect(state).toEqual(emptyOptimisticUserMessages(threadA));
+    expect(state.messages.map((item) => item.id)).toEqual([MessageId.make("a1")]);
   });
 
-  it("drops a late update for a thread the view has left", () => {
-    const state = reconcileOptimisticUserMessages(
+  it("a late update for a thread the view has left applies to that thread's pending sends", () => {
+    let state = reconcileOptimisticUserMessages(
       applyOptimisticUserMessagesAction(emptyOptimisticUserMessages(threadA), threadA, [
         message("a1"),
       ]),
       threadB,
       ids(),
     );
-    expect(applyOptimisticUserMessagesAction(state, threadA, [message("a2")])).toBe(state);
+    state = applyOptimisticUserMessagesAction(state, threadA, (existing) => [
+      ...existing,
+      message("a2"),
+    ]);
+    state = reconcileOptimisticUserMessages(state, threadA, ids());
+    expect(state.messages.map((item) => item.id)).toEqual([
+      MessageId.make("a1"),
+      MessageId.make("a2"),
+    ]);
   });
 });

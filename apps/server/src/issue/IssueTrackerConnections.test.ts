@@ -44,8 +44,8 @@ const readSecrets = Effect.gen(function* () {
 
 describe("IssueTrackerConnections", () => {
   it.effect("keeps each account's key and bindings apart, and no key past its account", () => {
-    const probing = Deferred.makeUnsafe<void>();
-    const released = Deferred.makeUnsafe<void>();
+    let probing = Deferred.makeUnsafe<void>();
+    let released = Deferred.makeUnsafe<void>();
     const tracker: StandaloneIssueTrackerApi = {
       kind: LINEAR,
       capabilities: {
@@ -169,10 +169,101 @@ describe("IssueTrackerConnections", () => {
         ),
       ).toMatchObject({ detail: "This account is not saved on the server." });
 
+      // Disconnecting the first account during a replacement probe rejects the stale write,
+      // and a failed binding clear restores the removed credential.
+      probing = Deferred.makeUnsafe<void>();
+      released = Deferred.makeUnsafe<void>();
+      const replacingPrimary = yield* connections
+        .connect({ tracker: LINEAR, token: "slow" })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(probing);
+      yield* connections.connect({ tracker: LINEAR, token: null });
+      yield* Deferred.succeed(released, undefined);
+      expect(yield* Effect.flip(Fiber.join(replacingPrimary))).toMatchObject({
+        detail: "This account was disconnected while checking the credential.",
+      });
+      expect(yield* readSecrets).toEqual({});
+
+      yield* connections.connect({ tracker: LINEAR, token: "work" });
+      yield* (yield* SqlClient.SqlClient)`DROP TABLE issue_tracker_bindings`;
+      yield* Effect.flip(connections.connect({ tracker: LINEAR, token: null }));
+      expect(yield* readSecrets).toEqual({ "issue-tracker-bGluZWFy-token": "work" });
+
       // An account that cannot be saved takes its new key with it.
       yield* (yield* SqlClient.SqlClient)`DROP TABLE issue_tracker_accounts`;
       yield* Effect.flip(connections.connect({ tracker: LINEAR, token: "home", addAccount: true }));
       expect(Object.keys(yield* readSecrets)).toHaveLength(1);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("does not report a tracker that could not be reached once as a rejected key", () => {
+    let failures = 0;
+    const tracker: StandaloneIssueTrackerApi = {
+      kind: LINEAR,
+      capabilities: {
+        create: true,
+        edit: true,
+        comment: true,
+        labels: true,
+        assignees: true,
+        reactions: false,
+        templates: false,
+        linkedPullRequests: true,
+        events: true,
+        search: true,
+      },
+      standalone: {
+        tracker: LINEAR,
+        displayName: "Linear",
+        host: "linear.app",
+        scopeNoun: "team",
+        credential: { label: "API key", helpUrl: null },
+      },
+      getViewer: unexpectedTrackerCall("getViewer"),
+      listIssues: unexpectedTrackerCall("listIssues"),
+      getIssue: unexpectedTrackerCall("getIssue"),
+      getComments: unexpectedTrackerCall("getComments"),
+      parseIssueUrl: () => null,
+      probeCredential: () =>
+        failures-- > 0
+          ? Effect.fail(
+              new IssueTrackerError({
+                tracker: LINEAR,
+                operation: "viewer",
+                reason: "failed",
+                detail: "Linear could not be reached.",
+              }),
+            )
+          : Effect.succeed({ account: "user-work", scopes: [] }),
+    };
+    const layer = IssueTrackerConnections.layer.pipe(
+      Layer.provideMerge(IssueTrackerBindings.layer),
+      Layer.provideMerge(ServerSecretStore.layer),
+      Layer.provideMerge(
+        Layer.mergeAll(
+          SqlitePersistence.layerMemory,
+          ServerConfig.layerTest(process.cwd(), {
+            prefix: "t3-issue-tracker-unreachable-test-",
+          }),
+          Layer.succeed(
+            IssueTrackerRegistry.IssueTrackerRegistry,
+            IssueTrackerRegistry.fromTrackers([tracker]),
+          ),
+        ),
+      ),
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    return Effect.gen(function* () {
+      const connections = yield* IssueTrackerConnections.IssueTrackerConnections;
+      yield* connections.connect({ tracker: LINEAR, token: "work" });
+      failures = 1;
+      expect((yield* connections.list).trackers).toMatchObject([
+        { tracker: LINEAR, connected: true, account: "user-work" },
+      ]);
+      failures = 2;
+      expect((yield* connections.list).trackers).toMatchObject([
+        { tracker: LINEAR, connected: true, account: null, unverified: true },
+      ]);
     }).pipe(Effect.provide(layer));
   });
 });

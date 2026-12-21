@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { isPublicFaviconHost } from "./hostClassification.ts";
+import {
+  isLocalLoopbackHost,
+  isPrivateNetworkHost,
+  isPublicFaviconHost,
+  isWildcardHost,
+  listensOnLoopback,
+} from "./hostClassification.ts";
 
 describe("isPublicFaviconHost", () => {
   it("treats public hosts as public", () => {
@@ -56,6 +62,46 @@ describe("isPublicFaviconHost", () => {
       "AIR.TAILE8BEA7.TS.NET",
     ]) {
       expect(isPublicFaviconHost(host), host).toBe(false);
+    }
+  });
+});
+
+describe("IPv6 bind host spellings", () => {
+  it("classifies every spelling of the IPv6 wildcard address", () => {
+    for (const host of [
+      "::",
+      "[::]",
+      "::0",
+      "[::0]",
+      "0:0:0:0:0:0:0:0",
+      "::0.0.0.0",
+      "[::0.0.0.0]",
+      "0:0:0:0:0:0:0.0.0.0",
+    ]) {
+      expect({ host, wildcard: isWildcardHost(host) }).toEqual({ host, wildcard: true });
+      expect({ host, loopback: listensOnLoopback(host) }).toEqual({ host, loopback: true });
+      expect({ host, private: isPrivateNetworkHost(host) }).toEqual({ host, private: true });
+    }
+    for (const host of ["::1", "::0.0.0.1", "::0.0.1.0", "::ffff:0.0.0.0"]) {
+      expect(isWildcardHost(host), host).toBe(false);
+    }
+  });
+
+  it("classifies every spelling of the IPv6 loopback address", () => {
+    for (const host of [
+      "::1",
+      "[::1]",
+      "0:0:0:0:0:0:0:1",
+      "::0:1",
+      "::0.0.0.1",
+      "[::0.0.0.1]",
+      "0:0:0:0:0:0:0.0.0.1",
+    ]) {
+      expect({ host, loopback: isLocalLoopbackHost(host) }).toEqual({ host, loopback: true });
+      expect({ host, private: isPrivateNetworkHost(host) }).toEqual({ host, private: true });
+    }
+    for (const host of ["::2", "1::1", "::0.0.0.0", "::0.0.1.1", "::ffff:127.0.0.1"]) {
+      expect(isLocalLoopbackHost(host), host).toBe(false);
     }
   });
 });

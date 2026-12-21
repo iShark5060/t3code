@@ -46,7 +46,9 @@ const agentFixture = Effect.fn("agentFixture")(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-device-agent-start-" });
+  const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-device-agent-start-" });
+  const baseDir = path.join(home, ".t3");
+  yield* fs.makeDirectory(baseDir);
   const hub = {
     running: true,
     spawnFails: false,
@@ -240,6 +242,30 @@ describe("AgentDevice startup", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("names the folder agent-device refused in its start error", () =>
+    Effect.gen(function* () {
+      const { host } = yield* agentFixture(() =>
+        Effect.succeed(
+          processOutput(
+            1,
+            JSON.stringify({
+              success: false,
+              error: {
+                message: "raw command output",
+                details: { reason: "daemon_state_root_unsafe", component: "/srv/team" },
+              },
+            }),
+          ),
+        ),
+      );
+      const error = yield* host.ensureAgentReady(() => Effect.void).pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "AgentDeviceStartError", reason: "state_dir_unsafe" });
+      expect(error.message).toContain("under /srv/team:");
+      expect(error.message).toContain("chmod go-w");
+      expect(error.message).not.toContain("raw command output");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   // regression: #51442 a registration without a start time left the client waiting forever
   it.effect("reports an unproven daemon registration when startup times out on it", () =>
     Effect.gen(function* () {
@@ -259,6 +285,50 @@ describe("AgentDevice startup", () => {
         reason: "daemon_registration_unproven",
       });
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  // agent-device 0.22 exits 1 when a folder above its state directory is group-writable
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "closes the device folder, and the base only when it is the real default ~/.t3",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const writableAtStart = (base: "default" | "custom" | "linked") =>
+          Effect.gen(function* () {
+            const modes: Array<number> = [];
+            let folders: ReadonlyArray<string> = [];
+            const { host, baseDir, stateDir } = yield* agentFixture((stateDir) =>
+              Effect.gen(function* () {
+                for (const dir of folders) modes.push((yield* fs.stat(dir)).mode & 0o022);
+                yield* fs.writeFileString(
+                  `${stateDir}/daemon.json`,
+                  JSON.stringify({ httpPort: 12345, token: "test-token" }),
+                );
+                return processOutput(0);
+              }).pipe(Effect.orDie),
+            );
+            if (base === "linked") {
+              const shared = path.join(path.dirname(baseDir), "shared");
+              yield* fs.rename(baseDir, shared);
+              yield* fs.symlink(shared, baseDir);
+            }
+            folders = [baseDir, path.dirname(stateDir)];
+            yield* Effect.forEach(folders, (dir) => fs.chmod(dir, 0o775));
+            yield* host
+              .ensureAgentReady(() => Effect.void)
+              .pipe(
+                Effect.provideService(
+                  HostProcess.HomeDirectory,
+                  base === "custom" ? "/elsewhere" : path.dirname(baseDir),
+                ),
+              );
+            return modes;
+          });
+        expect(yield* writableAtStart("default")).toEqual([0, 0]);
+        expect(yield* writableAtStart("custom")).toEqual([0o020, 0]);
+        expect(yield* writableAtStart("linked")).toEqual([0o020, 0]);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("starts the hub requiring a session token and keeps the one it prints", () =>
@@ -332,6 +402,28 @@ describe("AgentDevice startup", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
+
+it.effect("gives a standalone adb on PATH an SDK layout for the hub", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-device-standalone-adb-" });
+    yield* fs.makeDirectory(`${home}/bin`);
+    yield* fs.writeFileString(`${home}/bin/adb`, "");
+    const adb = yield* fs.realPath(`${home}/bin/adb`);
+    const { hub } = yield* agentFixture(
+      () => Effect.succeed(processOutput(0)),
+      processOutput(0),
+      undefined,
+      {
+        HOME: home,
+        PATH: `${home}/bin`,
+      },
+    );
+    const androidHome = hub.spawnedEnvironments[0]?.ANDROID_HOME;
+    expect(androidHome).toBeDefined();
+    expect(yield* fs.realPath(`${androidHome}/platform-tools/adb`)).toBe(adb);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 const diagnose = (
   files: ReadonlyArray<string>,

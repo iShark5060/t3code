@@ -173,6 +173,8 @@ export type ClaudeAgentSdkQueryOptions = Omit<
   readonly model: string;
   readonly tools: NonNullable<ClaudeQueryOptions["tools"]>;
   readonly permissionMode: NonNullable<ClaudeQueryOptions["permissionMode"]>;
+  // Read by the SDK at runtime but missing from its Options type.
+  readonly workspaceTrust?: { readonly accepted: true; readonly directory: string };
 } & ClaudeAgentSdkThreadIdentity;
 
 export interface ClaudeAgentSdkQueryOpenInput {
@@ -182,6 +184,8 @@ export interface ClaudeAgentSdkQueryOpenInput {
   readonly options: ClaudeAgentSdkQueryOptions;
   readonly threadId: ThreadId;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
+  /** Real path of the Claude binary, read right before opening. */
+  readonly program?: string;
   /** Reports the step the CLI is on before the turn can start, such as `mcp`; `undefined` ends it. */
   readonly onStartupPhase?: (phase: string | undefined) => Effect.Effect<void>;
 }

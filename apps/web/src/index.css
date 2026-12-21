@@ -1604,6 +1604,19 @@ html[data-theme-id] [data-chat-header] {
   color: var(--contrast-toolbar-foreground);
 }
 
+/* The breadcrumb's text utilities resolve against the canvas palette. On the
+   toolbar they follow its text role, so a theme whose toolbar differs from
+   its canvas keeps the project name and separators readable. */
+html[data-theme-id] [data-chat-header] [data-slot="workspace-breadcrumb"] {
+  --contrast-foreground: var(--contrast-toolbar-foreground);
+  --contrast-muted-foreground: color-mix(
+    in oklab,
+    var(--contrast-toolbar-foreground) 60%,
+    var(--toolbar-background)
+  );
+  --contrast-icon-muted: var(--contrast-muted-foreground);
+}
+
 html[data-theme-id] [data-chat-header] [data-slot="button"],
 html[data-theme-id] [data-chat-header] [data-slot="menu-trigger"],
 html[data-theme-id] [data-chat-header] [data-toolbar-control] {
@@ -1899,6 +1912,11 @@ body {
   overscroll-behavior: none;
 }
 
+/* Chromium applies the root overscroll policy to nested scroll bounce. */
+html.electron {
+  overscroll-behavior-y: contain;
+}
+
 body {
   height: 100%;
   overflow: hidden;
@@ -1924,6 +1942,12 @@ body {
 
 .electron-windows {
   --desktop-window-right-resize-inset: 6px;
+}
+
+/* Keep the native resize area clear, but match the canvas below the title bar. */
+.electron-windows #root {
+  background: linear-gradient(var(--background), var(--background)) right bottom /
+    var(--desktop-window-right-resize-inset) calc(100% - var(--workspace-topbar-height)) no-repeat;
 }
 
 /* App-chrome grain. Baked into each surface's own background (behind
@@ -2206,6 +2230,16 @@ code {
 .chat-markdown [data-leading-whitespace] {
   white-space: pre-wrap;
   user-select: none;
+}
+
+/* Runs of spaces inside a line, such as aligned `=` signs, stay as typed. A line after a <br>
+   starts with the newline pre-wrap shows, so the <br> would add a second break. */
+.chat-markdown.question-option-preview p {
+  white-space: pre-wrap;
+
+  & br {
+    display: none;
+  }
 }
 
 .chat-markdown li + li {
@@ -2541,8 +2575,12 @@ code {
   font-style: normal;
 }
 
+/* Words draws glyphs at font-size 1000 and scales them down through the viewBox. Under a
+   citation's ::highlight, Chromium then drops the ink of glyphs such as 𝜆, 𝛽 and 𝑦;
+   geometricPrecision keeps them. */
 .chat-markdown [data-markdown-math] > svg {
   font-size: 1.21em;
+  text-rendering: geometricPrecision;
 }
 
 /* Formula cells keep their natural width and scroll with the table. */
@@ -2550,11 +2588,30 @@ code {
   max-width: none;
 }
 
-/* Keep overflow discoverable when the edge fade falls between columns. */
+/* Keep ScrollArea.Root from trapping sticky or leaking z-index over sibling fades,
+   and reset composer inset inside nested ScrollArea viewports (e.g. nested tables).
+   Overrides Base UI's inline position/bottom/inset-inline with zero net height. */
+[data-slot="scroll-area-viewport"] {
+  --timeline-composer-inset: 0px;
+}
+
+.chat-markdown .chat-markdown-table-container > :has(> [data-slot="scroll-area-viewport"]) {
+  overflow: clip;
+  isolation: isolate;
+}
+
 .chat-markdown
   .chat-markdown-table-container
   [data-slot="scroll-area-scrollbar"][data-orientation="horizontal"] {
+  position: sticky !important;
+  bottom: var(--timeline-composer-inset, 0px) !important;
+  inset-inline: auto !important;
+  z-index: 1;
   opacity: 1;
+  height: calc(0.375rem + 1px);
+  margin-top: calc(-0.375rem - 1px);
+  margin-bottom: 0;
+  padding-bottom: 1px;
   --app-scrollbar-thumb: color-mix(in srgb, var(--muted-foreground) 60%, transparent);
   --app-scrollbar-thumb-hover: color-mix(in srgb, var(--muted-foreground) 80%, transparent);
 }

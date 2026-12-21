@@ -676,6 +676,7 @@ It is referenced in your text; removing it also removes every reference.`,
         bypassAutoAttachment,
         wouldExceedInputLimit,
         canAttach: true,
+        prompt: { value: promptRef.current, selection: selection ?? { start: 0, end: 0 } },
       }) === "attachment";
     if (!shouldFold) {
       return false;

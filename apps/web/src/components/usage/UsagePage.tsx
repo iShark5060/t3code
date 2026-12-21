@@ -16,8 +16,14 @@ import { Fragment, useEffect, useEffectEvent, useRef, useState } from "react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
-import { environmentIdsKey, refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
 import {
+  environmentIdsKey,
+  hiddenUsageEnvironments,
+  refreshUsageLimits,
+  usageEnvironmentSelection,
+} from "@t3tools/client-runtime/state/usage";
+import {
+  emptyUsageReason,
   updatingProvidersLabel,
   usageEnvironmentProgress,
   usageLoadingState,
@@ -97,6 +103,7 @@ import {
   modelShare,
   sortModelsByTokens,
   speedCostSegments,
+  timeBreakdownMetric,
   tokenTypeSegments,
 } from "./usageBreakdown";
 import {
@@ -214,8 +221,12 @@ export function UsagePage() {
   const refreshingRef = useRef(false);
   const modalActionsRef = useRef<DialogPrimitive.Root.Actions | null>(null);
   const [priceDialog, setPriceDialog] = useState<{ readonly model?: string } | null>(null);
-  const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
-    useState<ReadonlySet<EnvironmentId> | null>(null);
+  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
+  const presentedEnvironmentIds = Array.from(presentations.keys());
+  const selectedEnvironmentIds = usageEnvironmentSelection(
+    presentedEnvironmentIds,
+    preferences.hiddenEnvironments,
+  );
   const hiddenProviders = new Set(preferences.hiddenProviders);
   const { days: windowDays, window } = windowSelection;
   const isPast24Hours = windowDays === 1;
@@ -232,7 +243,6 @@ export function UsagePage() {
   const shownHourly = shownWindow.resolution === "hour";
   const refreshingUsage = isRefreshing && !showingLimits;
   const showingKept = shown !== null && shown.window !== window;
-  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const presentationsWithProviders = useAtomValue(
     environmentPresentations.presentationsWithProvidersAtom,
   );
@@ -258,6 +268,14 @@ export function UsagePage() {
     setPreferences(nextPreferences);
     saveUsagePagePreferences(nextPreferences);
   };
+  const setSelectedEnvironmentIds = (ids: ReadonlySet<EnvironmentId> | null) =>
+    updatePreferences({
+      hiddenEnvironments: hiddenUsageEnvironments(
+        presentedEnvironmentIds,
+        preferences.hiddenEnvironments,
+        ids,
+      ),
+    });
   const selectWindow = (days: number) => {
     if (!isUsageWindowDays(days)) return;
     updatePreferences({ windowDays: days });
@@ -385,9 +403,11 @@ export function UsagePage() {
         (presentation.serverConfig?.providers ?? []).some(usesChatGptSharing),
     );
 
+  // Like the day label, the hour label names the first and last periods shown.
+  const lastHour = hours.at(-1);
   const windowLabel =
-    shownHourly && shownWindow.sinceTime !== undefined && shownWindow.untilTime !== undefined
-      ? gt`${{ start: formatDateTimeShort(shownWindow.sinceTime, shownWindow.timeZone, hour12, locale) }} to ${{ end: formatDateTimeShort(shownWindow.untilTime, shownWindow.timeZone, hour12, locale) }}`
+    shownHourly && shownWindow.sinceTime !== undefined && lastHour !== undefined
+      ? gt`${{ start: formatDateTimeShort(shownWindow.sinceTime, shownWindow.timeZone, hour12, locale) }} to ${{ end: formatDateTimeShort(lastHour, shownWindow.timeZone, hour12, locale) }}`
       : gt`${{ start: formatDayShort(shownWindow.sinceDay, locale) }} to ${{ end: formatDayShort(shownWindow.untilDay, locale) }}`;
   const windowOptionLabel = WINDOW_OPTIONS.find((option) => option.days === windowDays)?.label;
   const metricOptionLabel = METRIC_OPTIONS.find((option) => option.value === metric)?.label;
@@ -561,9 +581,13 @@ export function UsagePage() {
                 hiddenProviders={hiddenProviders}
                 now={limitsNow}
               />
-            ) : shown === null ? (
+            ) : shown === null ||
+              (merged.models.length === 0 &&
+                emptyUsageReason(selectedEnvironments) === "pending") ? (
               <UsageSkeleton />
-            ) : !canReadDiagnostics ? (
+            ) : !canReadDiagnostics ||
+              (merged.models.length === 0 &&
+                emptyUsageReason(selectedEnvironments) === "failed") ? (
               <div className="space-y-2 py-12 text-center text-sm text-muted-foreground">
                 {selectedEnvironments.map((environment) => (
                   <p key={environment.environmentId}>
@@ -602,7 +626,6 @@ export function UsagePage() {
             hours,
             resolution: shownHourly ? "hour" : "day",
             timeZone: shownWindow.timeZone,
-            referenceTime: shownWindow.untilTime,
             hour12,
           }}
           onSetPrice={(model) => setPriceDialog({ model })}
@@ -683,6 +706,7 @@ function UsageOverview({
   const breakdownPeriods: readonly (DailyTotals | HourlyTotals)[] = (
     shownHourly ? merged.hourly : merged.daily
   ).toReversed();
+  const timeMetric = timeBreakdownMetric(metric, locale);
   const breakdownModels =
     breakdown === "model" && metric === "tokens"
       ? sortModelsByTokens(merged.models)
@@ -843,7 +867,6 @@ function UsageOverview({
             hours={hours}
             hourly={merged.hourly}
             metric={metric}
-            referenceTime={shownWindow.untilTime}
             resolution={shownHourly ? "hour" : "day"}
             timeZone={shownWindow.timeZone}
             hour12={hour12}
@@ -885,9 +908,7 @@ function UsageOverview({
       </section>
 
       {merged.totalTokens > 0 ? (
-        <section
-          className={cn("grid gap-x-12 gap-y-8 lg:grid-cols-2", figureClass(loadingPartial))}
-        >
+        <section className={cn("grid gap-y-8", figureClass(loadingPartial))}>
           {metric === "tokens" ? (
             <UsageShareBar
               label={gt`Tokens by type`}
@@ -1048,7 +1069,7 @@ function UsageOverview({
                     <T>Total</T>
                   </th>
                   <th className="py-2 pr-2 pl-4 text-right font-normal">
-                    <T>Tokens</T>
+                    {m(timeMetric.secondaryLabel)}
                   </th>
                 </tr>
               </thead>
@@ -1087,7 +1108,7 @@ function UsageOverview({
                             figureClass(loadingProviders.has(provider)),
                           )}
                         >
-                          {formatUsd(period.byProvider.get(provider)?.costUsd ?? 0, locale)}
+                          {timeMetric.formatValue(period.byProvider.get(provider))}
                         </td>
                       ))}
                       <td
@@ -1096,7 +1117,7 @@ function UsageOverview({
                           figureClass(loadingPartial),
                         )}
                       >
-                        {formatUsd(period.costUsd, locale)}
+                        {timeMetric.formatValue(period)}
                       </td>
                       <td
                         className={cn(
@@ -1104,7 +1125,7 @@ function UsageOverview({
                           figureClass(loadingPartial),
                         )}
                       >
-                        {formatTokens(period.totalTokens, locale)}
+                        {timeMetric.formatSecondaryValue(period)}
                       </td>
                     </tr>
                   ))

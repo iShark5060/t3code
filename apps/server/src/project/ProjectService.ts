@@ -9,6 +9,7 @@ import {
   type ProjectTrackedFolder,
   type ProjectUpdatePayload,
   type ProjectSnapshot,
+  type RepositoryIdentity,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -41,12 +42,14 @@ import {
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import { planThreadDeletion } from "../orchestration-v2/ThreadDeletion.ts";
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { deletedProjectOverridePatch } from "../provider/ProjectSettingsOverrideSweep.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { isScratchFolderRoot } from "./ManagedProjectFolders.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
-import { makeIsWorktreeContainer } from "./worktreeContainer.ts";
+import { makeIsWorktreeContainer, makeLinkedWorktreeMain } from "./worktreeContainer.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import {
   discoverFolders,
@@ -178,6 +181,10 @@ export class ProjectService extends Context.Service<
       workspaceRoot: string,
       options?: { readonly includeDeleted?: boolean },
     ) => Effect.Effect<Option.Option<Project>, ProjectOperationError>;
+    /** The active project holding the main worktree when `workspaceRoot` is a linked worktree. */
+    readonly linkedWorktreeOwner: (
+      workspaceRoot: string,
+    ) => Effect.Effect<Option.Option<Project>, ProjectOperationError>;
     /**
      * Where to scan `cwd`'s workspace inventory. A thread's removed managed worktree scans its
      * project, which turn start recreates the worktree from; anything else, or a failure, is `cwd`.
@@ -201,6 +208,13 @@ export class ProjectService extends Context.Service<
     readonly listShells: (options?: {
       readonly projectIds?: ReadonlyArray<ProjectId>;
     }) => Effect.Effect<ReadonlyArray<OrchestrationProjectShell>, ProjectOperationError>;
+    /**
+     * Repository identities of `paths` that are registered tracked folders. Unregistered paths and
+     * folders without a resolvable remote are skipped.
+     */
+    readonly listTrackedRepositories: (
+      paths: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<RepositoryIdentity>>;
     /** Monotonic counter bumped whenever projects or their workspace/tracked folders change. */
     readonly topologyRevision: Effect.Effect<number>;
   }
@@ -217,11 +231,15 @@ export const make = Effect.gen(function* () {
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+  const serverConfig = yield* ServerConfig.ServerConfig;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
   const isWorktreeContainer = yield* makeIsWorktreeContainer.pipe(
+    Effect.provide(ProcessRunner.layer),
+  );
+  const linkedWorktreeMain = yield* makeLinkedWorktreeMain.pipe(
     Effect.provide(ProcessRunner.layer),
   );
   const scope = yield* Effect.scope;
@@ -266,9 +284,20 @@ export const make = Effect.gen(function* () {
       return;
     scanningRoots.add(row.workspaceRoot);
     folderSyncDue.set(row.projectId, now + FOLDER_SYNC_INTERVAL_MS);
-    const discovered = yield* discoverFolders(row.workspaceRoot).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
+    const discovered = yield* isScratchFolderRoot(
+      row.workspaceRoot,
+      serverConfig.baseDir,
+      fileSystem,
+      path,
+    ).pipe(
+      Effect.flatMap((isScratch) =>
+        isScratch
+          ? Effect.succeed<ReadonlyArray<ProjectTrackedFolder>>([])
+          : discoverFolders(row.workspaceRoot).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            ),
+      ),
       folderScans.withPermits(1),
       Effect.ensuring(Effect.sync(() => scanningRoots.delete(row.workspaceRoot))),
     );
@@ -334,6 +363,21 @@ export const make = Effect.gen(function* () {
         ),
       );
 
+  // stat succeeds on a folder macOS privacy settings block; opening it is what fails.
+  const rejectUnreadableWorkspace = Effect.fn("ProjectService.rejectUnreadableWorkspace")(
+    function* (projectId: ProjectId, workspaceRoot: string) {
+      const denied = yield* fileSystem.readDirectory(workspaceRoot).pipe(
+        Effect.as(false),
+        Effect.catch((error) => Effect.succeed(error.reason._tag === "PermissionDenied")),
+      );
+      if (!denied) return;
+      return yield* new ProjectInvalidError({
+        projectId,
+        detail: `T3 Code cannot read ${workspaceRoot}. Check the folder's permissions, or on macOS allow T3 Code to access it in System Settings > Privacy & Security.`,
+      });
+    },
+  );
+
   const rejectWorktreeContainer = Effect.fn("ProjectService.rejectWorktreeContainer")(function* (
     projectId: ProjectId,
     workspaceRoot: string,
@@ -346,9 +390,15 @@ export const make = Effect.gen(function* () {
   });
   // A folder may be missing from disk: it shows as missing until it is restored or removed.
   const withDiscovered = (workspaceRoot: string, added: ReadonlyArray<ProjectTrackedFolder>) =>
-    projectFolders({ workspaceRoot, trackedFolders: added }).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
+    isScratchFolderRoot(workspaceRoot, serverConfig.baseDir, fileSystem, path).pipe(
+      Effect.flatMap((isScratch) =>
+        isScratch
+          ? Effect.succeed(mergeProjectFolders([], added))
+          : projectFolders({ workspaceRoot, trackedFolders: added }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            ),
+      ),
     );
 
   const normalizeTrackedFolders = Effect.fn("ProjectService.normalizeTrackedFolders")(function* (
@@ -595,6 +645,13 @@ export const make = Effect.gen(function* () {
     return Option.isNone(row) ? Option.none() : Option.some(yield* hydrate(row.value));
   });
 
+  const linkedWorktreeOwner: ProjectService["Service"]["linkedWorktreeOwner"] = Effect.fn(
+    "ProjectService.linkedWorktreeOwner",
+  )(function* (workspaceRoot) {
+    const main = yield* linkedWorktreeMain(workspaceRoot);
+    return main === undefined ? Option.none() : yield* getByWorkspaceRoot(main);
+  });
+
   // Once project settings are folded, project defaults resolve from Settings only, where the app's editor saves them.
   const saveProjectSettings = (
     projectId: ProjectId,
@@ -608,37 +665,41 @@ export const make = Effect.gen(function* () {
     input.defaultThreadEnvMode === undefined &&
     input.autoPull === undefined
       ? Effect.void
-      : serverSettings.getSettings.pipe(
-          // A patch replaces the project's whole entry, so its other overrides are carried over.
-          Effect.flatMap(({ projectSettingsOverrides }) => {
-            const entry = {
-              ...projectSettingsOverrides[projectId],
-              ...(input.scripts === undefined ? {} : { defaultProjectScripts: input.scripts }),
-              ...(input.defaultModelSelection == null
-                ? {}
-                : { defaultModelSelection: input.defaultModelSelection }),
-              ...(input.defaultThreadEnvMode == null
-                ? {}
-                : { defaultThreadEnvMode: input.defaultThreadEnvMode }),
-              ...(input.autoPull === undefined ? {} : { defaultAutoPull: input.autoPull }),
-            };
-            // A cleared project default inherits the machine's setting again.
-            if (input.defaultModelSelection === null) delete entry.defaultModelSelection;
-            if (input.defaultThreadEnvMode === null) delete entry.defaultThreadEnvMode;
-            return serverSettings.updateSettings({
-              projectSettingsOverrides: { [projectId]: entry },
-            });
-          }),
-          Effect.asVoid,
-          Effect.mapError(
-            (cause) =>
-              new ProjectOperationError({
-                operation: "dispatch-project-command",
-                projectId,
-                cause,
-              }),
-          ),
-        );
+      : (() => {
+          const patch = {
+            ...(input.scripts === undefined ? {} : { defaultProjectScripts: input.scripts }),
+            ...(input.defaultModelSelection == null
+              ? {}
+              : { defaultModelSelection: input.defaultModelSelection }),
+            ...(input.defaultThreadEnvMode == null
+              ? {}
+              : { defaultThreadEnvMode: input.defaultThreadEnvMode }),
+            ...(input.autoPull === undefined ? {} : { defaultAutoPull: input.autoPull }),
+          };
+          return serverSettings
+            .updateProjectSettingsOverrides(
+              projectId,
+              (current) => {
+                const entry = { ...current, ...patch };
+                // A cleared project default inherits the machine's setting again.
+                if (input.defaultModelSelection === null) delete entry.defaultModelSelection;
+                if (input.defaultThreadEnvMode === null) delete entry.defaultThreadEnvMode;
+                return entry;
+              },
+              patch,
+            )
+            .pipe(
+              Effect.asVoid,
+              Effect.mapError(
+                (cause) =>
+                  new ProjectOperationError({
+                    operation: "dispatch-project-command",
+                    projectId,
+                    cause,
+                  }),
+              ),
+            );
+        })();
 
   const create: ProjectService["Service"]["create"] = Effect.fn("ProjectService.create")(
     function* (input) {
@@ -648,6 +709,7 @@ export const make = Effect.gen(function* () {
         workspaceRoot: input.workspaceRoot,
         createIfMissing: input.createWorkspaceRootIfMissing ?? false,
       });
+      yield* rejectUnreadableWorkspace(input.projectId, workspaceRoot);
       yield* rejectWorktreeContainer(input.projectId, workspaceRoot);
       const trackedFolders = yield* normalizeTrackedFolders(
         input.projectId,
@@ -696,6 +758,7 @@ export const make = Effect.gen(function* () {
               workspaceRoot: input.workspaceRoot,
             });
       if (workspaceRoot !== previousRoot) {
+        yield* rejectUnreadableWorkspace(input.projectId, workspaceRoot);
         yield* rejectWorktreeContainer(input.projectId, workspaceRoot);
       }
       const command = {
@@ -1047,6 +1110,25 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const listTrackedRepositories: ProjectService["Service"]["listTrackedRepositories"] = Effect.fn(
+    "ProjectService.listTrackedRepositories",
+  )(function* (paths) {
+    const shells = yield* Effect.result(projects.listShells());
+    if (Result.isFailure(shells)) {
+      yield* Effect.logWarning("Could not list projects for tracked repositories", shells.failure);
+      return [];
+    }
+    const tracked = new Set(
+      shells.success.flatMap(({ trackedFolders }) => trackedFolders?.map((f) => f.path) ?? []),
+    );
+    const identities = yield* Effect.forEach(
+      new Set(paths.filter((path) => tracked.has(path))),
+      projectEnrichment.readRepositoryIdentity,
+      { concurrency: 4 },
+    );
+    return identities.filter((identity) => identity !== null);
+  });
+
   return ProjectService.of({
     create,
     bootstrap,
@@ -1055,11 +1137,13 @@ export const make = Effect.gen(function* () {
     delete: deleteProject,
     getById,
     getByWorkspaceRoot,
+    linkedWorktreeOwner,
     workspaceScanDirectory,
     snapshot,
     listPage,
     getShell,
     listShells,
+    listTrackedRepositories,
     topologyRevision: Effect.sync(() => topologyRevision),
   });
 });

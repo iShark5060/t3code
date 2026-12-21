@@ -16,7 +16,7 @@ export function hasVersionedText(extension: string) {
 }
 
 // Current first, followed by older sidecars that must still be removed with the attachment.
-function textSidecars(path: string): [string, ...string[]] {
+export function attachmentTextSidecarPaths(path: string): [string, ...string[]] {
   const legacy = `${path}.txt`;
   const extension = NodePath.extname(path).toLowerCase();
   if (!hasVersionedText(extension)) return [legacy];
@@ -25,10 +25,19 @@ function textSidecars(path: string): [string, ...string[]] {
   const v2 = `${base}-v2.txt`;
   const v3: [string, ...string[]] = [`${base}-v3.txt`, v2, legacy];
   if (extension === ".odt")
-    return [`${base}-v7.txt`, `${base}-v6.txt`, `${base}-v5.txt`, `${base}-v4.txt`, ...v3];
+    return [
+      `${base}-v10.txt`,
+      `${base}-v9.txt`,
+      `${base}-v8.txt`,
+      `${base}-v7.txt`,
+      `${base}-v6.txt`,
+      `${base}-v5.txt`,
+      `${base}-v4.txt`,
+      ...v3,
+    ];
   if (extension === ".ipynb") return [`${base}-v5.txt`, `${base}-v4.txt`, ...v3];
-  if (extension === ".odp" || extension === ".ods" || extension === ".xlsx")
-    return [`${base}-v4.txt`, ...v3];
+  if (extension === ".odp") return [`${base}-v6.txt`, `${base}-v5.txt`, `${base}-v4.txt`, ...v3];
+  if (extension === ".ods" || extension === ".xlsx") return [`${base}-v4.txt`, ...v3];
   if (
     extension === ".epub" ||
     extension === ".rtf" ||
@@ -53,7 +62,6 @@ function textSidecars(path: string): [string, ...string[]] {
     ];
     const v12: [string, ...string[]] = [`${base}-v12.txt`, `${base}-v11.txt`, ...v10];
     const v13: [string, ...string[]] = [`${base}-v13.txt`, ...v12];
-    if (extension === ".epub") return v13;
     const v14: [string, ...string[]] = [`${base}-v14.txt`, ...v13];
     const v15: [string, ...string[]] = [`${base}-v15.txt`, ...v14];
     const v16: [string, ...string[]] = [`${base}-v16.txt`, ...v15];
@@ -61,17 +69,48 @@ function textSidecars(path: string): [string, ...string[]] {
     const v18: [string, ...string[]] = [`${base}-v18.txt`, ...v17];
     const v19: [string, ...string[]] = [`${base}-v19.txt`, ...v18];
     const v20: [string, ...string[]] = [`${base}-v20.txt`, ...v19];
-    return extension === ".docx" ? [`${base}-v22.txt`, `${base}-v21.txt`, ...v20] : v20;
+    if (extension === ".epub") return v20;
+    const v22: [string, ...string[]] = [`${base}-v22.txt`, `${base}-v21.txt`, ...v20];
+    const v23: [string, ...string[]] = [`${base}-v23.txt`, ...v22];
+    return extension === ".docx"
+      ? [`${base}-v26.txt`, `${base}-v25.txt`, `${base}-v24.txt`, ...v23]
+      : v23;
   }
   return [v2, legacy];
 }
 
 export function extractedTextPath(path: string) {
-  return textSidecars(path)[0];
+  return attachmentTextSidecarPaths(path)[0];
+}
+
+const THREAD_VIEWS_DIR = "threads";
+const ATTACHMENT_ID_THREAD_SEGMENT =
+  /^([a-z0-9_-]+)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-[a-z0-9]{1,10})?$/i;
+
+/** The folder agents are pointed at: it holds links to one thread's attachments only. */
+export function threadAttachmentViewDir(attachmentsDir: string, threadSegment: string) {
+  return NodePath.join(NodePath.resolve(attachmentsDir), THREAD_VIEWS_DIR, threadSegment);
+}
+
+/** The per-thread link for a file stored flat in the attachments folder. */
+export function threadAttachmentViewPath(storedPath: string): string | null {
+  const fileName = NodePath.basename(storedPath);
+  const attachmentId = fileName.split(".", 1)[0] ?? "";
+  const segment = attachmentId.match(ATTACHMENT_ID_THREAD_SEGMENT)?.[1]?.toLowerCase();
+  return segment === undefined
+    ? null
+    : NodePath.join(threadAttachmentViewDir(NodePath.dirname(storedPath), segment), fileName);
 }
 
 export function attachmentStoragePaths(path: string) {
-  return [path, ...textSidecars(path)];
+  const stored = [path, ...attachmentTextSidecarPaths(path)];
+  return [
+    ...stored,
+    ...stored.flatMap((file) => {
+      const view = threadAttachmentViewPath(file);
+      return view === null ? [] : [view];
+    }),
+  ];
 }
 
 export function normalizeAttachmentRelativePath(rawRelativePath: string): string | null {

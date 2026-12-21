@@ -1,4 +1,9 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { toKindScopedComposerContextId } from "@t3tools/shared/composerContextReferences";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -9,12 +14,19 @@ import {
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import { removeLocalStorageItem } from "../../hooks/useLocalStorage";
+import {
+  reviewCommentContextId,
+  reviewCommentContextReference,
+  threadContextReference,
+} from "../../lib/composerContextRecords";
+import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { isMacPlatform } from "../../lib/utils";
 import {
   PROMPT_STASH_STORAGE_KEY,
   usePromptStashStore,
   writePromptStashStorageForTest,
 } from "../../promptStashStore";
+import { readVoiceRecording, saveVoiceRecording } from "../../lib/voiceRecordingStore";
 import { ToastProvider } from "../ui/toast";
 import { type QueuedMessageStashMove, useComposerStash } from "./useComposerStash";
 
@@ -65,6 +77,7 @@ function queuedEditInput(
     setComposerTrigger: vi.fn(),
     importContextRecords: () => new Map(),
     expandMobileComposer: vi.fn(),
+    pendingAnswer: null,
     ...(editingQueuedMessage ? { editingQueuedMessage } : {}),
   };
 }
@@ -107,6 +120,117 @@ it("moves an edited queued message to the stash and ends the edit", async () => 
   });
   await vi.waitFor(() => expect(promptRef.current).toBe(""));
   expect(onMovedToStash).toHaveBeenCalledTimes(1);
+});
+
+it("stashes the answer typed into an open question and leaves the hidden draft alone", async () => {
+  const threadTarget = DraftId.make("stash-question-thread");
+  const answerTarget = DraftId.make("stash-question-answer");
+  using _draft = {
+    [Symbol.dispose]: () => {
+      useComposerDraftStore.getState().clearComposerContent(threadTarget);
+      useComposerDraftStore.getState().clearComposerContent(answerTarget);
+    },
+  };
+  using _stash = {
+    [Symbol.dispose]: () => {
+      writePromptStashStorageForTest("");
+      removeLocalStorageItem(PROMPT_STASH_STORAGE_KEY);
+    },
+  };
+  useComposerDraftStore.getState().setPrompt(threadTarget, "Draft from before the question");
+  const question = {
+    id: "approach",
+    header: "Approach",
+    question: "Which approach?",
+    options: [{ label: "Incremental", description: "One module at a time" }],
+    multiSelect: false,
+  };
+  const threadMention = (id: string) => ({
+    version: 1 as const,
+    kind: "thread" as const,
+    contextId: toKindScopedComposerContextId("thread", id),
+    label: `Thread ${id}`,
+    title: `Thread ${id}`,
+    environmentId: EnvironmentId.make("stash-env"),
+    threadId: ThreadId.make(id),
+  });
+  const keptMention = threadMention("kept");
+  // Question drafts keep a deleted chip's record for undo; it must not travel with the stash.
+  const deletedMention = threadMention("deleted");
+  const reviewComment = (id: string) => ({
+    id,
+    sectionId: "section",
+    sectionTitle: "Changes",
+    filePath: "src/app.ts",
+    startIndex: 0,
+    endIndex: 0,
+    rangeLabel: "L1",
+    text: `Comment ${id}`,
+    diff: "+const a = 1;",
+  });
+  // While a question is open, a pasted review comment's record lives on the hidden thread draft.
+  const answerComment = reviewComment("in-answer");
+  const draftComment = reviewComment("draft-only");
+  const typedAnswer = `Next prompt, like ${formatInlineContextReference(threadContextReference(keptMention))} per ${formatInlineContextReference(reviewCommentContextReference(answerComment))} but smaller`;
+  let answer = typedAnswer;
+  const promptRef = { current: answer };
+  await using _screen = await render(
+    <ToastProvider timeout={0}>
+      <Harness
+        input={{
+          ...queuedEditInput(threadTarget, promptRef),
+          prompt: "Draft from before the question",
+          pendingUserInputs: [
+            {
+              requestId: RuntimeRequestId.make("stash-question"),
+              createdAt: "2026-12-10T00:00:00.000Z",
+              dismissible: false,
+              responseCapability: "live",
+              questions: [question],
+            },
+          ],
+          activePendingProgress: {
+            questionIndex: 0,
+            activeQuestion: question,
+            activeDraft: { customAnswer: answer },
+            selectedOptionValues: [],
+            customAnswer: answer,
+            resolvedAnswer: answer,
+            usingCustomAnswer: true,
+            answeredQuestionCount: 1,
+            isLastQuestion: true,
+            isComplete: true,
+            canAdvance: true,
+          },
+          attachmentTargetKey: answerTarget,
+          composerThreadContexts: [keptMention, deletedMention],
+          composerReviewComments: [answerComment, draftComment],
+          pendingAnswer: {
+            draftTarget: answerTarget,
+            clear: () => {
+              answer = "";
+            },
+          },
+        }}
+      />
+    </ToastProvider>,
+  );
+
+  await act(pressStashShortcut);
+
+  await vi.waitFor(() => {
+    expect(usePromptStashStore.getState().entries.map((entry) => entry.prompt)).toEqual([
+      typedAnswer,
+    ]);
+  });
+  expect(
+    usePromptStashStore.getState().entries[0]?.records?.map((record) => record.contextId),
+  ).toEqual([keptMention.contextId, reviewCommentContextId(answerComment.id)]);
+  expect(answer).toBe("");
+  expect(promptRef.current).toBe("");
+  expect(useComposerDraftStore.getState().getComposerDraft(threadTarget)?.prompt).toBe(
+    "Draft from before the question",
+  );
 });
 
 it("restores a stashed code fragment with its first-line indentation", async () => {
@@ -322,4 +446,125 @@ it("leaves the composer draft alone on Mod+S while a file editor outside the com
       "Draft stashed from the composer",
     ]);
   });
+});
+
+function DeleteHarness({ input }: { input: StashInput }) {
+  const { deleteStashEntryStable, stashQueue } = useComposerStash(input);
+  return (
+    <button type="button" onClick={() => deleteStashEntryStable(stashQueue[0]!)}>
+      Delete
+    </button>
+  );
+}
+
+it("deletes a stashed voice recording's saved bytes with its stash entry", async () => {
+  const target = DraftId.make("stash-delete-recording");
+  using _stash = {
+    [Symbol.dispose]: () => {
+      writePromptStashStorageForTest("");
+      removeLocalStorageItem(PROMPT_STASH_STORAGE_KEY);
+    },
+  };
+  const recording = new File([new Uint8Array([1, 2, 3, 4])], "recording-59964.wav", {
+    type: "audio/wav",
+  });
+  const saved = { name: recording.name, sizeBytes: recording.size };
+  saveVoiceRecording(recording);
+  await vi.waitFor(async () => expect(await readVoiceRecording(saved)).not.toBeNull());
+  usePromptStashStore.getState().stashEntry({
+    id: "stash-recording",
+    createdAt: "2026-12-19T00:00:00.000Z",
+    prompt: "Listen to this",
+    attachments: [],
+    droppedImageNames: [],
+    files: [
+      {
+        id: "recording",
+        name: recording.name,
+        mimeType: recording.type,
+        sizeBytes: recording.size,
+        attachmentId: "pending-recording-wav",
+        environmentId: EnvironmentId.make("stash-env"),
+      },
+    ],
+  });
+  const promptRef = { current: "" };
+  await using screen = await render(
+    <ToastProvider timeout={0}>
+      <DeleteHarness input={queuedEditInput(target, promptRef)} />
+    </ToastProvider>,
+  );
+
+  await act(() => {
+    screen.container.querySelector("button")!.click();
+  });
+
+  expect(usePromptStashStore.getState().entries).toEqual([]);
+  await vi.waitFor(async () => expect(await readVoiceRecording(saved)).toBeNull());
+});
+
+it("reports a skipped expired file only as over the attachment limit", async () => {
+  const target = DraftId.make("stash-attachment-limit");
+  using _draft = {
+    [Symbol.dispose]: () => useComposerDraftStore.getState().clearComposerContent(target),
+  };
+  using _stash = {
+    [Symbol.dispose]: () => {
+      writePromptStashStorageForTest("");
+      removeLocalStorageItem(PROMPT_STASH_STORAGE_KEY);
+    },
+  };
+  const environmentId = EnvironmentId.make("stash-env");
+  usePromptStashStore.getState().stashEntry({
+    id: "expired-file-stash",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    prompt: "Review this report",
+    attachments: [],
+    droppedImageNames: [],
+    files: [
+      {
+        id: "report-file",
+        name: "report.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 10,
+        attachmentId: "expired-report-upload",
+        environmentId,
+      },
+    ],
+  });
+  useComposerDraftStore.getState().addFiles(
+    target,
+    Array.from({ length: PROVIDER_SEND_TURN_MAX_ATTACHMENTS }, (_, index) => ({
+      type: "file" as const,
+      id: `existing-${index}`,
+      name: `existing-${index}.txt`,
+      mimeType: "text/plain",
+      sizeBytes: 1,
+      file: new File(["x"], `existing-${index}.txt`, { type: "text/plain" }),
+    })),
+  );
+  const promptRef = { current: "" };
+  await using screen = await render(
+    <ToastProvider timeout={0}>
+      <RestoreHarness
+        input={{
+          ...queuedEditInput(target, promptRef),
+          environmentId,
+          readAttachmentDraft: () =>
+            useComposerDraftStore.getState().getComposerDraft(target) ?? { images: [], files: [] },
+        }}
+      />
+    </ToastProvider>,
+  );
+
+  await act(() => {
+    screen.container.querySelector("button")!.click();
+  });
+
+  await vi.waitFor(() => {
+    expect(document.body.textContent).toContain(
+      `report.pdf could not be restored: the composer is at its ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS}-attachment limit.`,
+    );
+  });
+  expect(document.body.textContent).not.toContain("this upload expired");
 });

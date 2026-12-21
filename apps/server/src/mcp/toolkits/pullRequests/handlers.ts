@@ -84,6 +84,7 @@ import {
   PullRequestsToolkit,
   type ThreadPullRequestEntry,
   alreadyEndedWatchNext,
+  CHECKS_ALREADY_FAILING_WATCH_NEXT,
   CHECKS_ALREADY_PASSED_WATCH_NEXT,
   snoozedUnwatchNext,
   CHILD_PULL_REQUEST_REPORT_NEXT,
@@ -470,11 +471,12 @@ const make = Effect.gen(function* () {
       | typeof PullRequestListFailedError
       | typeof PullRequestForgeError,
     requested: ThreadId | undefined,
+    acceptsThreadId = true,
   ) {
     const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
     const threadId = requested ?? scope.thread?.threadId;
     if (threadId === undefined) {
-      return yield* new PullRequestThreadRequiredError();
+      return yield* new PullRequestThreadRequiredError({ acceptsThreadId });
     }
     const thread = yield* engine.getThreadShell(threadId).pipe(
       Effect.map(Option.fromNullishOr),
@@ -548,7 +550,9 @@ const make = Effect.gen(function* () {
   ) {
     const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
     const threadId = input.threadId ?? scope.thread?.threadId;
-    if (threadId === undefined) return yield* new PullRequestThreadRequiredError();
+    if (threadId === undefined) {
+      return yield* new PullRequestThreadRequiredError({ acceptsThreadId: true });
+    }
     return yield* watches
       .setWatching({ threadId, target: input, watching, until: input.until })
       .pipe(
@@ -557,9 +561,11 @@ const make = Effect.gen(function* () {
             ? { ...result, next: alreadyEndedWatchNext(result.state) }
             : result.checksState === "passing"
               ? { ...result, next: CHECKS_ALREADY_PASSED_WATCH_NEXT }
-              : result.snoozedUntil !== undefined
-                ? { ...result, next: snoozedUnwatchNext(result.snoozedUntil) }
-                : result,
+              : result.checksState === "failing"
+                ? { ...result, next: CHECKS_ALREADY_FAILING_WATCH_NEXT }
+                : result.snoozedUntil !== undefined
+                  ? { ...result, next: snoozedUnwatchNext(result.snoozedUntil) }
+                  : result,
         ),
         Effect.catchTags({
           PullRequestWatchThreadNotFoundError: (error) =>
@@ -748,7 +754,7 @@ const make = Effect.gen(function* () {
 
   /** The thread's checkout, its project, and the PR the input names (default: the branch's). */
   const locate = Effect.fn("PullRequestsToolkit.locate")(function* (input: ThreadPullRequestInput) {
-    const thread = yield* requireThread(PullRequestForgeError, undefined);
+    const thread = yield* requireThread(PullRequestForgeError, undefined, false);
     const project = yield* projectOf(thread, PullRequestForgeError);
     if (project === undefined) {
       return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
@@ -801,7 +807,24 @@ const make = Effect.gen(function* () {
           ? { number: input.number, repository: targetRepository }
           : null;
     if (named === null) return yield* new PullRequestBranchHasNoneError();
-    const target = yield* resolveTarget(named, project);
+    // resolveTarget's errors suggest url and host, which these tools do not take.
+    const projectRemoteUnresolved = new PullRequestForgeError({
+      detail:
+        "This thread's project has no recognised remote, so its pull requests cannot be read here.",
+    });
+    const target = yield* resolveTarget(named, project).pipe(
+      Effect.catchTags({
+        PullRequestTargetIncompleteError: () => Effect.fail(projectRemoteUnresolved),
+        PullRequestHostRequiredError: () => Effect.fail(projectRemoteUnresolved),
+        PullRequestUrlUnavailableError: () =>
+          Effect.fail(
+            new PullRequestForgeError({
+              detail:
+                "This thread's project is on a forge whose pull request links are unknown, so its pull requests cannot be read here.",
+            }),
+          ),
+      }),
+    );
     const ref: PullRequestRef = {
       projectId: project.id,
       host: target.host,
@@ -946,6 +969,8 @@ const make = Effect.gen(function* () {
       headBranch: detail.headBranch,
       baseBranch: detail.baseBranch,
       headSha: detail.headSha ?? null,
+      reviewDecision: detail.reviewDecision ?? null,
+      reviewers: detail.reviewers.map((reviewer) => reviewer.login),
       mergeability: detail.mergeability,
       behindBy: detail.behindBy ?? null,
       autoMergeEnabled: detail.autoMergeEnabled ?? null,
@@ -1240,7 +1265,8 @@ const make = Effect.gen(function* () {
                   }).message,
                 };
               }
-              return yield* reviewGuides.generate(guideReference(entry.project, entry.target)).pipe(
+              const project = entry.project;
+              return yield* reviewGuides.generate(guideReference(project, entry.target)).pipe(
                 Effect.map((result) => ({
                   ...identity,
                   outcome: result.started ? ("started" as const) : ("running" as const),
@@ -1339,7 +1365,7 @@ const make = Effect.gen(function* () {
     ),
     pull_request_list: McpToolAccess.reads((input) =>
       Effect.gen(function* () {
-        const thread = yield* requireThread(PullRequestForgeError, undefined);
+        const thread = yield* requireThread(PullRequestForgeError, undefined, false);
         const listed = yield* pullRequests
           .list({
             projectId: thread.projectId,
@@ -1383,7 +1409,7 @@ const make = Effect.gen(function* () {
     ),
     pull_request_create: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
-        const thread = yield* requireThread(PullRequestForgeError, undefined).pipe(
+        const thread = yield* requireThread(PullRequestForgeError, undefined, false).pipe(
           Effect.mapError(projectUnreadable),
         );
         const project = yield* projectOf(thread, PullRequestForgeError).pipe(

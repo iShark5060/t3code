@@ -87,6 +87,7 @@ const decodeAgentDeviceFailure = Schema.decodeUnknownOption(
         details: Schema.Struct({
           reason: Schema.String,
           inspection: Schema.optional(Schema.Struct({ reason: Schema.String })),
+          component: Schema.optional(Schema.String),
         }),
       }),
     }),
@@ -120,12 +121,11 @@ const platformReason = Effect.fn("LocalDeviceHost.platformReason")(function* (
     return null;
   }
   const sdk = yield* androidSdk;
+  // Connected phones need only adb; emulator tooling gates AVD listing alone.
+  if (sdk.adb) return null;
   if (!sdk.root)
     return "Android SDK was not found. Install it with Android Studio or set ANDROID_HOME to your SDK directory.";
-  // Connected phones need only adb; emulator tooling gates AVD listing alone.
-  if (!sdk.adb)
-    return `Android SDK Platform-Tools are missing from ${sdk.root}. Install them in Android Studio's SDK Manager.`;
-  return null;
+  return `Android SDK Platform-Tools are missing from ${sdk.root}. Install them in Android Studio's SDK Manager.`;
 });
 
 const androidSdk = Effect.gen(function* () {
@@ -145,7 +145,7 @@ const androidSdk = Effect.gen(function* () {
     const emulator = yield* exists(
       path.join(root, "emulator", windows ? "emulator.exe" : "emulator"),
     );
-    return { root, adb, emulator };
+    return { root, adb, emulator, standaloneAdb: null };
   });
   const candidates = [
     ...explicit,
@@ -155,7 +155,9 @@ const androidSdk = Effect.gen(function* () {
   ];
   // A stale ANDROID_HOME can name a partial SDK while a usable one sits elsewhere: prefer a
   // complete SDK, then one with adb (enough for connected phones), then emulator alone.
-  let adbOnly: { root: string; adb: boolean; emulator: boolean } | undefined;
+  let adbOnly:
+    | { root: string; adb: boolean; emulator: boolean; standaloneAdb: string | null }
+    | undefined;
   let emulatorOnly: typeof adbOnly;
   for (const root of candidates) {
     const sdk = yield* inspect(root);
@@ -166,6 +168,7 @@ const androidSdk = Effect.gen(function* () {
   if (adbOnly) return adbOnly;
   // PATH entries can be slow to stat (network shares), so only consult them after the standard locations miss.
   const searchPath = environment.PATH ?? environment.Path ?? "";
+  let standaloneAdb: string | null = null;
   for (const directory of searchPath.split(windows ? ";" : ":")) {
     if (!directory) continue;
     const adb = path.join(directory, adbBinary);
@@ -173,11 +176,14 @@ const androidSdk = Effect.gen(function* () {
     const resolved = yield* fs.realPath(adb).pipe(Effect.orElseSucceed(() => adb));
     const sdk = yield* inspect(path.dirname(path.dirname(resolved)));
     if (sdk.adb || sdk.emulator) return sdk;
+    // Distro and Homebrew adb packages install adb outside any SDK.
+    standaloneAdb ??= resolved;
   }
+  if (standaloneAdb) return { root: null, adb: true, emulator: false, standaloneAdb };
   if (emulatorOnly) return emulatorOnly;
   // No real SDK anywhere: report what the configured root is missing.
   if (explicit[0]) return yield* inspect(explicit[0]);
-  return { root: null, adb: false, emulator: false };
+  return { root: null, adb: false, emulator: false, standaloneAdb: null };
 });
 
 const deviceHostEnvironment = (
@@ -279,12 +285,32 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   const workingDirectory = yield* HostProcess.WorkingDirectory;
   const hostPlatform = yield* HostProcess.Platform;
   // Resolved per use: the desktop shell snapshot can select another SDK after the host exists.
-  const currentSdk = androidSdk.pipe(
-    Effect.provideService(FileSystem.FileSystem, fs),
-    Effect.provideService(Path.Path, path),
-    Effect.provideService(HostProcess.Environment, environment),
-    Effect.provideService(HostProcess.Platform, hostPlatform),
-  );
+  // The hub and agent-device only run <ANDROID_HOME>/platform-tools/adb, so a standalone adb gets that layout.
+  const standaloneSdkRoot = path.join(config.stateDir, "device", "android-sdk");
+  const linkStandaloneAdb = (adb: string) => {
+    const link = path.join(standaloneSdkRoot, "platform-tools", path.basename(adb));
+    const linked = fs.readLink(link).pipe(
+      Effect.map((target) => target === adb),
+      Effect.orElseSucceed(() => false),
+    );
+    return Effect.gen(function* () {
+      if (yield* linked) return true;
+      yield* fs.makeDirectory(path.dirname(link), { recursive: true }).pipe(Effect.ignore);
+      yield* fs.remove(link).pipe(Effect.ignore);
+      yield* fs.symlink(adb, link).pipe(Effect.ignore);
+      return yield* linked;
+    });
+  };
+  const currentSdk = Effect.gen(function* () {
+    const sdk = yield* androidSdk.pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+      Effect.provideService(HostProcess.Environment, environment),
+      Effect.provideService(HostProcess.Platform, hostPlatform),
+    );
+    if (sdk.standaloneAdb === null || !(yield* linkStandaloneAdb(sdk.standaloneAdb))) return sdk;
+    return { ...sdk, root: standaloneSdkRoot };
+  });
   const currentHostEnvironment = currentSdk.pipe(
     Effect.map((sdk) => deviceHostEnvironment(environment, sdk.root, hostPlatform, path)),
   );
@@ -626,6 +652,19 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   > {
     const stateDir = agentDeviceStateDir(path, config.stateDir);
     yield* prepareDirectory(stateDir);
+    // agent-device also refuses a state directory below a base directory that group or others can
+    // write, and a 002 umask creates ~/.t3 that way. A --base-dir, T3CODE_HOME or linked folder may
+    // be shared on purpose, so only the real default is closed; the start error names any other.
+    if (config.baseDir === path.join(yield* HostProcess.HomeDirectory, ".t3")) {
+      yield* fs.lstat(config.baseDir).pipe(
+        Effect.flatMap((info) =>
+          info.type === "Directory" && info.mode & 0o022
+            ? fs.chmod(config.baseDir, info.mode & 0o7755)
+            : Effect.void,
+        ),
+        Effect.ignore,
+      );
+    }
     const existing = yield* readDaemonFile().pipe(Effect.option);
     const daemonEnvironment: NodeJS.ProcessEnv = {
       ...(yield* currentHostEnvironment),
@@ -659,7 +698,15 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       const alive = yield* daemonAnswersHealth(existing.value.httpPort);
       const samePin =
         existing.value.version === undefined || existing.value.version === AGENT_DEVICE_VERSION;
-      if (alive && samePin) return toEndpoint(existing.value);
+      const owned = (yield* Ref.get(runningRef))?.agentDevice;
+      if (alive && samePin && owned?.baseUrl === `http://127.0.0.1:${existing.value.httpPort}`) {
+        return toEndpoint(existing.value);
+      }
+      // A daemon left by an earlier server cannot restore in-memory device sessions.
+      if (alive && samePin) {
+        yield* stopAgentDeviceDaemon;
+        yield* fs.remove(daemonFilePath(), { force: true }).pipe(Effect.ignore);
+      }
       // A live daemon from another pin may speak another RPC protocol. Keep its registration so
       // the pinned CLI retires it, which that CLI does only while the daemon holds no work.
       if (!alive) yield* fs.remove(daemonFilePath(), { force: true }).pipe(Effect.ignore);
@@ -719,12 +766,17 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
             : "daemon_registration_unproven"
           : details?.reason === "daemon_retirement_unconfirmed"
             ? "daemon_retirement_unconfirmed"
-            : "command_failed";
+            : details?.reason === "daemon_state_root_unsafe"
+              ? "state_dir_unsafe"
+              : "command_failed";
       return yield* new DeviceHost.AgentDeviceStartError({
         hostId,
         stateDir,
         exitCode: result.code === null ? null : Number(result.code),
         reason,
+        ...(reason === "state_dir_unsafe" && details?.component !== undefined
+          ? { refusedFolder: details.component }
+          : {}),
         cause: result,
       });
     }

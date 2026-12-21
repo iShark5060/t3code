@@ -12,7 +12,11 @@ import { useState } from "react";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { useEnvironmentMachines } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
-import { threadHandoffDialog, threadHandoffEnvironment } from "~/state/threadHandoff";
+import {
+  type HandoffTarget,
+  threadHandoffDialog,
+  threadHandoffEnvironment,
+} from "~/state/threadHandoff";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { DialogWindow } from "../DialogWindow";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -37,16 +41,26 @@ export function ThreadHandoffDialogHost() {
   const close = () => threadHandoffDialog.close(request);
   return (
     <DialogWindow key={request.id} onWindowClosed={close}>
-      <ThreadHandoffDialog threadRef={request.threadRef} onClose={close} />
+      <ThreadHandoffDialog
+        threadRef={request.threadRef}
+        target={request.target}
+        askedAt={request.askedAt}
+        onClose={close}
+      />
     </DialogWindow>
   );
 }
 
 function ThreadHandoffDialog({
   threadRef,
+  target,
+  askedAt,
   onClose,
 }: {
   readonly threadRef: ScopedThreadRef;
+  /** The machine a menu named. Only the user picks another, so a stale one leaves none chosen. */
+  readonly target: HandoffTarget | null;
+  readonly askedAt: number;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -59,9 +73,23 @@ function ThreadHandoffDialog({
     }),
   );
   const start = useAtomCommand(threadHandoffEnvironment.start, { reportFailure: false });
-  const [picked, setPicked] = useState<EnvironmentId | null>(null);
-  const options = targets.data?.options ?? [];
-  const chosen = defaultHandoffTarget(options, picked);
+  const [picked, setPicked] = useState<EnvironmentId | null>(target?.environmentId ?? null);
+  // A named machine waits for the answer its opening asked for, never an older cached one.
+  const answered =
+    target === null ||
+    (targets.isSuccess && !targets.isPending && targets.dataUpdatedAt >= askedAt);
+  const data = answered ? targets.data : null;
+  const options = data?.options ?? [];
+  const chosen =
+    picked === null
+      ? defaultHandoffTarget(options, null)
+      : options.find(
+          (option) =>
+            option.environmentId === picked &&
+            (option.reason === null || option.projectSelectionRequired),
+        );
+  const targetUnavailable =
+    target !== null && data !== null && picked === target.environmentId && chosen === undefined;
   const needsProject = chosen?.projectSelectionRequired === true;
   const project = useHandoffProject(
     threadRef,
@@ -115,12 +143,12 @@ function ThreadHandoffDialog({
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
-          {targets.data === null && targets.error === null ? (
+          {data === null && targets.error === null ? (
             <p className="flex items-center gap-2 text-muted-foreground text-sm">
               <Spinner size="sm" />
               <T>Asking linked machines…</T>
             </p>
-          ) : targets.data === null ? (
+          ) : data === null ? (
             <p role="alert" className="text-destructive text-sm">
               {targets.error}
             </p>
@@ -172,6 +200,11 @@ function ThreadHandoffDialog({
               ))}
             </RadioGroup>
           )}
+          {targetUnavailable ? (
+            <p role="alert" className="mt-3 text-muted-foreground text-sm">
+              {gt`${{ machine: target.label }} can't take this thread now. Pick another machine.`}
+            </p>
+          ) : null}
           {project.picker}
         </DialogPanel>
         <DialogFooter>

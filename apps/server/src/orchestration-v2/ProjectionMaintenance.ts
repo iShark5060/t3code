@@ -208,8 +208,8 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       }
       let referencesThrough = head;
       let deleted = 0;
-      let cursor = 0;
-      while (cursor < throughSequence) {
+      let cursor = throughSequence + 1;
+      while (cursor > 1) {
         const rows = yield* sql<{ readonly sequence: number; readonly prunable: number }>`
           SELECT
             event.sequence,
@@ -221,17 +221,19 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
               WHEN event.event_type = 'run.updated'
                 AND json_extract(event.payload_json, '$.status') = 'running' THEN 0
               -- The newest row keeps each stream's high water, stream_version, and snapshot sequence.
-              WHEN event.sequence = (
-                SELECT MAX(newer.sequence) FROM orchestration_events AS newer
+              -- Appends take MAX(stream_version) + 1, so a stream's newest version is its newest sequence.
+              WHEN NOT EXISTS (
+                SELECT 1 FROM orchestration_events AS newer
                 WHERE newer.aggregate_kind = event.aggregate_kind
                   AND newer.stream_id = event.stream_id
+                  AND newer.stream_version > event.stream_version
               ) THEN 0
               ELSE 1
             END AS prunable
           FROM orchestration_events AS event
-          WHERE event.sequence > ${cursor}
-            AND event.sequence <= ${throughSequence}
-          ORDER BY event.sequence ASC
+          WHERE event.sequence < ${cursor}
+          -- Newest first: a row borrowing its prompt goes before the anchor it borrows from.
+          ORDER BY event.sequence DESC
           LIMIT ${PAGE_SIZE}
         `.pipe(NodeSqliteClient.readOnly);
         const candidates = rows.filter((row) => row.prunable === 1).map((row) => row.sequence);
@@ -270,7 +272,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         // Rest after every page, including the last, so the next loop starts a fresh slice.
         yield* betweenPages;
         if (rows.length < PAGE_SIZE) break;
-        cursor = rows.at(-1)?.sequence ?? throughSequence;
+        cursor = rows.at(-1)?.sequence ?? 1;
       }
       return deleted;
     });
@@ -290,8 +292,16 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             yield* sql`DELETE FROM _prune_stream_heads`;
             yield* sql`
               INSERT OR IGNORE INTO _prune_stream_heads (sequence)
-              SELECT MAX(sequence) FROM orchestration_events
-              GROUP BY aggregate_kind, stream_id
+              SELECT event.sequence
+              FROM (
+                SELECT aggregate_kind, stream_id, MAX(stream_version) AS stream_version
+                FROM orchestration_events
+                GROUP BY aggregate_kind, stream_id
+              ) AS heads
+              JOIN orchestration_events AS event
+                ON event.aggregate_kind = heads.aggregate_kind
+                AND event.stream_id = heads.stream_id
+                AND event.stream_version = heads.stream_version
             `;
             yield* sql`CREATE TEMP TABLE IF NOT EXISTS _prune_keep_sequences (sequence INTEGER PRIMARY KEY)`;
             yield* sql`DELETE FROM _prune_keep_sequences`;
@@ -857,11 +867,14 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             // Publish the boundary first so resuming clients take a snapshot, never a partial replay.
             yield* writeMetadata(EVENT_LOG_PRUNED_THROUGH, throughSequence, now);
           }
+          // Written before the deletes: a pass cut short still advances the boundary a day later.
+          yield* writeMetadata(EVENT_LOG_PRUNE_MARK, head, now);
           deletedEventCount += offline
             ? yield* pruneEventsOffline(throughSequence, head)
             : yield* pruneEvents(throughSequence, head, betweenPages);
+        } else if (mark === undefined) {
+          yield* writeMetadata(EVENT_LOG_PRUNE_MARK, head, now);
         }
-        if (mark === undefined || markIsDue) yield* writeMetadata(EVENT_LOG_PRUNE_MARK, head, now);
 
         // Catches threads deleted before purging existed, and any purge a crash interrupted.
         // It runs first so the legacy prune below takes the v1 events of threads it marks.

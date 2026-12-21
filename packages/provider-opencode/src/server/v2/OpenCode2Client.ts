@@ -15,6 +15,8 @@ import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
+import { splitServerUrl } from "../serverUrl.ts";
+
 import {
   EXECUTION_ENDS,
   imagePreviewMime,
@@ -203,15 +205,29 @@ export const make: Effect.Effect<OpenCode2Client["Service"], never, HttpClient.H
     const httpClient = yield* HttpClient.HttpClient;
     const paths = yield* Path.Path.pipe(Effect.provide(Path.layer));
     return OpenCode2Client.of({
-      connect: Effect.fn("OpenCode2Client.connect")(function ({ baseUrl, password }) {
+      connect: Effect.fn("OpenCode2Client.connect")(function ({ baseUrl: configured, password }) {
+        const { baseUrl, query } = splitServerUrl(configured);
         const authenticated = HttpClient.mapRequest(
-          httpClient,
+          HttpClient.mapRequest(httpClient, HttpClientRequest.appendUrlParams(query)),
           HttpClientRequest.setHeader("Authorization", basicAuthorization(password)),
         );
-        return OpenCode.make({ baseUrl }).pipe(
-          Effect.provideService(HttpClient.HttpClient, fillCompactionRecents(authenticated)),
+        const clientOver = (http: HttpClient.HttpClient) =>
+          OpenCode.make({ baseUrl }).pipe(
+            Effect.provideService(HttpClient.HttpClient, fillCompactionRecents(http)),
+          );
+        return clientOver(authenticated).pipe(
           Effect.map((client) => ({
             client,
+            inDirectory: (directory) =>
+              clientOver(
+                HttpClient.mapRequest(
+                  authenticated,
+                  HttpClientRequest.setHeader(
+                    "x-opencode-directory",
+                    encodeURIComponent(directory),
+                  ),
+                ),
+              ),
             usageLimits: (directory) =>
               readServerUsageLimits(directory).pipe(
                 Effect.provideService(
@@ -283,11 +299,21 @@ export const make: Effect.Effect<OpenCode2Client["Service"], never, HttpClient.H
                     urlParams: { "location[directory]": location },
                   })
                   .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
-                const bytes = yield* response.arrayBuffer;
-                if (bytes.byteLength > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES)
-                  return yield* new OpenCode2ImageError({ cause: "Image exceeds preview limit" });
+                const chunks: Uint8Array[] = [];
+                let byteLength = 0;
+                yield* response.stream.pipe(
+                  Stream.runForEach((chunk) => {
+                    byteLength += chunk.byteLength;
+                    if (byteLength > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES)
+                      return Effect.fail(
+                        new OpenCode2ImageError({ cause: "Image exceeds preview limit" }),
+                      );
+                    chunks.push(chunk);
+                    return Effect.void;
+                  }),
+                );
                 return {
-                  uri: `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`,
+                  uri: `data:${mime};base64,${Buffer.concat(chunks, byteLength).toString("base64")}`,
                   mime,
                 };
               },

@@ -1089,7 +1089,7 @@ const registerDeviceScreenshot = Effect.fn("McpHttpServer.registerDeviceScreensh
           : (parameterValidationMessage(error) ?? "Device screenshot failed.");
       }
       return error._tag === "DeviceOperationError" && error.reason === "hub_rejected"
-        ? `${error.message} Call device_list to check the device state, and device_open if it needs to be reopened.`
+        ? `${error.message} Call device_list to check the device state, and device_open if it needs to be reopened. You can also take the screenshot with the agent-device command device_open returned (screenshot <path>, after open <app>) and read the file.`
         : error.message;
     },
   );
@@ -1828,7 +1828,7 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
     tool: new McpSchema.Tool({
       name: McpToolExposure.TOOL_CALL,
       description:
-        "Invoke any T3 Code MCP tool by exact name (find schemas with tool_search first).",
+        "Invoke any T3 Code MCP tool by exact name, tool_search included (it finds schemas).",
       inputSchema: {
         type: "object",
         properties: {
@@ -1864,7 +1864,8 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
         if (name.length === 0) {
           return Effect.fail(new McpSchema.InvalidParams({ message: "name is required." }));
         }
-        if (name === McpToolExposure.TOOL_CALL || name === McpToolExposure.TOOL_SEARCH) {
+        // tool_search stays reachable here: an agent that evicts large schemas can drop it.
+        if (name === McpToolExposure.TOOL_CALL) {
           return Effect.fail(
             new McpSchema.InvalidParams({ message: `Cannot invoke '${name}' via tool_call.` }),
           );

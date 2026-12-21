@@ -2,6 +2,7 @@ import { DesktopShellEnvironmentSnapshot, ShellEnvironmentPatch } from "@t3tools
 import {
   applyShellEnvironment,
   buildEnvironmentCaptureCommand,
+  extractEnvironmentValues,
   listExistingPosixCliDirs,
   listLoginShellCandidates,
   mergePathValues,
@@ -14,6 +15,7 @@ import {
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Deferred from "effect/Deferred";
 import * as Path from "effect/Path";
@@ -91,7 +93,7 @@ export class DesktopShellEnvironmentCommandTimeoutError extends Schema.TaggedErr
 export class DesktopShellEnvironment extends Context.Service<
   DesktopShellEnvironment,
   {
-    // Desktop owns discovery, including on cache misses; the backend receives updates over fd4.
+    // True once a matching cache or finished discovery prepared PATH; false keeps server hydration.
     readonly installIntoProcess: Effect.Effect<boolean>;
     readonly awaitDiscovery: Effect.Effect<boolean>;
     /** Whether the user's own login shell, not a fallback, gave the PATH a new terminal gets. */
@@ -143,6 +145,8 @@ const WINDOWS_PROFILE_ENV_NAMES = [
   "T3CODE_TELEMETRY_ENABLED",
   "DO_NOT_TRACK",
 ] as const;
+// launchd's default agent, inherited by every Mac app; an agent the profile starts (1Password, gpg) should win.
+const LAUNCHD_SSH_AUTH_SOCK = /\/com\.apple\.launchd\.[^/]+\/Listeners$/u;
 const LOCALE_ENV_NAMES = ["LANG", "LC_ALL", "LC_CTYPE"] as const;
 const ANDROID_SDK_ENV_NAMES = ["ANDROID_HOME", "ANDROID_SDK_ROOT"] as const;
 const FALLBACK_LC_CTYPE = "en_US.UTF-8";
@@ -259,27 +263,7 @@ const captureWindowsEnvironmentCommand = (names: ReadonlyArray<string>) =>
     }),
   ].join("; ");
 
-const extractEnvironment = (output: string, names: ReadonlyArray<string>): EnvironmentPatch => {
-  const environment: EnvironmentPatch = {};
-
-  for (const name of names) {
-    const start = output.indexOf(startMarker(name));
-    if (start === -1) continue;
-
-    const valueStart = start + startMarker(name).length;
-    const endLine = new RegExp(`\\r?\\n${endMarker(name)}(?=\\r?\\n|$)`, "g");
-    endLine.lastIndex = valueStart;
-    const endMatch = endLine.exec(output);
-    if (endMatch === null) continue;
-
-    const value = output.slice(valueStart, endMatch.index).replace(/^\r?\n/, "");
-    if (value.length > 0) {
-      environment[name] = value;
-    }
-  }
-
-  return environment;
-};
+const extractEnvironment = extractEnvironmentValues;
 
 const runCommandOutput = Effect.fn("desktop.shellEnvironment.runCommandOutput")(function* (input: {
   readonly probe: DesktopShellEnvironmentProbe;
@@ -399,7 +383,13 @@ const readLoginShellEnvironment = (
           DesktopShellEnvironmentCommandError: (error) =>
             logShellEnvironmentCommandError(error).pipe(Effect.as("")),
         }),
-        Effect.map((output) => extractEnvironment(output, names)),
+        Effect.map((output) => {
+          const environment: EnvironmentPatch = {};
+          for (const [name, value] of Object.entries(extractEnvironment(output, names))) {
+            if (value !== undefined) environment[name] = value;
+          }
+          return environment;
+        }),
       );
 
 const readLaunchctlPath = (env: NodeJS.ProcessEnv) =>
@@ -462,7 +452,10 @@ const readWindowsEnvironment = Effect.fn("desktop.shellEnvironment.readWindowsEn
           },
         }),
       );
-      const environment = extractEnvironment(output, names);
+      const environment: EnvironmentPatch = {};
+      for (const [name, value] of Object.entries(extractEnvironment(output, names))) {
+        if (value !== undefined) environment[name] = value;
+      }
       if (Object.keys(environment).length > 0) {
         return { environment, fromFallback };
       }
@@ -573,8 +566,20 @@ const installPosixEnvironment = Effect.fn("desktop.shellEnvironment.installPosix
     if (Option.isSome(mergedPath)) {
       config.env.PATH = mergedPath.value;
     }
-    if (!config.env.SSH_AUTH_SOCK && shellEnvironment.SSH_AUTH_SOCK) {
-      config.env.SSH_AUTH_SOCK = shellEnvironment.SSH_AUTH_SOCK;
+    const shellAgent = shellEnvironment.SSH_AUTH_SOCK;
+    if (shellAgent) {
+      const inheritedAgent = config.env.SSH_AUTH_SOCK;
+      // A forwarded or explicit socket stays, and so does launchd's when the profile's is gone.
+      const replacesLaunchdAgent =
+        config.platform === "darwin" &&
+        LAUNCHD_SSH_AUTH_SOCK.test(inheritedAgent ?? "") &&
+        (yield* fileSystem.stat(shellAgent).pipe(
+          Effect.map((info) => info.type === "Socket"),
+          Effect.orElseSucceed(() => false),
+        ));
+      if (!inheritedAgent || replacesLaunchdAgent) {
+        config.env.SSH_AUTH_SOCK = shellAgent;
+      }
     }
 
     const shellPreferredEnvNames = [
@@ -879,12 +884,16 @@ export const make = Effect.gen(function* () {
     ),
     Effect.onExit(() => Deferred.succeed(settledDiscovery, undefined)),
   );
-  const installIntoProcess = yield* Effect.cached(
+  const applyCache = yield* Effect.cached(
     Effect.gen(function* () {
       const cache = yield* fileSystem
         .readFileString(cachePath)
-        .pipe(Effect.flatMap(decodeCache), Effect.option);
-      if (Option.isSome(cache) && cache.value.key === key) {
+        .pipe(
+          Effect.flatMap(decodeCache),
+          Effect.option,
+          Effect.map(Option.filter((entry) => entry.key === key)),
+        );
+      if (Option.isSome(cache)) {
         const cached = Object.fromEntries(
           CACHED_ENV_NAMES.flatMap((name) => {
             const value = cache.value.environment[name];
@@ -916,8 +925,22 @@ export const make = Effect.gen(function* () {
         yield* publish(restored);
       }
       yield* Effect.forkIn(refresh, scope);
-      return true;
+      return Option.isSome(cache);
     }).pipe(Effect.withSpan("desktop.shellEnvironment.installIntoProcess")),
+  );
+  const installIntoProcess = applyCache.pipe(
+    Effect.flatMap((cacheApplied) =>
+      cacheApplied
+        ? Effect.succeed(true)
+        : Deferred.poll(discovered).pipe(
+            Effect.flatMap(Effect.transposeOption),
+            Effect.exit,
+            Effect.map(
+              (exit) =>
+                Exit.isSuccess(exit) && Option.exists(exit.value, ({ prepared }) => prepared),
+            ),
+          ),
+    ),
   );
   const updates = Stream.unwrap(
     Effect.gen(function* () {

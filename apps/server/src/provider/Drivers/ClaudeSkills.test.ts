@@ -5,7 +5,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
-import { discoverClaudeSkills as discoverSkills } from "./ClaudeSkills.ts";
+import {
+  discoverClaudeSkills as discoverSkills,
+  hasClaudeAuthenticationOverride,
+} from "./ClaudeSkills.ts";
 
 // Windows makes the managed directory fixture-controlled without reading host policy or skills.
 const discoverClaudeSkills = (
@@ -139,6 +142,41 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
           userInvocable: false,
         },
       ]);
+
+      const programFiles = path.join(tempDir, "Program Files");
+      yield* fs.makeDirectory(path.join(programFiles, "ClaudeCode"), { recursive: true });
+      const companyPlugins = path.join(tempDir, "company-plugins");
+      yield* writeSkill(path.join(companyPlugins, "skills"), "lint", "# Lint");
+      yield* fs.writeFileString(
+        path.join(programFiles, "ClaudeCode", "managed-settings.json"),
+        JSON.stringify({
+          enabledPlugins: { "plugin@shop": false },
+          // Claude reads env from every admin source, even when another source supplies the policy.
+          env: { CLAUDE_CODE_PLUGIN_DIRS: companyPlugins },
+        }),
+      );
+      const namesWithRemote = Effect.fn(function* (remoteSettings: string) {
+        yield* fs.writeFileString(path.join(configDir, "remote-settings.json"), remoteSettings);
+        const discovered = yield* discoverClaudeSkills({ homePath: configDir }, undefined, {
+          ProgramFiles: programFiles,
+        });
+        return discovered.map((skill) => skill.name);
+      });
+      assert.deepEqual(yield* namesWithRemote('{"enabledPlugins":{"disabled@shop":true}}'), [
+        "company-plugins:lint",
+        "disabled:hidden",
+        "manifest-plugin:plain",
+        "manifest-plugin:review-alias",
+      ]);
+      assert.deepEqual(
+        yield* namesWithRemote(
+          '{"enabledPlugins":{"disabled@shop":true},"managedSourcesBehavior":"merge"}',
+        ),
+        ["company-plugins:lint", "disabled:hidden"],
+      );
+      for (const controlOnly of ["{}", '{"managedSourcesBehavior":"first-wins"}']) {
+        assert.deepEqual(yield* namesWithRemote(controlOnly), ["company-plugins:lint"]);
+      }
     }),
   );
 
@@ -760,6 +798,59 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
         skills.map((skill) => [skill.name, skill.enabled]),
         [["probe-alias", false]],
       );
+    }),
+  );
+
+  it.effect("finds credentials that replace the saved sign-in", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-auth-" });
+      const configDir = path.join(tempDir, "claude-home");
+      const repo = path.join(tempDir, "repo");
+      const workspace = path.join(repo, "packages", "app");
+      const sibling = path.join(repo, "packages", "other");
+      const plain = path.join(tempDir, "plain");
+      for (const directory of [
+        configDir,
+        path.join(repo, ".git"),
+        path.join(repo, ".claude"),
+        path.join(workspace, ".claude"),
+        sibling,
+        plain,
+      ]) {
+        yield* fs.makeDirectory(directory, { recursive: true });
+      }
+      const overrides = (cwd: string | undefined, environment: NodeJS.ProcessEnv = {}) =>
+        hasClaudeAuthenticationOverride({ homePath: configDir }, cwd, environment).pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+        );
+
+      assert.isFalse(yield* overrides(plain, { ANTHROPIC_API_KEY: " " }));
+      assert.isTrue(yield* overrides(plain, { ANTHROPIC_API_KEY: "key" }));
+      assert.isTrue(yield* overrides(plain, { CLAUDE_CODE_USE_BEDROCK: "1" }));
+
+      yield* fs.writeFileString(
+        path.join(workspace, ".claude", "settings.json"),
+        '{ "env": { "ANTHROPIC_AUTH_TOKEN": "token" } }',
+      );
+      assert.isTrue(yield* overrides(workspace));
+      assert.isFalse(yield* overrides(sibling));
+
+      yield* fs.writeFileString(
+        path.join(repo, ".claude", "settings.local.json"),
+        '{ "apiKeyHelper": "echo key" }',
+      );
+      assert.isTrue(yield* overrides(sibling));
+      assert.isFalse(yield* overrides(plain));
+      assert.isFalse(yield* overrides(undefined));
+
+      yield* fs.writeFileString(
+        path.join(configDir, "settings.json"),
+        '{ "env": { "ANTHROPIC_BASE_URL": "https://gateway.example" } }',
+      );
+      assert.isTrue(yield* overrides(plain));
+      assert.isTrue(yield* overrides(undefined));
     }),
   );
 });

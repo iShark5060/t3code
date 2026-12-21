@@ -8,8 +8,10 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { collectLimitNotices } from "./usageLimitsCopy.ts";
 import {
   type LimitAccount,
+  collectExternalUsageLinks,
   collectProviderUsageLimits,
   sameUsageLimitCommandCoverage,
   withUsageLimitsCommands,
@@ -56,10 +58,20 @@ function provider(overrides: Partial<ServerProvider>): ServerProvider {
 describe("new thread model fallback", () => {
   const selection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.1-sol" };
   const fallback = { instanceId: ProviderInstanceId.make("claude"), model: "claude-fable-5-1" };
+  const weeklyReset = "2026-09-06T12:00:00.000Z";
   const limited = provider({
     usageLimits: {
       checkedAt: "2026-09-03T11:00:00.000Z",
-      windows: [{ ...window, usedPercent: 100 }],
+      windows: [
+        { ...window, id: "primary", usedPercent: 100 },
+        {
+          id: "secondary",
+          kind: "weekly",
+          label: "Weekly",
+          usedPercent: 100,
+          resetsAt: weeklyReset,
+        },
+      ],
     },
   });
   const available = provider({
@@ -75,8 +87,9 @@ describe("new thread model fallback", () => {
   };
   it.each([
     ["exhausted default", {}, fallback],
+    ["exhausted weekly window", { now: Date.parse(window.resetsAt) }, fallback],
     ["explicit selection", { explicitSelection: selection }, selection],
-    ["expired window", { now: Date.parse("2026-09-04T00:00:00Z") }, selection],
+    ["expired windows", { now: Date.parse(weeklyReset) }, selection],
     [
       "environment disabled",
       {
@@ -90,9 +103,10 @@ describe("new thread model fallback", () => {
       selection,
     ],
   ] as const)("resolves %s", (_name, overrides, expected) => {
-    expect(resolveNewThreadModelSelection({ ...defaults, ...overrides }).selection).toEqual(
-      expected,
-    );
+    expect(resolveNewThreadModelSelection({ ...defaults, ...overrides })).toEqual({
+      selection: expected,
+      fallback: expected === fallback ? { provider: limited, resetsAt: weeklyReset } : null,
+    });
   });
   it.each([
     { enabled: false },
@@ -302,6 +316,7 @@ describe("pools", () => {
     expect(accounts[0]).toMatchObject({
       key: "env-a:claude",
       sourceLabel: null,
+      connected: true,
       redeem: { environmentId: "env-b", input: { instanceId: "claude" } },
       environments: [
         { environmentId: "env-a", label: "Laptop" },
@@ -690,6 +705,69 @@ describe("pools", () => {
     expect([...failed.values()]).toEqual(["failed@example.com"]);
   });
 
+  it("omits empty and bare unsupported readings from limit notices while keeping failures and actionable notices", () => {
+    const notices = collectLimitNotices(
+      new Map([
+        [
+          EnvironmentId.make("env-a"),
+          {
+            ...laptop,
+            serverConfig: {
+              providers: [
+                provider({
+                  instanceId: ProviderInstanceId.make("opencode-go-hub"),
+                  driver: ProviderDriverKind.make("opencode"),
+                  displayName: "OpenCode Go",
+                  usageLimits: { checkedAt, windows: [] },
+                }),
+                provider({
+                  instanceId: ProviderInstanceId.make("opencode-unsupported"),
+                  driver: ProviderDriverKind.make("opencode"),
+                  displayName: "OpenCode",
+                  usageLimits: {
+                    checkedAt,
+                    windows: [],
+                    unavailable: { reason: "unsupported" },
+                  },
+                }),
+                provider({
+                  instanceId: ProviderInstanceId.make("codex-failed"),
+                  displayName: "Codex",
+                  usageLimits: {
+                    checkedAt,
+                    windows: [],
+                    unavailable: { reason: "probeFailed", message: "Codex CLI not signed in." },
+                  },
+                }),
+                provider({
+                  instanceId: ProviderInstanceId.make("opencode-local"),
+                  driver: ProviderDriverKind.make("opencode"),
+                  displayName: "Local OpenCode",
+                  usageLimits: { checkedAt, windows: [], needsUsageAccess: true },
+                }),
+                provider({
+                  instanceId: ProviderInstanceId.make("antigravity-old"),
+                  driver: ProviderDriverKind.make("antigravity"),
+                  displayName: "Antigravity",
+                  usageLimits: {
+                    checkedAt,
+                    windows: [],
+                    unavailable: { reason: "unsupported", message: "Update Antigravity." },
+                  },
+                }),
+              ],
+            },
+          },
+        ],
+      ]),
+    );
+    expect(notices).toEqual([
+      "Codex: Codex CLI not signed in.",
+      "Local OpenCode: Allow usage access to show this agent's limits.",
+      "Antigravity: Update Antigravity.",
+    ]);
+  });
+
   it("pools Codex windows by kind, whichever slot reported them", () => {
     const codexAccount = (id: string, slots: readonly string[]) => ({
       id,
@@ -729,6 +807,100 @@ describe("pools", () => {
     ).toEqual(["weekly", "weekly:secondary"]);
   });
 
+  it("counts a window whose reset has passed as unused, not at its stale spend", () => {
+    const [pool] = collectLimitPools(
+      collectLimitAccounts(
+        new Map([
+          [
+            EnvironmentId.make("env-a"),
+            {
+              ...laptop,
+              serverConfig: {
+                providers: [],
+                usageLimitSources: [
+                  {
+                    ...source,
+                    accounts: [
+                      // Reported before its window reset an hour ago, and not refreshed since.
+                      ["stale", 16, "2026-09-03T11:00:00.000Z"],
+                      ["live", 12, weekly.resetsAt],
+                    ].map(([id, usedPercent, resetsAt]) => ({
+                      id: String(id),
+                      email: `${id}@example.com`,
+                      driver: ProviderDriverKind.make("codex"),
+                      usageLimits: {
+                        checkedAt: "2026-09-03T10:00:00.000Z",
+                        windows: [
+                          {
+                            ...weekly,
+                            id: "secondary",
+                            usedPercent: Number(usedPercent),
+                            resetsAt: String(resetsAt),
+                          },
+                        ],
+                      },
+                    })),
+                  },
+                ],
+              },
+            },
+          ],
+        ]),
+      ),
+      now,
+    );
+    const [pooledWeekly] = pool?.windows ?? [];
+    expect(pooledWeekly?.remainingPercent).toBe(94);
+    // The lapsed account has no known reset, so it sorts after the one that still does.
+    expect(pool?.accounts.map((account) => account.email)).toEqual([
+      "live@example.com",
+      "stale@example.com",
+    ]);
+    // Only the live account still has a reset ahead of it.
+    expect(pooledWeekly?.resets.map(({ member }) => member.account.email)).toEqual([
+      "live@example.com",
+    ]);
+  });
+
+  it("ignores an offline environment's lapsed window only beside a live reading", () => {
+    const environment = (phase: string, email: string | undefined, resetsAt: string) => ({
+      ...laptop,
+      connection: { phase },
+      serverConfig: {
+        providers: [
+          {
+            instanceId: ProviderInstanceId.make("antigravity"),
+            driver: ProviderDriverKind.make("antigravity"),
+            enabled: true,
+            installed: true,
+            version: "1.0.0",
+            status: "ready" as const,
+            auth: { status: "authenticated" as const, ...(email ? { email } : {}) },
+            checkedAt,
+            models: [],
+            slashCommands: [],
+            skills: [],
+            usageLimits: { checkedAt, windows: [{ ...weekly, usedPercent: 100, resetsAt }] },
+          },
+        ],
+      },
+    });
+    const live = environment("connected", "me@example.com", weekly.resetsAt);
+    // An older server reports no email, so this copy of the account cannot merge with the live one.
+    const lapsed = (phase: string) => environment(phase, undefined, "2026-09-03T11:00:00.000Z");
+    const remaining = (...environments: ReadonlyArray<typeof live>) =>
+      collectLimitPools(
+        collectLimitAccounts(
+          new Map(environments.map((env, index) => [EnvironmentId.make(`env-${index}`), env])),
+        ),
+        now,
+      )[0]?.windows[0]?.remainingPercent;
+
+    expect(remaining(live, lapsed("offline"))).toBe(0);
+    expect(remaining(live, lapsed("connected"))).toBe(50);
+    expect(remaining(lapsed("offline"))).toBe(100);
+  });
+
   it("keeps Codex monthly subscription usage separate from individual credit caps", () => {
     const monthly = {
       id: "primary",
@@ -752,6 +924,7 @@ describe("pools", () => {
       accentColor: undefined,
       environments: [],
       sourceLabel: null,
+      connected: true,
       redeem: null,
       limits: { checkedAt, windows },
     });
@@ -920,6 +1093,7 @@ describe("pools", () => {
           accentColor: undefined,
           environments: [],
           sourceLabel: null,
+          connected: true,
           redeem: null,
           limits: {
             checkedAt,
@@ -969,6 +1143,7 @@ describe("pools", () => {
             accentColor: undefined,
             environments: [],
             sourceLabel: null,
+            connected: true,
             redeem: null,
             limits: { checkedAt, windows: [{ ...window, usedPercent, resetsAt: order[index] }] },
           })),
@@ -997,8 +1172,26 @@ describe("pooled account columns", () => {
     accentColor: undefined,
     environments: [],
     sourceLabel: "Hub",
+    connected: true,
     redeem: null,
     limits: { checkedAt: "2026-09-03T11:00:00.000Z", windows },
+  });
+
+  it.each([
+    [200, 30, 41],
+    [100, 35, 48],
+  ])("weights Pro 500 alongside an exhausted Pro %i", (tier, remaining, refill) => {
+    const codex = (plan: number, usedPercent: number) => ({
+      ...account(String(plan), [{ ...weekly, usedPercent }]),
+      driver: ProviderDriverKind.make("codex"),
+      plan: `ChatGPT Pro ${plan} Subscription`,
+    });
+    const [pool] = collectLimitPools([codex(500, 58), codex(tier, 100)], now);
+    const pooled = pool?.windows[0];
+    expect(pooled?.remainingPercent).toBe(remaining);
+    expect(pooled?.resets.find(({ member }) => member.account.key === "500")?.restoresPercent).toBe(
+      refill,
+    );
   });
 
   // regression: #20349 sessions stay visible while the weekly quota is exhausted
@@ -1058,6 +1251,70 @@ describe("pooled account columns", () => {
     expect(accounts).toEqual(snapshot);
   });
 
+  it("keeps Antigravity's five-hour columns in profile order when quotas refresh", () => {
+    const driver = ProviderDriverKind.make("antigravity");
+    const environmentId = EnvironmentId.make("local");
+    const profiles = [
+      ["B", "antigravity_b"],
+      ["1", "antigravity_stu"],
+      ["2", "antigravity_stu2"],
+      ["3", "antigravity_stu3"],
+      ["A", "antigravity"],
+    ] as const;
+    const settings = {
+      providerInstances: Object.fromEntries(profiles.map(([, id]) => [id, { driver }])),
+    };
+    const families = [
+      ["gemini-5h", "Gemini Models · 5-hour"],
+      ["3p-5h", "Claude and GPT models · 5-hour"],
+    ] as const;
+
+    for (const refreshed of [false, true]) {
+      const providers = [...profiles].reverse().map(([profile, id], index) => {
+        const resetMinute = refreshed ? index : (index + 1) % profiles.length;
+        return provider({
+          driver,
+          instanceId: ProviderInstanceId.make(id),
+          displayName: profile,
+          usageLimits: {
+            checkedAt: refreshed ? "2026-09-03T12:00:00.000Z" : "2026-09-03T11:00:00.000Z",
+            windows: families.map(([id, label]) => ({
+              ...window,
+              id,
+              label,
+              resetsAt: `2026-09-03T14:0${resetMinute}:00.000Z`,
+            })),
+          },
+        });
+      });
+      const [pool] = collectLimitPools(
+        collectLimitAccounts(
+          new Map([
+            [
+              environmentId,
+              {
+                entry: { target: { label: "Local" } },
+                serverConfig: { providers, settings },
+              },
+            ],
+          ]),
+        ),
+        now,
+      );
+      expect(pool?.windows.map(({ id }) => id)).toEqual(families.map(([id]) => id));
+      for (const limits of pool!.windows) {
+        expect(limits.columns.map(({ account }) => account.displayName)).toEqual([
+          "A",
+          "B",
+          "1",
+          "2",
+          "3",
+        ]);
+        expect(limits.resets[0]?.member.account.displayName).toBe(refreshed ? "A" : "B");
+      }
+    }
+  });
+
   it.each([false, true])("groups Antigravity model families (unnamed: %s)", (unnamed) => {
     const firstId = unnamed ? "alpha" : "zeta";
     const firstLabel = unnamed ? "Antigravity" : "Gemini Models";
@@ -1105,6 +1362,7 @@ describe("pooled account columns", () => {
           accentColor: undefined,
           environments: [{ environmentId: EnvironmentId.make("env-a"), label: "Laptop" }],
           sourceLabel: null,
+          connected: true,
           redeem: null,
           limits: { checkedAt: "2026-09-03T11:00:00.000Z", windows: interleaved },
         },
@@ -1130,6 +1388,71 @@ describe("pooled account columns", () => {
       `${secondId}-5h`,
       `${secondId}-weekly`,
     ]);
+  });
+
+  it("clamps an Antigravity 5-hour pool only when its own group's weekly pool is exhausted", () => {
+    const antigravity = ProviderDriverKind.make("antigravity");
+    const weeklyReset = "2026-09-08T11:55:08.000Z";
+    const otherWeeklyReset = "2026-09-04T16:32:52.000Z";
+    const agyAccount = (key: string, windows: LimitAccount["limits"]["windows"]): LimitAccount => ({
+      ...account(key, windows),
+      driver: antigravity,
+    });
+
+    const [geminiBlocked] = collectLimitPools(
+      [
+        agyAccount("a", [
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Session",
+            usedPercent: 1,
+            windowDurationMins: 300,
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 100,
+            resetsAt: weeklyReset,
+            windowDurationMins: 7 * 24 * 60,
+          },
+          {
+            id: "3p-5h",
+            kind: "session",
+            label: "Claude and GPT session",
+            usedPercent: 0,
+            windowDurationMins: 300,
+          },
+          {
+            id: "3p-weekly",
+            kind: "weekly",
+            label: "Claude and GPT weekly",
+            usedPercent: 90,
+            resetsAt: otherWeeklyReset,
+            windowDurationMins: 7 * 24 * 60,
+          },
+        ]),
+      ],
+      now,
+    );
+    const byId = new Map(geminiBlocked!.windows.map((entry) => [entry.id, entry]));
+    expect(byId.get("gemini-5h")).toMatchObject({
+      remainingPercent: 0,
+      usedPercent: 100,
+      pace: null,
+      resets: [{ at: Date.parse(weeklyReset), restoresPercent: 100 }],
+    });
+    expect(byId.get("gemini-5h")?.columns[0]?.window).toMatchObject({
+      usedPercent: 100,
+      resetsAt: weeklyReset,
+      windowDurationMins: undefined,
+    });
+    expect(byId.get("3p-5h")).toMatchObject({
+      remainingPercent: 100,
+      usedPercent: 0,
+      resets: [],
+    });
   });
 });
 
@@ -1316,5 +1639,40 @@ describe("sameUsageLimitCommandCoverage", () => {
     ];
     expect(sameUsageLimitCommandCoverage(withCodex, withCodexLater)).toBe(true);
     expect(sameUsageLimitCommandCoverage(withCodex, [{ ...base, accounts: [] }])).toBe(false);
+  });
+});
+
+describe("external usage links", () => {
+  const managed = (auth: ServerProvider["auth"]) =>
+    new Map([
+      [
+        EnvironmentId.make("env-a"),
+        {
+          entry: { target: { label: "Laptop" } },
+          serverConfig: {
+            providers: [
+              provider({
+                auth,
+                usageLimits: {
+                  checkedAt: "2026-09-03T11:00:00.000Z",
+                  windows: [],
+                  unavailable: { reason: "unsupported", message: "Ask your administrator." },
+                  externalUsage: { label: "Quota", url: "https://example.com/quota" },
+                },
+              }),
+            ],
+          },
+        },
+      ],
+    ]);
+
+  it.each([
+    ["authenticated", 1, 0],
+    ["unknown", 1, 0],
+    ["unauthenticated", 0, 1],
+  ] as const)("shows a %s account's guidance exactly once", (status, links, notices) => {
+    const presentations = managed({ status });
+    expect(collectExternalUsageLinks(presentations)).toHaveLength(links);
+    expect(collectLimitNotices(presentations)).toHaveLength(notices);
   });
 });

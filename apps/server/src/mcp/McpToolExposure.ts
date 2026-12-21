@@ -5,11 +5,39 @@ import * as Effect from "effect/Effect";
 export const TOOL_SEARCH = "tool_search";
 export const TOOL_CALL = "tool_call";
 
-/** What a deferring client lists before it searches. Pi's extension declares the same three. */
+// Keep in sync with the toolkits' Tool.Readonly annotations; ClaudeAdapter.test.ts checks this.
+export const READ_ONLY_T3_MCP_TOOLS: ReadonlySet<string> = new Set([
+  "orchestrator_capabilities",
+  "list_scheduled_tasks",
+  "t3_background_wait",
+  "t3_thread_list",
+  "t3_thread_wait",
+  "t3_worktree_status",
+  "t3_worktree_list",
+  "t3_project_list",
+  "t3_project_read",
+  "t3_thread_search",
+  "t3_preview_list",
+  "t3_environment_read",
+  "t3_environment_links",
+  "t3_mcp_servers_read",
+  "t3_theme_read",
+  "t3_widget_list",
+  "html_preview",
+  "html_render",
+  "send_to_user",
+  "t3_submit_output",
+]);
+
+/** What a deferring client lists before it searches. Matches Claude's alwaysLoad set plus core orchestration. */
 const DIRECT_TOOLS: ReadonlySet<string> = new Set([
   "orchestrator_capabilities",
   "delegate_task",
   "task_status",
+  "t3_background_wait",
+  "request_secret",
+  "send_to_user",
+  "t3_submit_output",
   TOOL_SEARCH,
 ]);
 

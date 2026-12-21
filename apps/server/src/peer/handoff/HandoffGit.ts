@@ -110,23 +110,35 @@ export class HandoffMissingBaseError extends Schema.TaggedError<HandoffMissingBa
   }
 }
 
-/** A carried subagent branch is checked out in another worktree here, at another commit. */
+/**
+ * The branch is checked out in another worktree at another commit; `diverged` when it also has
+ * commits the work lacks. The source machine shows this message, so it never says "here".
+ */
 export class HandoffBranchCheckedOutError extends Schema.TaggedError<HandoffBranchCheckedOutError>()(
   "HandoffBranchCheckedOutError",
-  { branch: Schema.String },
+  { branch: Schema.String, diverged: Schema.Boolean },
 ) {
   override get message(): string {
-    return `${this.branch} is checked out in another worktree here and differs. Switch that checkout off it, then hand off again.`;
+    return this.diverged
+      ? `${this.branch} on the other machine is checked out in another worktree and has commits the handed-off work lacks. Reconcile the branches and switch that checkout off it, then hand off again.`
+      : `${this.branch} is checked out in another worktree on the other machine and differs. Switch that checkout off it, then hand off again.`;
   }
 }
 
-/** The branch here has commits the handed-off work lacks. */
+const branchBlocker = (branch: string, checkedOut: boolean, canAdvance: boolean) =>
+  checkedOut
+    ? new HandoffBranchCheckedOutError({ branch, diverged: !canAdvance })
+    : canAdvance
+      ? undefined
+      : new HandoffBranchDivergedError({ branch });
+
+/** The branch there has commits the handed-off work lacks. */
 export class HandoffBranchDivergedError extends Schema.TaggedError<HandoffBranchDivergedError>()(
   "HandoffBranchDivergedError",
   { branch: Schema.String },
 ) {
   override get message(): string {
-    return `${this.branch} here has commits the handed-off work lacks. Reconcile the branches, then hand off again.`;
+    return `${this.branch} on the other machine has commits the handed-off work lacks. Reconcile the branches, then hand off again.`;
   }
 }
 
@@ -163,6 +175,28 @@ export type HandoffGitError =
 export class HandoffGit extends Context.Service<
   HandoffGit,
   {
+    /** `branch` in `repoRoot`: its commit, or null without one, and whether a checkout has it. */
+    readonly branchState: (input: {
+      readonly repoRoot: string;
+      readonly branch: string;
+    }) => Effect.Effect<
+      { readonly commit: string | null; readonly checkedOut: boolean },
+      HandoffGitError
+    >;
+    /** The branch `cwd` is on and its tip, or null for a detached checkout or no commit. */
+    readonly head: (
+      cwd: string,
+    ) => Effect.Effect<{ readonly branch: string; readonly tip: string } | null>;
+    /**
+     * Refuses as `apply` would where the branch is `there`: checked out at another commit,
+     * or with commits `tip` lacks. A commit `cwd` does not have counts as one `tip` lacks.
+     */
+    readonly checkBranch: (input: {
+      readonly cwd: string;
+      readonly branch: string;
+      readonly tip: string;
+      readonly there: { readonly commit: string | null; readonly checkedOut: boolean };
+    }) => Effect.Effect<void, HandoffBranchCheckedOutError | HandoffBranchDivergedError>;
     /** Whether `cwd` is a git checkout with a commit, which `pack` needs. */
     readonly canPack: (cwd: string) => Effect.Effect<boolean>;
     /**
@@ -1336,6 +1370,47 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const branchState: HandoffGit["Service"]["branchState"] = Effect.fn("HandoffGit.branchState")(
+    function* ({ repoRoot, branch }) {
+      const ref = `refs/heads/${branch}`;
+      const existing = yield* git(repoRoot, ["rev-parse", "--verify", "--quiet", ref], {
+        allowNonZeroExit: true,
+      });
+      let checkedOut = false;
+      yield* streamNullRecords(repoRoot, ["worktree", "list", "--porcelain", "-z"], (field) => {
+        if (field === `branch ${ref}`) checkedOut = true;
+      });
+      return { commit: existing.exitCode === 0 ? existing.stdout.trim() : null, checkedOut };
+    },
+  );
+
+  const head: HandoffGit["Service"]["head"] = Effect.fn("HandoffGit.head")(
+    function* (cwd) {
+      const name = yield* git(cwd, ["symbolic-ref", "--quiet", "HEAD"], {
+        allowNonZeroExit: true,
+      });
+      const branch = name.exitCode === 0 ? branchNameFromHeadRef(name.stdout) : null;
+      if (branch === null) return null;
+      return { branch, tip: yield* out(cwd, ["rev-parse", "HEAD"]) };
+    },
+    Effect.orElseSucceed(() => null),
+  );
+
+  const checkBranch: HandoffGit["Service"]["checkBranch"] = Effect.fn("HandoffGit.checkBranch")(
+    function* ({ cwd, branch, tip, there }) {
+      if (there.commit === tip) return;
+      // The other machine names this commit; only an object id goes on git's command line.
+      const canAdvance =
+        there.commit === null ||
+        (/^[0-9a-f]{40,64}$/.test(there.commit) &&
+          (yield* ok(cwd, ["merge-base", "--is-ancestor", there.commit, tip]).pipe(
+            Effect.orElseSucceed(() => false),
+          )));
+      const blocker = branchBlocker(branch, there.checkedOut, canAdvance);
+      if (blocker !== undefined) return yield* blocker;
+    },
+  );
+
   const canPack: HandoffGit["Service"]["canPack"] = (cwd) =>
     ok(cwd, ["rev-parse", "--verify", "HEAD"]).pipe(Effect.orElseSucceed(() => false));
 
@@ -2177,21 +2252,16 @@ const make = Effect.gen(function* () {
               allowNonZeroExit: true,
             });
             const previous = existing.exitCode === 0 ? existing.stdout.trim() : null;
-            if (!(yield* branchAvailable)) {
-              if (name === targetBranch) {
-                targetBranch = null;
-                continue;
-              }
-              if (previous === commit) continue;
-              return yield* new HandoffBranchCheckedOutError({ branch: name });
-            }
-            if (previous === commit) continue;
             const canAdvance =
               previous === null ||
               (yield* ok(repoRoot, ["merge-base", "--is-ancestor", previous, commit]));
-            if (!canAdvance) {
-              return yield* new HandoffBranchDivergedError({ branch: name });
+            if (!(yield* branchAvailable) && name === targetBranch) {
+              targetBranch = null;
+              continue;
             }
+            if (previous === commit) continue;
+            const blocker = branchBlocker(name, !(yield* branchAvailable), canAdvance);
+            if (blocker !== undefined) return yield* blocker;
             // Register undo only for a successful compare-and-swap. A later change wins.
             const restore = previous === null ? ["-d", ref, commit] : [ref, previous, commit];
             yield* Effect.uninterruptible(
@@ -2335,7 +2405,7 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return HandoffGit.of({ canPack, pack, apply });
+  return HandoffGit.of({ branchState, head, checkBranch, canPack, pack, apply });
 });
 
 export const layer = Layer.effect(HandoffGit, make);

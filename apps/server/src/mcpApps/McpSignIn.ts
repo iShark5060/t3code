@@ -26,6 +26,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -98,10 +99,18 @@ export class McpSignIn extends Context.Service<
   }
 >()("t3/mcpApps/McpSignIn") {}
 
-/** How long a server may take to say whether it takes a sign-in before the page shows none. */
-const GATEWAY_STATUS_WAIT = "10 seconds";
+/**
+ * Longer than `status()` waits for discovery, so a server whose GET hangs is reported from HEAD
+ * rather than as unreachable. A token refresh already under way still finishes first.
+ */
+const GATEWAY_STATUS_WAIT = Duration.sum(McpClientOAuth.STATUS_WAIT, Duration.seconds(2));
 
 const isSignInError = Schema.is(ProviderMcpSignInError);
+
+/** A server that sent its own Authorization header needs no sign-in, whatever OAuth it offers. */
+const hasOwnAuthorization = (server: ResolvedMcpServer) =>
+  server.transport.type === "http" &&
+  server.transport.headers.some((header) => header.name.toLowerCase() === "authorization");
 
 const make = Effect.gen(function* () {
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
@@ -326,7 +335,6 @@ const make = Effect.gen(function* () {
   const start = Effect.fn("McpSignIn.start")(
     function* (input: ProviderMcpSignInStartInput) {
       const key = ownerKey(input);
-      owners.delete(key);
       const target = yield* gatewayTarget(input);
       if (target !== undefined) {
         const started = yield* target.oauth.start(target.server).pipe(Effect.result);
@@ -344,11 +352,23 @@ const make = Effect.gen(function* () {
         if (Option.isNone(native)) return yield* fail(input.server, started.failure.detail);
       }
       const { providerThread, mcpSignIn } = yield* resolve(input);
-      owners.set(key, { owner: "agent" });
-      const { authorizationUrl } = yield* mcpSignIn.start({
-        providerThread,
-        server: input.server,
-      });
+      const previous = owners.get(key);
+      const attempt = { owner: "agent" } as const;
+      owners.set(key, attempt);
+      const { authorizationUrl } = yield* mcpSignIn
+        .start({
+          providerThread,
+          server: input.server,
+        })
+        .pipe(
+          Effect.onError(() =>
+            Effect.sync(() => {
+              if (owners.get(key) !== attempt) return;
+              if (previous === undefined) owners.delete(key);
+              else owners.set(key, previous);
+            }),
+          ),
+        );
       if (authorizationUrl === null) yield* signedIn(input.server, input);
       return {
         authorizationUrl,
@@ -411,10 +431,13 @@ const make = Effect.gen(function* () {
     function* (input: ProviderMcpSignInCompleteInput) {
       const key = ownerKey(input);
       const attempt = owners.get(key);
+      if (attempt === undefined) {
+        return yield* fail(input.server, `Start the sign-in to ${input.server} again.`);
+      }
       const forget = () => {
         if (owners.get(key) === attempt) owners.delete(key);
       };
-      if (attempt?.owner === "t3") {
+      if (attempt.owner === "t3") {
         // Labs, the provider instance and the server must all still route through T3.
         const target = yield* gatewayTarget(input);
         if (target === undefined) {
@@ -589,7 +612,7 @@ const make = Effect.gen(function* () {
                 ? ("signed-in" as const)
                 : signIn === "signedIn"
                   ? ("signed-out" as const)
-                  : signIn === "signedOut"
+                  : signIn === "signedOut" && !hasOwnAuthorization(server)
                     ? ("signed-out" as const)
                     : signIn === "unreachable"
                       ? ("unreachable" as const)
@@ -828,6 +851,7 @@ const make = Effect.gen(function* () {
     if (
       server?.transport.type !== "http" ||
       parseCredentialDestination(server.transport.url) === undefined ||
+      hasOwnAuthorization(server) ||
       (yield* oauth.value.holdsToken(server))
     ) {
       return;

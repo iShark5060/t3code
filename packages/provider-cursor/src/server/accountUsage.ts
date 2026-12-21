@@ -11,11 +11,13 @@ import * as Fiber from "effect/Fiber";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import type { CursorCredentialSource } from "./accountCache.ts";
 import { DEFAULT_CURSOR_API_ENDPOINT, exchangeCursorApiKey } from "./apiKey.ts";
+import { CursorUsageResponse } from "./usageLimits.ts";
 
 function object(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -40,6 +42,8 @@ export interface CursorAccountUsageReadResult {
   readonly records: readonly UsageRecord[];
   readonly missing: boolean;
   readonly error: string | null;
+  /** Start of the billing cycle in which Cursor reports usage; its history should reach it. */
+  readonly usageSinceMs?: number;
 }
 
 class CursorAccountUsageInvalidError extends Schema.TaggedError<CursorAccountUsageInvalidError>()(
@@ -75,6 +79,39 @@ const pageRequestBody = (
 
 const billedEventIdentity = (...fields: readonly unknown[]) => JSON.stringify(fields);
 
+function mergeAccountAndTeamRecords(
+  accountRecords: readonly UsageRecord[],
+  teamRecords: readonly UsageRecord[],
+  eventsWithoutConversation: WeakMap<UsageRecord, string>,
+): readonly UsageRecord[] {
+  if (teamRecords.length === 0) return accountRecords;
+  if (accountRecords.length === 0) return teamRecords;
+
+  const identity = (record: UsageRecord) =>
+    eventsWithoutConversation.get(record) ??
+    billedEventIdentity(
+      record.timestampMs,
+      record.model,
+      record.sessionId,
+      record.totals,
+      record.reportedCostUsd,
+    );
+  // Without a conversation ID, require an exact raw event match before dropping an account row.
+  const remainingTeamCopies = new Map<string, number>();
+  for (const record of teamRecords) {
+    const key = identity(record);
+    remainingTeamCopies.set(key, (remainingTeamCopies.get(key) ?? 0) + 1);
+  }
+  const accountOnly = accountRecords.filter((record) => {
+    const key = identity(record);
+    const remaining = remainingTeamCopies.get(key) ?? 0;
+    if (remaining === 0) return true;
+    remainingTeamCopies.set(key, remaining - 1);
+    return false;
+  });
+  return [...accountOnly, ...teamRecords];
+}
+
 const textEncoder = new TextEncoder();
 
 function canonicalJson(value: unknown): string {
@@ -99,6 +136,8 @@ function boundaryOverlap(previous: readonly string[], current: readonly string[]
   }
   return lengths.at(-1) ?? 0;
 }
+
+const TEAM_MEMBERSHIP_DENIAL = "User is not a member of this team";
 
 /** Never forward the access token through a redirect. */
 const NO_REDIRECT: RequestInit = { redirect: "error" };
@@ -184,7 +223,40 @@ export const makeCursorAccountUsageReader = Effect.gen(function* () {
       const session = yield* Cache.get(sessions, credentialSource.apiKey);
       const { accessToken, teamIds, userId } = session;
       accountKey = session.accountKey;
+      const periodUsage = yield* httpClient
+        .execute(
+          HttpClientRequest.post(
+            `${DEFAULT_CURSOR_API_ENDPOINT}/aiserver.v1.DashboardService/GetCurrentPeriodUsage`,
+          ).pipe(
+            HttpClientRequest.bearerToken(accessToken),
+            HttpClientRequest.setHeaders({
+              "connect-protocol-version": "1",
+              "x-cursor-client-type": "cli",
+            }),
+            HttpClientRequest.bodyJsonUnsafe({}),
+          ),
+        )
+        .pipe(
+          Effect.flatMap(HttpClientResponse.filterStatusOk),
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(CursorUsageResponse)),
+          Effect.map(({ billingCycleStart, planUsage }) => {
+            const cycleStartMs = Number(billingCycleStart);
+            const used = [
+              planUsage?.totalPercentUsed,
+              planUsage?.autoPercentUsed,
+              planUsage?.apiPercentUsed,
+            ].some((percent) => percent !== undefined && percent > 0);
+            return used && Number.isFinite(cycleStartMs) && cycleStartMs > 0
+              ? cycleStartMs
+              : undefined;
+          }),
+          Effect.provideService(FetchHttpClient.RequestInit, NO_REDIRECT),
+          Effect.timeout(Duration.seconds(10)),
+          Effect.orElseSucceed(() => undefined),
+          Effect.forkScoped,
+        );
       const pageSlots = yield* Semaphore.make(6);
+      const eventsWithoutConversation = new WeakMap<UsageRecord, string>();
       // Omitting teamId returns personal history; team history also needs the current user filter.
       const readScope = Effect.fn("CursorAccountUsage.readScope")(function* (teamId?: number) {
         const pageRequest = HttpClientRequest.post(
@@ -228,6 +300,21 @@ export const makeCursorAccountUsageReader = Effect.gen(function* () {
                 ),
               );
             if (response.status === 401 || response.status === 403) {
+              // Cursor denies own-user team history to owners who are not members of that team,
+              // so the team has none to read. Every other rejection is a rejected sign-in.
+              if (
+                teamId !== undefined &&
+                (yield* response.text.pipe(Effect.orElseSucceed(() => ""))).includes(
+                  TEAM_MEMBERSHIP_DENIAL,
+                )
+              ) {
+                return {
+                  accountKey,
+                  records: [],
+                  missing: false,
+                  error: null,
+                } satisfies CursorAccountUsageReadResult;
+              }
               yield* Cache.invalidate(sessions, credentialSource.apiKey);
               return {
                 accountKey,
@@ -361,7 +448,7 @@ export const makeCursorAccountUsageReader = Effect.gen(function* () {
                 reportedCostUsd,
               ),
             );
-            normalized.push({
+            const record = {
               provider: "cursor",
               timestampMs,
               model: event.model,
@@ -371,7 +458,11 @@ export const makeCursorAccountUsageReader = Effect.gen(function* () {
               reportedCostUsd,
               speed: "standard",
               dedupeKey: key,
-            });
+            } satisfies UsageRecord;
+            if (sessionId === "" && teamIds.length > 0) {
+              eventsWithoutConversation.set(record, canonicalJson(event));
+            }
+            normalized.push(record);
           }
           pages.push({ start, end: normalized.length, overlap });
           if (events.length < pageSize) break;
@@ -418,11 +509,18 @@ export const makeCursorAccountUsageReader = Effect.gen(function* () {
       );
       const failure = results.find((result) => result.error !== null);
       if (failure !== undefined) return failure;
+      const [accountRecords = [], ...teams] = results.map((result) => result.records);
+      const usageSinceMs = yield* Fiber.join(periodUsage);
       return {
         accountKey,
-        records: results.flatMap((result) => result.records),
+        records: mergeAccountAndTeamRecords(
+          accountRecords,
+          teams.flat(),
+          eventsWithoutConversation,
+        ),
         missing: false,
         error: null,
+        ...(usageSinceMs === undefined ? {} : { usageSinceMs }),
       } satisfies CursorAccountUsageReadResult;
     });
     return yield* read.pipe(

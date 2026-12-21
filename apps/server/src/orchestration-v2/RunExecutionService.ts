@@ -1221,6 +1221,7 @@ export const layer: Layer.Layer<
         .captureBaseline({
           scope: input.checkpointScope,
           ordinalWithinScope: Math.max(0, input.run.ordinal - 1),
+          startOrdinalWithinScope: input.run.ordinal,
           sourceOrdinalWithinScope: input.sourceOrdinalWithinScope,
           thread: input.appThread,
         })
@@ -2309,11 +2310,22 @@ export const layer: Layer.Layer<
           yield* trackChildLifecycle(event, deliveredEvent !== null);
           yield* scheduleIdleFlush;
         });
+        let routedAhead = yield* Ref.get(eventRouting);
         const consumeEvents = eventSink
           .consumeProviderEvents(
             // Image reads happen here, before an event can join the shared provider commit.
             eventSubscription.events.pipe(
               Stream.mapEffect(withMessageMediaSizes),
+              Stream.filter((event) => {
+                // Shared sessions deliver every thread's events. Drop ones this run would reject
+                // before they join the commit queue; keep routing changes. After the root turn,
+                // every event still rechecks whether ingestion can stop.
+                if (routedAhead.rootTurnEnded) return true;
+                const [accepted, routing] = routeProviderEvent(event, routeIdentity, routedAhead);
+                const keep = accepted || routing !== routedAhead;
+                routedAhead = routing;
+                return keep;
+              }),
               Stream.merge(Stream.fromQueue(idleFlushTicks), { haltStrategy: "left" }),
             ),
             (event) =>

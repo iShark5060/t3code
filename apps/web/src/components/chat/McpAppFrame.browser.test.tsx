@@ -270,6 +270,36 @@ describe("McpApp document link", () => {
     }
   });
 
+  it("keeps waiting when another script messages before the bootstrap", () => {
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const channel = new MessageChannel();
+    const stop = vi.fn();
+    const link = attachMcpAppDocumentLink(frame, DOCUMENT_PROOF, vi.fn(), stop);
+    try {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          data: "pb_handshake",
+          ports: [channel.port1],
+        }),
+      );
+      expect(stop).not.toHaveBeenCalled();
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          data: { t3: MCP_APP_DOCUMENT_MESSAGE, proof: DOCUMENT_PROOF },
+          ports: [channel.port2],
+        }),
+      );
+      expect(stop).not.toHaveBeenCalled();
+    } finally {
+      link.dispose();
+      channel.port1.close();
+      frame.remove();
+    }
+  });
+
   it("stops a loaded frame with no bootstrap", () => {
     using _timers = fakeTimers();
     const frame = document.createElement("iframe");

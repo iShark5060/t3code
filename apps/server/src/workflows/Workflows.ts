@@ -2,6 +2,7 @@ import {
   type WorkflowCounts,
   type WorkflowHook,
   WorkflowQuestion,
+  type WorkflowRunDetail,
   type WorkflowRunReference,
   type WorkflowRunsAboutInput,
   applyWorkflowRunsUpdate,
@@ -131,7 +132,10 @@ export class Workflows extends Context.Service<
       name: string,
       options: { readonly by: string; readonly reason?: string | undefined },
     ) => Effect.Effect<"withdrawn" | "not_open", WorkflowError>;
-    readonly get: (runId: string) => Effect.Effect<
+    readonly get: (
+      runId: string,
+      includeParent?: boolean,
+    ) => Effect.Effect<
       {
         readonly run: WorkflowStore.WorkflowRun;
         readonly steps: ReadonlyArray<WorkflowStore.WorkflowStep>;
@@ -139,6 +143,7 @@ export class Workflows extends Context.Service<
         /** Its open questions. */
         readonly questions: ReadonlyArray<WorkflowQuestion>;
         readonly children?: ReadonlyArray<WorkflowStore.WorkflowRun>;
+        readonly parent?: Exclude<WorkflowRunDetail["parent"], undefined>;
       },
       WorkflowRunNotFoundError | WorkflowInputError
     >;

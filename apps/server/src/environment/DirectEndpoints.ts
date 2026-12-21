@@ -5,7 +5,6 @@ import {
   readTailscaleStatus,
 } from "@t3tools/tailscale";
 import * as Context from "effect/Context";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -30,13 +29,11 @@ import {
   isLoopbackHost,
   isPrivateNetworkAddress,
   isVirtualInterface,
+  isVpnTunnelAddress,
   WINDOWS_HOST_ADAPTER_MAC,
 } from "../startupAccess.ts";
 
 type NetworkInterfacesMap = ReturnType<typeof NodeOS.networkInterfaces>;
-
-// Stay below the config discovery timeout so slow Tailscale drops only the tailnet name.
-const TAILSCALE_ENDPOINT_TIMEOUT = Duration.seconds(3);
 
 export class DirectEndpoints extends Context.Service<
   DirectEndpoints,
@@ -50,6 +47,9 @@ export class DirectEndpoints extends Context.Service<
 // Wildcard binds stay IPv4: the private-network listener check accepts only IPv4 peers.
 const isAdvertisableAddress = (address: string): boolean =>
   NodeNet.isIPv4(address) && !address.startsWith("127.") && isPrivateNetworkAddress(address);
+
+const canonicalizeAddress = (address: string): string =>
+  NodeNet.isIPv6(address) ? new URL(`http://[${address}]/`).hostname.slice(1, -1) : address;
 
 // macOS utun names need Tailscale's IPv6 range to identify them; WARP shares its IPv4 range.
 const isTailscaleInterface = (
@@ -71,7 +71,9 @@ export function resolveBoundEndpoints(input: {
   if (isLoopbackHost(input.host)) return [];
   const tailscaleAddresses = new Set(
     Object.entries(input.interfaces).flatMap(([name, entries = []]) =>
-      isTailscaleInterface(name, entries) ? entries.map((entry) => entry.address) : [],
+      isTailscaleInterface(name, entries)
+        ? entries.map((entry) => canonicalizeAddress(entry.address))
+        : [],
     ),
   );
   const addresses = isWildcardHost(input.host)
@@ -86,13 +88,16 @@ export function resolveBoundEndpoints(input: {
             !entry.internal &&
             entry.family === "IPv4" &&
             isAdvertisableAddress(entry.address) &&
+            !isVpnTunnelAddress(entry.address) &&
             !(input.platform === "win32" && WINDOWS_HOST_ADAPTER_MAC.test(entry.mac)),
         )
         .map((entry) => entry.address)
-    : [input.host!].filter(
-        (address) =>
-          isAdvertisableAddress(address) || (NodeNet.isIPv6(address) && isTailnetHost(address)),
-      );
+    : [input.host!]
+        .filter(
+          (address) =>
+            isAdvertisableAddress(address) || (NodeNet.isIPv6(address) && isTailnetHost(address)),
+        )
+        .map(canonicalizeAddress);
   return [...new Set(addresses)]
     .filter((address) => !input.onCloudVm || tailscaleAddresses.has(address))
     .map((address) => ({
@@ -144,31 +149,37 @@ const readIsolatedLinuxBridges = Effect.fn("DirectEndpoints.readIsolatedLinuxBri
 });
 
 /**
- * AWS, GCP, Azure, DigitalOcean, Hetzner, Linode, Vultr, and Oracle all serve
- * instance metadata at this address. A plain TCP connect skips HTTP proxies,
- * which would otherwise answer for a machine that is not in a cloud.
+ * Most clouds serve instance metadata here. A raw socket skips HTTP proxies
+ * that would answer for any machine, and only an HTTP reply counts: a VPN
+ * tunnel such as Tailscale's can accept the connect with nothing behind it.
  */
 const CLOUD_METADATA_ADDRESS = "169.254.169.254";
 const CLOUD_METADATA_TIMEOUT_MS = 300;
 
-const probeCloudMetadata = Effect.callback<boolean>((resume) => {
-  const socket = NodeNet.connect({
-    host: CLOUD_METADATA_ADDRESS,
-    port: 80,
-    timeout: CLOUD_METADATA_TIMEOUT_MS,
+/** @public */
+export const probeCloudMetadata = (host = CLOUD_METADATA_ADDRESS, port = 80) =>
+  Effect.callback<boolean>((resume) => {
+    const socket = NodeNet.connect({ host, port, timeout: CLOUD_METADATA_TIMEOUT_MS });
+    let received = "";
+    let settled = false;
+    const settle = (found: boolean) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resume(Effect.succeed(found));
+    };
+    socket.once("connect", () => {
+      socket.write(`GET / HTTP/1.0\r\nHost: ${host}\r\n\r\n`);
+    });
+    socket.on("data", (chunk: Buffer) => {
+      received += chunk.toString("latin1", 0, 5);
+      if (received.length >= 5) settle(received.startsWith("HTTP/"));
+    });
+    socket.once("close", () => settle(false));
+    socket.once("timeout", () => settle(false));
+    socket.once("error", () => settle(false));
+    return Effect.sync(() => socket.destroy());
   });
-  let settled = false;
-  const settle = (found: boolean) => {
-    if (settled) return;
-    settled = true;
-    socket.destroy();
-    resume(Effect.succeed(found));
-  };
-  socket.once("connect", () => settle(true));
-  socket.once("timeout", () => settle(false));
-  socket.once("error", () => settle(false));
-  return Effect.sync(() => socket.destroy());
-});
 
 /** @public */
 export const make = Effect.gen(function* () {
@@ -183,7 +194,7 @@ export const make = Effect.gen(function* () {
   // so only it checks once whether it runs in a cloud. The check starts now so
   // the first client does not wait for its timeout.
   const onCloudVm = config.privateNetworkOnly
-    ? yield* Effect.cached(probeCloudMetadata)
+    ? yield* Effect.cached(probeCloudMetadata())
     : Effect.succeed(false);
   yield* Effect.forkDetach(onCloudVm);
 
@@ -237,8 +248,7 @@ export const make = Effect.gen(function* () {
             Effect.map((reachable) => (reachable ? httpBaseUrl : null)),
           );
         }),
-        Effect.timeoutOption(TAILSCALE_ENDPOINT_TIMEOUT),
-        Effect.map(Option.flatMap(Option.fromNullishOr)),
+        Effect.map(Option.fromNullishOr),
         Effect.orElseSucceed(() => Option.none<string>()),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(HttpClient.HttpClient, httpClient),

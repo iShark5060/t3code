@@ -104,4 +104,14 @@ describe("offeredPromptSuggestion", () => {
     const runs = [ranRun(firstRun, 1, "rolled_back"), ranRun(secondRun, 2, "rolled_back")];
     expect(offeredPromptSuggestion(suggestion, latest(runs[1]!), runs)).toBeNull();
   });
+
+  it("withholds the suggestion while background work will resume the thread", () => {
+    const runs = [ranRun(firstRun, 1, "completed")];
+    expect(
+      offeredPromptSuggestion(suggestion, latest(runs[0]!), runs, [{ kind: "subagent" }]),
+    ).toBeNull();
+    expect(offeredPromptSuggestion(suggestion, latest(runs[0]!), runs, [{ kind: "command" }])).toBe(
+      suggestion,
+    );
+  });
 });

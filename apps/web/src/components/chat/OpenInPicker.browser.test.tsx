@@ -38,10 +38,21 @@ vi.mock(import("../../state/use-atom-command"), async (importOriginal) => ({
   ...(await importOriginal()),
   useAtomCommand: (() => state.run) as never,
 }));
-vi.mock(import("../../state/environments"), async (importOriginal) => ({
-  ...(await importOriginal()),
-  useEnvironment: (() => ({ label: "Test host" })) as never,
-}));
+vi.mock(import("../../connection/catalog"), async (importOriginal) => {
+  const { Atom } = await import("effect/reactivity");
+  const actual = await importOriginal();
+  const catalogValueAtom = Atom.make({
+    isReady: true,
+    entries: new Map([[EnvironmentId.make("selected"), { target: { label: "Test host" } }]]),
+  });
+  return {
+    ...actual,
+    environmentCatalog: {
+      ...actual.environmentCatalog,
+      catalogValueAtom: catalogValueAtom as never,
+    },
+  };
+});
 vi.mock(import("../../editorPreferences"), async (importOriginal) => {
   const actual = await importOriginal();
   return {
@@ -65,7 +76,7 @@ vi.mock(import("../../remoteOpen"), async (importOriginal) => ({
 }));
 
 import { OpenInPicker } from "./OpenInPicker";
-import type { FileManagerAction } from "./OpenInPicker.logic";
+import { shouldShowOpenInPicker, type FileManagerAction } from "./OpenInPicker.logic";
 import {
   registerOpenFavoriteEditorCommand,
   useOpenFavoriteEditorShortcut,
@@ -74,6 +85,36 @@ import {
 const primary = EnvironmentId.make("primary");
 const selected = EnvironmentId.make("selected");
 const editors: readonly EditorId[] = ["vscode"];
+
+describe("desktop WSL picker visibility", () => {
+  it("requires an editor available in the WSL environment", () => {
+    const input = {
+      activeProjectName: "Project",
+      activeThreadEnvironmentId: selected,
+      primaryEnvironmentId: primary,
+      hostEnvironmentId: null,
+      remoteOpenMode: "local-exec" as const,
+      isDesktopWslBackend: true,
+    };
+
+    expect(shouldShowOpenInPicker({ ...input, availableEditors: [] })).toBe(false);
+    expect(shouldShowOpenInPicker({ ...input, availableEditors: editors })).toBe(true);
+  });
+
+  it("requires an editor when the WSL environment is primary", () => {
+    expect(
+      shouldShowOpenInPicker({
+        activeProjectName: "Project",
+        activeThreadEnvironmentId: primary,
+        primaryEnvironmentId: primary,
+        hostEnvironmentId: null,
+        remoteOpenMode: "local-exec",
+        availableEditors: [],
+        isDesktopWslBackend: true,
+      }),
+    ).toBe(false);
+  });
+});
 
 async function setup() {
   state.allowed.clear();
@@ -105,7 +146,7 @@ async function setup() {
       const node = (
         <OpenInPicker
           environmentId={selected}
-          keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+          openFavoriteEditorShortcutLabel={null}
           availableEditors={availableEditors}
           openInCwd={openInCwd}
           fileManagerAction={fileManagerAction}

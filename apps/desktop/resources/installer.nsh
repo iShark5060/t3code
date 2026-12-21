@@ -44,6 +44,16 @@
     ${EndIf}
   !endif
 
+  ; The AppContainer-sandboxed GPU process must read the install dir (electron/electron#51761).
+  ; Not fatal: the app still runs where the GPU sandbox does not need the grant.
+  Push $0
+  nsExec::Exec `"$SYSDIR\icacls.exe" "$INSTDIR" /grant "*S-1-15-2-2:(OI)(CI)(RX)"`
+  Pop $0
+  ${If} $0 != 0
+    DetailPrint "Could not grant sandboxed processes read access to $INSTDIR (icacls exit $0)"
+  ${EndIf}
+  Pop $0
+
   # The template relaunches after a silent install only with --force-run, which WinGet does not pass.
   ${If} ${Silent}
   ${AndIfNot} ${isForceRun}
@@ -52,3 +62,47 @@
     ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" ""
   ${EndIf}
 !macroend
+
+# electron-updater (patched) marks only the installer it spawns directly; a one-click per-user
+# installer never elevates itself, so an elevated token there is the app's own. Relaunch with it
+# instead of Explorer's. The elevate.exe retry and manual runs stay on the stock relaunch.
+!ifdef ONE_CLICK
+  !ifndef INSTALL_MODE_PER_ALL_USERS
+    !macro customStartApp
+      Push $R0
+      Push $R1
+      Push $R2
+      StrCpy $R2 0
+      ${If} ${isUpdated}
+        ${StdUtils.TestParameter} $R1 "t3-direct-spawn"
+        ${If} $R1 == "true"
+          System::Call 'advapi32::OpenProcessToken(p -1, i 0x0008, *p .R0) i .R1'
+          ${If} $R1 <> 0
+            # 20 = TokenElevation
+            System::Call 'advapi32::GetTokenInformation(p R0, i 20, *i .R2, i 4, *i 0) i .R1'
+            ${If} $R1 = 0
+              StrCpy $R2 0
+            ${EndIf}
+            System::Call 'kernel32::CloseHandle(p R0)'
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+      ${If} $R2 <> 0
+        # electron-updater's detached spawn starts this installer ignoring Ctrl+C, and the app and
+        # its terminals would inherit that from us.
+        System::Call 'kernel32::SetConsoleCtrlHandler(p 0, i 0)'
+        ClearErrors
+        ExecShell "open" "$launchLink" "$startAppArgs"
+        ${If} ${Errors}
+          StrCpy $R2 0
+        ${EndIf}
+      ${EndIf}
+      ${If} $R2 = 0
+        ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$startAppArgs"
+      ${EndIf}
+      Pop $R2
+      Pop $R1
+      Pop $R0
+    !macroend
+  !endif
+!endif

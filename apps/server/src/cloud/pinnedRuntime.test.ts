@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
@@ -46,17 +47,22 @@ const releaseHttpClient = (checksums: string, requests: string[] = []) =>
     const body = new URL(request.url).pathname.endsWith("/SHA256SUMS") ? checksums : archiveBytes;
     return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(body)));
   });
-const extractingRunner = (fs: FileSystem.FileSystem, path: Path.Path, commands: string[] = []) =>
+const extractingRunner = (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  commands: string[] = [],
+  entry = "t3",
+) =>
   ProcessRunner.ProcessRunner.of({
     run: (input) =>
       Effect.gen(function* () {
         commands.push(input.command);
         const targetIndex = input.args.indexOf("-C");
         const stagingDir = input.args[targetIndex + 1];
-        if (input.command !== "tar" || stagingDir === undefined) {
+        if (!/(^|\\)tar(\.exe)?$/.test(input.command) || stagingDir === undefined) {
           return yield* Effect.die(`unexpected command ${input.command}`);
         }
-        yield* fs.writeFileString(path.join(stagingDir, "t3"), "#!/bin/sh\n").pipe(Effect.orDie);
+        yield* fs.writeFileString(path.join(stagingDir, entry), "#!/bin/sh\n").pipe(Effect.orDie);
         return {
           stdout: "",
           stderr: "",
@@ -446,6 +452,62 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
     }),
   );
 
+  it.effect("publishes on Windows once a briefly held staging tree can be renamed", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-runtime-test-" });
+      const finalPaths = pinnedRuntimePaths(path, baseDir, version, "win32");
+      const windowsArchive = `t3-${version}-win32-x64.zip`;
+      const denialChecked = yield* Deferred.make<void>();
+      let denied = false;
+      const install = yield* ensurePinnedRuntimeInstalled({
+        baseDir,
+        version,
+        fs: FileSystem.FileSystem.of({
+          ...fs,
+          rename: (source, target) =>
+            Effect.suspend(() => {
+              if (target !== finalPaths.versionDir || denied) return fs.rename(source, target);
+              denied = true;
+              return Effect.fail(
+                PlatformError.systemError({
+                  _tag: "PermissionDenied",
+                  module: "FileSystem",
+                  method: "rename",
+                  pathOrDescriptor: source,
+                  description: "EPERM: operation not permitted, rename",
+                }),
+              );
+            }),
+          // The install reads the final sentinel after a failed rename, just before it waits to retry.
+          readFileString: (file, encoding) =>
+            fs
+              .readFileString(file, encoding)
+              .pipe(
+                Effect.ensuring(
+                  denied && file === finalPaths.sentinelPath
+                    ? Deferred.succeed(denialChecked, undefined)
+                    : Effect.void,
+                ),
+              ),
+        }),
+        path,
+        platform: "win32",
+        arch: "x64",
+        httpClient: releaseHttpClient(`${yield* archiveHex(archiveBytes)}  ${windowsArchive}\n`),
+        runner: extractingRunner(fs, path, [], "t3.exe"),
+        validate: () => Effect.void,
+      }).pipe(Effect.forkScoped);
+      yield* Deferred.await(denialChecked);
+      yield* TestClock.adjust("1 second");
+
+      assert.deepEqual(yield* Fiber.join(install), finalPaths);
+      assert.isTrue(denied);
+      assert.equal(yield* fs.readFileString(finalPaths.sentinelPath), `${version}\n`);
+    }),
+  );
+
   it.effect("removes staging and leaves no final runtime when validation fails", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -698,6 +760,59 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
       );
       assert.deepEqual(removed, ["1.1.0"]);
     }),
+  );
+
+  it.effect("does not read other processes' command lines on Windows", () =>
+    Effect.gen(function* () {
+      const { baseDir } = yield* setup(["1.0.0"]);
+      const queries: Array<string> = [];
+      const runner = lsofRunner("C:\\Windows\\explorer.exe\n");
+
+      yield* prunePinnedRuntimes({ baseDir, keep: ["2.0.0"] }).pipe(
+        Effect.provideService(
+          ProcessRunner.ProcessRunner,
+          ProcessRunner.ProcessRunner.of({
+            run: (input) => {
+              queries.push([input.command, ...input.args].join(" "));
+              return runner.run(input);
+            },
+          }),
+        ),
+        Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provideService(HostProcess.Environment, {}),
+      );
+      assert.isNotEmpty(queries);
+      for (const query of queries) assert.notInclude(query, "CommandLine");
+    }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
+    "never sees an unrelated process's arguments on a real Windows host",
+    () =>
+      Effect.gen(function* () {
+        const { baseDir } = yield* setup(["1.0.0"]);
+        const secret = "--api-key=t3-repro-not-a-real-secret";
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        yield* spawner.spawn(
+          ChildProcess.make(process.execPath, ["-e", "setTimeout(() => {}, 60_000)", "--", secret]),
+        );
+        const outputs: Array<string> = [];
+        const real = yield* ProcessRunner.ProcessRunner.pipe(Effect.provide(ProcessRunner.layer));
+
+        yield* prunePinnedRuntimes({ baseDir, keep: ["2.0.0"] }).pipe(
+          Effect.provideService(
+            ProcessRunner.ProcessRunner,
+            ProcessRunner.ProcessRunner.of({
+              run: (input) =>
+                real
+                  .run(input)
+                  .pipe(Effect.tap((result) => Effect.sync(() => outputs.push(result.stdout)))),
+            }),
+          ),
+        );
+        assert.isNotEmpty(outputs);
+        for (const output of outputs) assert.notInclude(output, secret);
+      }),
   );
 
   it.effect.each([

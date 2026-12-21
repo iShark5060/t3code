@@ -79,6 +79,8 @@ export interface ProviderChangeRequestWatchFingerprint {
   readonly remarks: string;
   /** True when `status` changes with every check and mergeability change, so pending work needs no detail read. */
   readonly coversDetail?: boolean;
+  /** False when the host returned partial remark state; callers must read activity instead. */
+  readonly includesRemarkState?: boolean;
 }
 
 export interface PullRequestProviderFailure {
@@ -253,7 +255,11 @@ export function tailLogLines(
   text: string,
   lines: number,
 ): { readonly log: string; readonly truncated: boolean } {
-  const all = text.replace(/\n$/, "").split("\n");
+  const body = text.endsWith("\n") ? text.slice(0, -1) : text;
+  // Earlier lines cannot survive the character cap. Retain the preceding code unit
+  // so clipping still knows whether the first visible character splits a surrogate pair.
+  const window = lines > 0 && Number.isInteger(lines) ? body.slice(-LOG_TAIL_MAX_CHARS - 1) : body;
+  const all = window.split("\n");
   const log = all.slice(-lines).join("\n");
   if (log.length <= LOG_TAIL_MAX_CHARS) return { log, truncated: all.length > lines };
   const start = log.length - LOG_TAIL_MAX_CHARS;
@@ -269,6 +275,11 @@ export interface ProviderChangeRequestStat {
 }
 
 export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
+  /**
+   * True when the host did not establish every applied label. `labels` is then only what it could
+   * read; the rest of the detail stands, so reads that ignore labels need not fail with them.
+   */
+  readonly labelsIncomplete?: boolean;
   readonly maintainerCanModify?: boolean;
   readonly headSha?: string | null;
   readonly body: string;

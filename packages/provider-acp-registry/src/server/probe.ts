@@ -62,7 +62,10 @@ const MODEL_DISCOVERY_BATCH_SIZE = 24;
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const boundedText = (value: string, maximumLength: number): string =>
-  value.trim().slice(0, maximumLength);
+  value
+    .trim()
+    .slice(0, maximumLength)
+    .replace(/[\uD800-\uDBFF]$/u, "");
 
 const boundedOpaqueValue = (value: string, maximumLength: number): string | undefined =>
   value.length > 0 && value === value.trim() && value.length <= maximumLength ? value : undefined;
@@ -110,6 +113,7 @@ export function normalizeAcpRegistryWebUrl(value: string): string | undefined {
 }
 
 function normalizedModel(id: string, candidate: AcpRegistryProbeModel): AcpRegistryProbeModel {
+  const group = boundedText(candidate.group ?? "", MAX_NAME_LENGTH);
   return {
     id,
     name: boundedText(candidate.name, MAX_NAME_LENGTH) || id,
@@ -117,6 +121,7 @@ function normalizedModel(id: string, candidate: AcpRegistryProbeModel): AcpRegis
       candidate.description === null
         ? null
         : boundedText(candidate.description, MAX_DESCRIPTION_LENGTH) || null,
+    ...(group ? { group } : {}),
   };
 }
 
@@ -230,7 +235,7 @@ export function acpRegistryLiveCatalogKey(
 ): string {
   if (configuration.models.length === 0) return "";
   return `${configuration.modelsFromModelSelect ? "select" : "list"}:${configuration.models
-    .map((model) => `${model.id}\0${model.name}`)
+    .map((model) => `${model.id}\0${model.name}\0${model.group ?? ""}`)
     .join("\u001f")}`;
 }
 
@@ -249,11 +254,15 @@ export function normalizeAcpRegistryLiveConfiguration(
           name: model.name,
           description: model.description ?? null,
         }))
-      : flattenSelectChoices(modelOption.options).map((model) => ({
-          id: model.value,
-          name: model.name,
-          description: model.description ?? null,
-        }));
+      : modelOption.options.flatMap((candidate) =>
+          ("value" in candidate ? [candidate] : candidate.options).map((model) => ({
+            id: model.value,
+            name: model.name,
+            description: model.description ?? null,
+            // Agents can list one model name under several groups, e.g. a free and a paid provider.
+            ...("value" in candidate ? {} : { group: candidate.name }),
+          })),
+        );
   const boundedCurrentModelId =
     currentModelId === undefined
       ? null
@@ -433,10 +442,12 @@ export type AcpRegistryConfigurationProbe<Requirements = never> = (
 const discoverAcpRegistryModelOptions = Effect.fn("AcpRegistryProbe.discoverModelOptions")(
   function* (
     runtime: AcpSessionRuntime.AcpSessionRuntime["Service"],
-    originalModelId: string | null,
+    original: AcpRegistryLiveConfiguration,
     result: AcpRegistryConfigurationProbeResult,
     discovery: AcpRegistryModelDiscovery,
   ) {
+    const originalModelId = original.currentModelId;
+    const originalOptionIds = new Set(original.configOptions.map(({ id }) => id));
     const modelOption = findModelConfigOption(yield* runtime.getConfigOptions);
     if (modelOption === undefined || originalModelId === null) return;
     const offered = new Set(flattenSelectChoices(modelOption.options).map(({ value }) => value));
@@ -460,9 +471,15 @@ const discoverAcpRegistryModelOptions = Effect.fn("AcpRegistryProbe.discoverMode
                   configOptions,
                   modeState,
                 );
-                return configuration.currentModelId === modelId
-                  ? discovery.onDiscovered(configuration)
-                  : Effect.void;
+                if (configuration.currentModelId !== modelId) return Effect.void;
+                // An option only this model reports belongs to it, whatever its category.
+                const modelOptionIds = configuration.configOptions
+                  .map(({ id }) => id)
+                  .filter(
+                    (id) =>
+                      !originalOptionIds.has(id) || configuration.modelOptionIds?.includes(id),
+                  );
+                return discovery.onDiscovered({ ...configuration, modelOptionIds });
               }),
               // A model the agent refuses keeps no options; the rest still count.
               Effect.ignore,
@@ -730,7 +747,7 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
       if (input.modelDiscovery !== undefined) {
         yield* discoverAcpRegistryModelOptions(
           session.runtime,
-          session.liveConfiguration.currentModelId,
+          session.liveConfiguration,
           result,
           input.modelDiscovery,
         );

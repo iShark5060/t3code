@@ -20,6 +20,7 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { CGROUP_ROOT, cgroup2MountPoint } from "./cgroup.ts";
 import * as ProviderProcesses from "./providerProcesses.ts";
 import { type WindowsKillJob, windowsKillJob } from "./windowsJob.ts";
 
@@ -29,7 +30,7 @@ const AGENTS_PARENT_SLICE = "app-t3code.slice";
 // Low weights yield CPU and disk to the server under contention, where the user manager
 // has those controllers: current systemd delegates cpu, rarely io. TasksMax keeps agents
 // below logind's 33% per-user task limit, leaving forks for the server.
-const AGENTS_PARENT_PROPERTIES = ["CPUWeight=10", "IOWeight=10", "TasksMax=25%"];
+const AGENTS_PARENT_PROPERTIES = ["CPUWeight=10", "IOWeight=10"];
 
 export function ownedAgentSlice(stateDir: string): string {
   const hash = NodeCrypto.createHash("sha256").update(stateDir).digest("hex").slice(0, 12);
@@ -181,10 +182,18 @@ export const make = Effect.gen(function* () {
   const run = (command: string, args: ReadonlyArray<string>) =>
     runner.run({ command, args, timeout: "5 seconds" }).pipe(Effect.option);
 
+  const cgroupRoot = yield* Effect.cached(
+    fileSystem.readFileString("/proc/self/mountinfo").pipe(
+      Effect.map(cgroup2MountPoint),
+      Effect.orElseSucceed(() => CGROUP_ROOT),
+    ),
+  );
+
   const readCgroupFile = (controlGroup: string, file: string) =>
-    fileSystem
-      .readFileString(path.join("/sys/fs/cgroup", controlGroup, file))
-      .pipe(Effect.orElseSucceed(() => ""));
+    cgroupRoot.pipe(
+      Effect.flatMap((root) => fileSystem.readFileString(path.join(root, controlGroup, file))),
+      Effect.orElseSucceed(() => ""),
+    );
 
   // Old agents keep their scopes when the server is killed, and the restarted
   // server resumes their sessions. Stop them first, so two copies of one
@@ -267,12 +276,37 @@ export const make = Effect.gen(function* () {
         });
         return false;
       });
+      // Swap that a cgroup above the agents forbids (memory.swap.max 0, as some VM
+      // images set on user.slice) stalls them at MemoryHigh like no swap at all.
+      // The walk ends at /sys/fs/cgroup itself: in a container with its own cgroup
+      // namespace, that is the container's cgroup and holds its swap limit.
+      let agentsControlGroup = "";
+      const swapForbidden = Effect.gen(function* () {
+        if (agentsControlGroup === "") {
+          const shown = yield* run(systemctl, [
+            "--user",
+            "show",
+            AGENT_SLICE,
+            "--property=ControlGroup",
+          ]);
+          if (shown._tag === "Some" && shown.value.code === 0) {
+            agentsControlGroup = parseKeyValues(shown.value.stdout).get("ControlGroup") ?? "";
+          }
+        }
+        for (let group = agentsControlGroup || "/"; ; group = path.dirname(group)) {
+          if ((yield* readCgroupFile(group, "memory.swap.max")).trim() === "0") return true;
+          if (path.dirname(group) === group) return false;
+        }
+      });
       // VMs and containers can resize RAM live, so each launch re-checks the total
       // the limits came from. A failed update is retried by the next launch.
       // An unreadable meminfo keeps the throttle, as before swap was checked.
       const readHasSwap = fileSystem.readFileString("/proc/meminfo").pipe(
         Effect.map((text) => /^SwapTotal:\s*0 kB$/m.exec(text) === null),
         Effect.orElseSucceed(() => true),
+        Effect.flatMap((hasSwap) =>
+          hasSwap ? Effect.map(swapForbidden, (forbidden) => !forbidden) : Effect.succeed(false),
+        ),
       );
       let appliedTotal: number | undefined;
       let appliedHasSwap: boolean | undefined;
@@ -301,7 +335,33 @@ export const make = Effect.gen(function* () {
         }),
       );
       yield* applyMemoryLimits;
-      yield* setProperties(AGENTS_PARENT_SLICE, AGENTS_PARENT_PROPERTIES);
+      // A quarter of systemd's task limit keeps agents below logind's 33% per-user cap. Sent as
+      // a count: systemd before v260 saves a set-property percentage as a tenth of itself.
+      const taskLimits = yield* Effect.forEach(["pid_max", "threads-max"], (file) =>
+        fileSystem.readFileString(`/proc/sys/kernel/${file}`).pipe(
+          Effect.map((text) => Number.parseInt(text, 10)),
+          Effect.orElseSucceed(() => Number.NaN),
+        ),
+      );
+      const tasksMax = Math.floor(Math.min(...taskLimits) / 4);
+      // Earlier servers left that percentage in its own drop-in, which outranks the count.
+      yield* fileSystem
+        .remove(
+          path.join(
+            runtimeDir,
+            "systemd/user.control",
+            `${AGENTS_PARENT_SLICE}.d`,
+            "50-TasksMaxScale.conf",
+          ),
+          { force: true },
+        )
+        .pipe(Effect.ignore);
+      yield* setProperties(
+        AGENTS_PARENT_SLICE,
+        Number.isFinite(tasksMax) && tasksMax > 0
+          ? [...AGENTS_PARENT_PROPERTIES, `TasksMax=${tasksMax}`]
+          : AGENTS_PARENT_PROPERTIES,
+      );
       yield* Effect.logInfo("Agent scopes are on", {
         slice: AGENT_SLICE,
         ...agentSliceMemoryLimits(totalMemoryBytes(), yield* readHasSwap),
@@ -457,7 +517,7 @@ export const make = Effect.gen(function* () {
 
   const kill: AgentScopeShape["kill"] = Effect.fn("AgentScope.kill")(function* (threadId) {
     const tracked = scopeByThread.get(threadId);
-    if (tracked === undefined || tracked.shared) return false;
+    if (tracked === undefined || tracked.shared) return yield* killThreadProcesses(threadId);
     const scope = yield* systemd;
     if (scope === undefined) return false;
     const shown = yield* run(scope.systemctl, [
@@ -473,12 +533,13 @@ export const make = Effect.gen(function* () {
     // cgroup.kill (Linux 5.14+) kills the whole tree at once; systemd's kill is the fallback.
     const killedByCgroup =
       controlGroup.length > 0 &&
-      (yield* fileSystem
-        .writeFileString(path.join("/sys/fs/cgroup", controlGroup, "cgroup.kill"), "1")
-        .pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        ));
+      (yield* cgroupRoot.pipe(
+        Effect.flatMap((root) =>
+          fileSystem.writeFileString(path.join(root, controlGroup, "cgroup.kill"), "1"),
+        ),
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      ));
     if (killedByCgroup) return true;
     const killed = yield* run(scope.systemctl, [
       "--user",
@@ -507,8 +568,9 @@ export const make = Effect.gen(function* () {
       sliceControlGroup = controlGroup;
     }
     const ownedControlGroup = path.join(sliceControlGroup, ownedSlice);
+    const root = yield* cgroupRoot;
     const entries = yield* fileSystem
-      .readDirectory(path.join("/sys/fs/cgroup", ownedControlGroup))
+      .readDirectory(path.join(root, ownedControlGroup))
       .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
     const threadByUnit = new Map(
       [...scopeByThread].flatMap(([threadId, tracked]) =>
@@ -524,6 +586,82 @@ export const make = Effect.gen(function* () {
           : [{ path: path.join(ownedControlGroup, unit), threadId: threadByUnit.get(unit), agent }];
       }),
     } satisfies AgentControlGroups;
+  });
+
+  const attributions = new Set<Parameters<AgentScopeShape["attribute"]>[0]>();
+  const attribute: AgentScopeShape["attribute"] = (input) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        const entry = { ...input };
+        attributions.add(entry);
+        return entry;
+      }),
+      (entry) => Effect.sync(() => attributions.delete(entry)),
+    ).pipe(Effect.asVoid);
+
+  // Native session ids are only unique within one agent process, so an attribution
+  // answers only for the scope its own agent runs in.
+  const threadOfEnvironment = (
+    environ: string,
+    owners: ReadonlyArray<Parameters<AgentScopeShape["attribute"]>[0]>,
+  ) => {
+    for (const entry of environ.split("\0")) {
+      const index = entry.indexOf("=");
+      if (index <= 0) continue;
+      const name = entry.slice(0, index);
+      for (const owner of owners) {
+        if (owner.variable !== name) continue;
+        const threadId = owner.threadOf(entry.slice(index + 1));
+        if (threadId !== undefined) return threadId;
+      }
+    }
+    return undefined;
+  };
+
+  const threadProcesses: AgentScopeShape["threadProcesses"] = Effect.fn(
+    "agentScope.threadProcesses",
+  )(function* (controlGroup) {
+    const unit = path.basename(controlGroup);
+    const owners = [...attributions].filter((owner) => owner.unit() === unit);
+    if (owners.length === 0) return [];
+    const pids = (yield* readCgroupFile(controlGroup, "cgroup.procs"))
+      .split("\n")
+      .flatMap((line) => (/^\d+$/.test(line) ? [Number(line)] : []));
+    const owned = yield* Effect.forEach(pids, (pid) =>
+      fileSystem.readFileString(`/proc/${pid}/environ`).pipe(
+        Effect.map((environ) => {
+          const threadId = threadOfEnvironment(environ, owners);
+          return threadId === undefined ? [] : [{ pid, threadId }];
+        }),
+        Effect.orElseSucceed(() => []),
+      ),
+    );
+    return owned.flat();
+  });
+
+  // A shared scope serves other threads: only the processes attributed to this one die.
+  const killThreadProcesses = Effect.fn("agentScope.killThreadProcesses")(function* (
+    threadId: string,
+  ) {
+    const groups = yield* controlGroups;
+    if (groups === undefined) return false;
+    let killed = false;
+    for (const scope of groups.scopes) {
+      if (scope.threadId !== undefined) continue;
+      for (const owned of yield* threadProcesses(scope.path)) {
+        if (owned.threadId !== threadId) continue;
+        killed =
+          (yield* Effect.sync(() => {
+            try {
+              process.kill(owned.pid, "SIGKILL");
+              return true;
+            } catch {
+              return false;
+            }
+          })) || killed;
+      }
+    }
+    return killed;
   });
 
   const clear: AgentScopeShape["clear"] = Effect.fn("agentScope.clear")(function* (threadId) {
@@ -580,6 +718,8 @@ export const make = Effect.gen(function* () {
     kill,
     controlGroups,
     clear,
+    attribute,
+    threadProcesses,
   } satisfies AgentScopeShape;
 });
 

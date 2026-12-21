@@ -264,6 +264,8 @@ describe("document preview contents", () => {
   });
 
   it("reads saved notebook cells and preferred outputs without executing code", () => {
+    const JPEG =
+      "/9j/4AAQSkZJRgABAQAAAAAAAAD/2wBDACgcHiMeGSgjISMtKygwPGRBPDc3PHtYXUlkkYCZlo+AjIqgtObDoKrarYqMyP/L2u71////m8H////6/+b9//j/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z";
     const result = openNotebook(
       bytes(
         JSON.stringify({
@@ -317,6 +319,28 @@ describe("document preview contents", () => {
                   output_type: "display_data",
                   data: { "text/plain": "\u001b]0;Analysis\u009cKept\u0007Done" },
                 },
+                {
+                  output_type: "display_data",
+                  data: { "image/jpg": JPEG, "text/plain": "<Figure>" },
+                },
+                {
+                  output_type: "display_data",
+                  data: {
+                    "image/jpg": "/9j/wAARCABaAKADAREA",
+                    "image/gif": "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+                  },
+                },
+                {
+                  output_type: "display_data",
+                  data: { "image/jpg": JPEG.slice(0, -8), "text/plain": "<Truncated>" },
+                },
+                {
+                  output_type: "display_data",
+                  data: {
+                    "image/jpeg": "A".repeat(4 * 1024 * 1024 + 4),
+                    "text/plain": "<Oversized>",
+                  },
+                },
               ],
             },
           ],
@@ -351,6 +375,17 @@ describe("document preview contents", () => {
             { kind: "text", text: "Streamed" },
             { kind: "text", text: "Eight-bit" },
             { kind: "text", text: "Kept\u0007Done" },
+            {
+              kind: "image",
+              text: `data:image/jpeg;base64,${JPEG}`,
+              fallback: { kind: "text", text: "<Figure>" },
+            },
+            {
+              kind: "image",
+              text: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+            },
+            { kind: "text", text: "<Truncated>" },
+            { kind: "text", text: "<Oversized>" },
           ],
         },
       ],
@@ -1032,6 +1067,41 @@ describe("document preview contents", () => {
     const book = await openEpub(archive);
     expect(book.contents).toEqual([{ index: 0, title: "Digits of π" }]);
     expect((await book.page(1)).title).toBe("Area and π");
+  });
+
+  it("keeps raised and lowered numbers in EPUB chapter titles", async () => {
+    // Pandoc writes H~2~O and m^2^ headings into nav.xhtml as <sub> and <sup>.
+    const archive = new JSZip()
+      .file(
+        "META-INF/container.xml",
+        '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      )
+      .file(
+        "book.opf",
+        `<package><manifest>
+          <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+          <item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>
+          <item id="b" href="b.xhtml" media-type="application/xhtml+xml"/>
+        </manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>`,
+      )
+      .file(
+        "nav.xhtml",
+        `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol>
+          <li><a href="a.xhtml">Water is H<sub>2</sub>O</a></li>
+          <li><a href="b.xhtml">Area in m<sup>2</sup> and Na<sup>+</sup></a></li>
+        </ol></nav></body></html>`,
+      )
+      .file("a.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>One.</p></body></html>')
+      .file(
+        "b.xhtml",
+        '<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Area in m<sup>2</sup></h1></body></html>',
+      );
+    const book = await openEpub(archive);
+    expect(book.contents).toEqual([
+      { index: 0, title: "Water is H₂O" },
+      { index: 1, title: "Area in m² and Na⁺" },
+    ]);
+    expect((await book.page(1)).title).toBe("Area in m²");
   });
 
   it("leaves MathML annotations out of EPUB chapter titles", async () => {

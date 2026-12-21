@@ -22,6 +22,7 @@ import {
   type MessageId,
   type ModelSelection,
   type OrchestrationMessageContext,
+  type PreviewAnnotationContextRecord,
   type PreviewAnnotationPayload,
   type RunId,
   type ScopedThreadRef,
@@ -54,7 +55,12 @@ import {
   startAttachmentUpload,
 } from "../../lib/attachmentUploadQueue";
 import { collectComposerPromptInlineTokens } from "@t3tools/client-runtime/composer-editor/mentions";
-import { buildMessageContext, isResponseContextRecord } from "../../lib/composerContextRecords";
+import {
+  asKnownContextRecord,
+  buildMessageContext,
+  isResponseContextRecord,
+  previewAnnotationFromRecord,
+} from "../../lib/composerContextRecords";
 import {
   collectInlineContextIds,
   removeInlineContextReference,
@@ -82,6 +88,7 @@ import { composerDraftContentChanged } from "./composerSend.logic";
 import {
   attachmentContextIdsForRecord,
   discardQueuedEditDraft,
+  screenshotAnnotationContextIds,
   isQueuedFileAttachment,
   prepareQueuedEditAttachments,
   recoverQueuedMessageEdit,
@@ -198,6 +205,26 @@ async function submitQueuedRunEdit(input: {
           attachmentId: uploads[editing.existingAttachments.length + index]?.id ?? attachment.id,
         })),
       })?.records ?? [];
+    // A restored annotation's new record cannot name its screenshot, already a kept attachment.
+    const keptScreenshotIds = new Map(
+      keptRecords.flatMap((record) => {
+        const known = asKnownContextRecord(record);
+        return known?.kind === "preview-annotation" &&
+          known.screenshotContextId !== undefined &&
+          keptRecords.some((kept) => kept.contextId === known.screenshotContextId)
+          ? [[known.contextId, known.screenshotContextId] as const]
+          : [];
+      }),
+    );
+    const editedRecords = newRecords.map((record) => {
+      const known = asKnownContextRecord(record);
+      const screenshotContextId = keptScreenshotIds.get(record.contextId);
+      return known?.kind === "preview-annotation" &&
+        known.screenshotContextId === undefined &&
+        screenshotContextId !== undefined
+        ? { ...known, screenshotContextId }
+        : record;
+    });
     const result = await input.editQueuedRun({
       environmentId,
       input: {
@@ -212,7 +239,7 @@ async function submitQueuedRunEdit(input: {
             version: 1,
             records: [
               ...new Map(
-                [...keptRecords, ...newRecords].map(
+                [...keptRecords, ...editedRecords].map(
                   (record) => [record.contextId, record] as const,
                 ),
               ).values(),
@@ -296,6 +323,7 @@ export function useQueuedRunEdit(input: {
           attachment,
           url: urlByAttachmentId.get(attachment.id) ?? null,
           contextIds: attachmentContextIds(attachment),
+          annotationContextIds: screenshotAnnotationContextIds(editing.context, attachment),
         }));
   const existingAttachmentIds = new Set(
     (editing?.existingAttachments ?? []).map((attachment) => attachment.id),
@@ -325,9 +353,11 @@ export function useQueuedRunEdit(input: {
     } else discardQueuedEditDraft(target);
   };
 
+  const isSaveInFlight = () => editKey in appAtomRegistry.get(queuedRunEdits.savingAtom);
+
   // `resume` reopens an edit whose draft outlived it, keeping what the draft holds.
   const openEdit = (request: EditQueuedRunRequest, resume: boolean) => {
-    if (activeThreadId === null) return;
+    if (activeThreadId === null || isSaveInFlight()) return;
     const target = queuedRunEditDraftId(routeThreadRef, request.runId);
     const savedDraft = useComposerDraftStore.getState().getComposerDraft(target);
     // Another mount of the thread, or a StrictMode replay, may have reopened or settled it already.
@@ -373,6 +403,15 @@ export function useQueuedRunEdit(input: {
         records.filter(
           (record): record is EnvironmentContextRecord => record.kind === "environment",
         ),
+      );
+      store.setPreviewAnnotations(
+        target,
+        records
+          .filter(
+            (record): record is PreviewAnnotationContextRecord =>
+              record.kind === "preview-annotation",
+          )
+          .map(previewAnnotationFromRecord),
       );
       if (reply) store.setReplyTo(target, reply);
     }
@@ -496,7 +535,7 @@ export function useQueuedRunEdit(input: {
   }, [savedEditRun, savedEditMessage, activeThreadId, resumeBlocked, resumeEdit]);
 
   const cancelEdit = useStableCallback(() => {
-    if (editing === null) return;
+    if (editing === null || isSaveInFlight()) return;
     clearEditDraft(editing.runId);
     queuedRunEdits.end(editKey);
     focusComposerSoon();
@@ -662,8 +701,11 @@ export function useQueuedRunEdit(input: {
     });
     const changedAfterSave = error === null && draftChanged();
     const current = finishSave(error === null && !changedAfterSave);
+    const activeEdit = appAtomRegistry.get(queuedRunEdits.atom)[editKey];
+    const replacedByAnotherEdit = activeEdit !== undefined && activeEdit !== editing;
     // Once the edit has closed, there are no newer changes left to save again.
-    if (current || !changedAfterSave) {
+    // Nor should a settled save overwrite a different edit's error state.
+    if (!replacedByAnotherEdit && (current || !changedAfterSave)) {
       setThreadError(
         editing.threadId,
         changedAfterSave

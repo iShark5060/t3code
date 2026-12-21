@@ -1,4 +1,5 @@
 import * as Predicate from "effect/Predicate";
+import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
 import { Tool } from "effect/ai";
 
@@ -25,6 +26,9 @@ const isJsonStringSchema = (value: Json) =>
   Predicate.isObject(value) &&
   value.type === "string" &&
   value.contentMediaType === "application/json";
+
+const isOpenObject = (value: Json) =>
+  JSON.stringify(value) === '{"type":"object","additionalProperties":{}}';
 
 const SAFE_INTEGER_BOUNDS: Record<string, number> = {
   maximum: Number.MAX_SAFE_INTEGER,
@@ -57,8 +61,17 @@ const mergeTaggedObjects = (branches: ReadonlyArray<Json>): JsonObject | undefin
     return values.every((value) => value !== undefined) && new Set(values).size === values.length;
   });
   if (tag === undefined) return undefined;
+  const branchDescriptions = objects.flatMap((object) =>
+    typeof object.description === "string"
+      ? [`${String(tagOf(object, tag))}: ${object.description}`]
+      : [],
+  );
   const properties: JsonObject = {
-    [tag]: { type: "string", enum: objects.map((object) => tagOf(object, tag)) },
+    [tag]: {
+      type: "string",
+      enum: objects.map((object) => tagOf(object, tag)),
+      ...(branchDescriptions.length > 0 && { description: branchDescriptions.join(" ") }),
+    },
   };
   for (const object of objects) {
     for (const [name, property] of Object.entries(object.properties)) {
@@ -112,6 +125,8 @@ const compact = (
   let result: JsonObject = {};
   for (const [key, value] of Object.entries(schema)) {
     if (key === "additionalProperties" && value === true) continue;
+    // A `Schema.StructWithRest` of unknowns: it allows nothing an object does not already allow.
+    if (key === "allOf" && Array.isArray(value) && value.every(isOpenObject)) continue;
     if (SAFE_INTEGER_BOUNDS[key] === value) continue;
     if (isNonStringEnum(key, value)) continue;
     result[key] =
@@ -147,6 +162,56 @@ const compact = (
  * properties lose their `null` branch unless annotated `advertiseNull`. Tagged unions become one
  * object, array-or-object maps the object map. Decoding still uses the full schema.
  */
+// JSON Schema describes a transformed node by its encoded end, so a description written on the
+// decoded side (every `TrimmedString` field and entity id) would be dropped. Move it to that end.
+const describeEncodedEnds = (ast: SchemaAST.AST): SchemaAST.AST => {
+  if (ast.encoding !== undefined) {
+    const description = SchemaAST.resolveDescription(ast);
+    return description === undefined
+      ? ast
+      : Schema.annotateEncoded({ description })(Schema.make<Schema.Top>(ast)).ast;
+  }
+  if (SchemaAST.isObjects(ast)) {
+    return new SchemaAST.Objects(
+      ast.propertySignatures.map(
+        (field) => new SchemaAST.PropertySignature(field.name, describeEncodedEnds(field.type)),
+      ),
+      ast.indexSignatures.map(
+        (index) => new SchemaAST.IndexSignature(index.parameter, describeEncodedEnds(index.type)),
+      ),
+      ast.annotations,
+      ast.checks,
+      undefined,
+      ast.context,
+      ast.encodingChecks,
+    );
+  }
+  if (SchemaAST.isArrays(ast)) {
+    return new SchemaAST.Arrays(
+      ast.isMutable,
+      ast.elements.map(describeEncodedEnds),
+      ast.rest.map(describeEncodedEnds),
+      ast.annotations,
+      ast.checks,
+      undefined,
+      ast.context,
+      ast.encodingChecks,
+    );
+  }
+  if (SchemaAST.isUnion(ast)) {
+    return new SchemaAST.Union(
+      ast.types.map(describeEncodedEnds),
+      ast.options,
+      ast.annotations,
+      ast.checks,
+      undefined,
+      ast.context,
+      ast.encodingChecks,
+    );
+  }
+  return ast;
+};
+
 export const advertisedJsonSchema = (tool: Tool.Any) => {
   const parameters = tool.parametersSchema.ast;
   const keepsNull = new Set(
@@ -156,7 +221,9 @@ export const advertisedJsonSchema = (tool: Tool.Any) => {
           .map((property) => String(property.name))
       : [],
   );
-  return compact(Tool.getJsonSchema(tool), false, keepsNull) as ReturnType<
-    typeof Tool.getJsonSchema
-  >;
+  return compact(
+    Tool.getJsonSchemaFromSchema(Schema.make(describeEncodedEnds(tool.parametersSchema.ast))),
+    false,
+    keepsNull,
+  ) as ReturnType<typeof Tool.getJsonSchema>;
 };

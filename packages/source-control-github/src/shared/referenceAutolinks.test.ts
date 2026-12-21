@@ -26,6 +26,12 @@ describe("gitHubReferenceAutolinks", () => {
     ]);
   });
 
+  it("links a repository-qualified all-digit SHA but not a bare number or an email", () => {
+    expect(linked("other/project@9716360 1234567 a@1234567.com")).toEqual([
+      ["other/project@9716360", "https://github.com/other/project/commit/9716360", "commit"],
+    ]);
+  });
+
   it("leaves URLs, escapes, emails, words, plain numbers and hex-prefixed tokens alone", () => {
     expect(
       linked(

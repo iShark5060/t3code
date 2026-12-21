@@ -17,6 +17,11 @@ import {
   setLocalEnvironmentEnabled,
 } from "./methods/localEnvironment.ts";
 import {
+  getLocalEnvironmentThemes,
+  getLocalThemeBackground,
+  installLocalThemeUpdates,
+} from "./methods/localThemes.ts";
+import {
   getAdvertisedEndpoints,
   getServerExposureState,
   setServerExposureMode,
@@ -126,6 +131,9 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handleSync(getLocalEnvironmentEnabled);
   yield* ipc.handle(setLocalEnvironmentEnabled);
   yield* ipc.handle(getHostEnvironmentId);
+  yield* ipc.handle(getLocalEnvironmentThemes);
+  yield* ipc.handle(getLocalThemeBackground);
+  yield* installLocalThemeUpdates();
   yield* ipc.handle(getLocalEnvironmentBearerToken);
 
   yield* ipc.handle(startFileDrag);

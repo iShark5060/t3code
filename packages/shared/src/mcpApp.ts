@@ -8,7 +8,7 @@ export const MCP_APP_OUTPUT_KEY = "t3McpApp";
 /** Frame URL query parameter carrying the host's color scheme before `ui/initialize`. */
 export const MCP_APP_COLOR_SCHEME_PARAM = "t3-color-scheme";
 
-const MCP_APP_MIN_HEIGHT = 80;
+export const MCP_APP_MIN_HEIGHT = 80;
 export const MCP_APP_DEFAULT_HEIGHT = 320;
 export const MCP_APP_MAX_HEIGHT = 2000;
 export const MCP_APP_MAX_HTML_BYTES = 5 * 1024 * 1024;
@@ -145,6 +145,19 @@ export function mcpAppToolResourceUri(meta: unknown): string | undefined {
     : undefined;
 }
 
+/**
+ * The OpenAI Apps SDK `openai/closeWidget` result flag says the app has nothing to show.
+ * Apps that honor it, such as Datadog's, request teardown as soon as they get the result,
+ * so mounting one only leaves a closed card behind.
+ */
+export function mcpToolResultClosesApp(result: unknown): boolean {
+  return (
+    Predicate.isObject(result) &&
+    Predicate.isObject(result._meta) &&
+    result._meta["openai/closeWidget"] === true
+  );
+}
+
 export const claudeMcpToolNamePart = (name: string) => name.replace(/[^a-zA-Z0-9_-]/g, "_");
 
 /** Claude Code's `mcp__<server>__` prefix; it also collapses and trims `_` in `claude.ai ` connector names. */
@@ -171,7 +184,8 @@ export function mcpAppContentSecurityPolicy(csp: McpAppCsp | undefined): string 
     domains === undefined || domains.length === 0 ? fallback : domains.join(" ");
   return [
     "default-src 'none'",
-    `script-src 'unsafe-inline' ${resources}`.trim(),
+    // Allows WebAssembly compilation, not JS eval.
+    `script-src 'unsafe-inline' 'wasm-unsafe-eval' ${resources}`.trim(),
     `style-src 'unsafe-inline' ${resources}`.trim(),
     `img-src data: blob: ${resources}`.trim(),
     `font-src data: ${resources}`.trim(),
@@ -190,16 +204,31 @@ export function mcpAppContentSecurityPolicy(csp: McpAppCsp | undefined): string 
 const escapeAttribute = (value: string) =>
   value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 
+const WS = "[\\t\\n\\f\\r ]";
+const ATTRIBUTE = `${WS}+[^\\t\\n\\f\\r "'>/=]+(?:${WS}*=${WS}*(?:"[^"]*"|'[^']*'|[^\\t\\n\\f\\r "'>][^\\t\\n\\f\\r >]*))?`;
+const openTag = (name: string) => `<${name}(?:${ATTRIBUTE})*${WS}*\\/?>`;
+// A meta ahead of the app's <head> opens an implicit head that drops its attributes. Only HTML
+// whitespace may follow the doctype: any other text already opens one.
+const LEADING_HEAD = new RegExp(
+  `^\\s*<!doctype[^>]*>${WS}*(?:${openTag("html")}${WS}*)?(?:${openTag("head")})?`,
+  "i",
+);
+const AFTER_CSP = new RegExp(
+  `${LEADING_HEAD.source}(?:<meta http-equiv="Content-Security-Policy" content="[^"]*">)?`,
+  "i",
+);
+
 /** The route's sandbox header keeps origins opaque; the document CSP can only tighten it. */
 export function injectMcpAppCsp(html: string, csp: McpAppCsp | undefined): string {
+  const source = html.startsWith("\uFEFF") ? html.slice(1) : html;
   const meta = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(
     mcpAppContentSecurityPolicy(csp),
   )}">`;
-  // Insert after the doctype to preserve standards mode; the parser moves it into the head.
-  const doctype = /^\uFEFF?\s*<!doctype[^>]*>/i.exec(html);
+  // Keep the doctype first to preserve standards mode.
+  const doctype = LEADING_HEAD.exec(source);
   return doctype
-    ? `${doctype[0]}${meta}${html.slice(doctype[0].length)}`
-    : `<!doctype html>${meta}${html}`;
+    ? `${doctype[0]}${meta}${source.slice(doctype[0].length)}`
+    : `<!doctype html>${meta}${source}`;
 }
 
 /** Opaque origins require authenticating bridge messages by parent window. */
@@ -231,10 +260,7 @@ export function injectMcpAppThemeBootstrap(html: string): string {
   });
 })();
 </script>`;
-  const prefix =
-    /^\uFEFF?\s*<!doctype[^>]*>\s*(?:<meta\s+http-equiv="Content-Security-Policy"[^>]*>)?/i.exec(
-      html,
-    );
+  const prefix = AFTER_CSP.exec(html);
   return prefix
     ? `${prefix[0]}${script}${html.slice(prefix[0].length)}`
     : `<!doctype html>${script}${html}`;
@@ -244,10 +270,7 @@ export function injectMcpAppThemeBootstrap(html: string): string {
 export function injectMcpAppCookieBootstrap(html: string): string {
   const bootstrap = `<script>(function(){try{void document.cookie;}catch(error){if(error&&error.name==="SecurityError"){Object.defineProperty(document,"cookie",{configurable:true,get:function(){return "";},set:function(){}});}}})();</script>`;
   // Preserve captured CSP ahead of executable code, including this bootstrap.
-  const prefix =
-    /^(?:\uFEFF?\s*<!doctype[^>]*>\s*)?(?:<meta http-equiv="Content-Security-Policy" content="[^"]*">)?/i.exec(
-      html,
-    )![0];
+  const prefix = AFTER_CSP.exec(html)?.[0] ?? "";
   return `${prefix}${bootstrap}${html.slice(prefix.length)}`;
 }
 
@@ -294,10 +317,7 @@ port.onmessage=function(event){
 host.postMessage({t3:${JSON.stringify(MCP_APP_DOCUMENT_MESSAGE)},proof:${JSON.stringify(proof ?? null).replace(/</g, "\\u003c")}},"*",[channel.port2]);
 })();</script>`;
   // Preserve captured CSP ahead of executable code, including this bootstrap.
-  const prefix =
-    /^(?:\uFEFF?\s*<!doctype\s+html\s*>\s*)?(?:<meta http-equiv="Content-Security-Policy" content="[^"]*">)?/i.exec(
-      html,
-    )![0];
+  const prefix = AFTER_CSP.exec(html)?.[0] ?? "";
   return `${prefix || "<!doctype html>"}${bootstrap}${html.slice(prefix.length)}`;
 }
 
@@ -312,6 +332,8 @@ export function mcpAppAllowAttribute(permissions: McpAppPermissions | undefined)
 
 export function clampMcpAppHeight(height: number): number {
   if (!Number.isFinite(height)) return MCP_APP_DEFAULT_HEIGHT;
+  // An app with nothing to show reports 0; the minimum would leave an empty box.
+  if (height <= 0) return 0;
   return Math.round(Math.min(MCP_APP_MAX_HEIGHT, Math.max(MCP_APP_MIN_HEIGHT, height)));
 }
 

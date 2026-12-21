@@ -21,6 +21,7 @@ const sessionListNextCursor = process.env.T3_ACP_SESSION_LIST_NEXT_CURSOR;
 const listedAdditionalDirectory = process.env.T3_ACP_LIST_ADDITIONAL_DIRECTORY;
 const antigravityProfile = process.env.T3_ACP_ANTIGRAVITY === "1";
 const antigravityThoughtLevel = process.env.T3_ACP_ANTIGRAVITY_THOUGHT_LEVEL === "1";
+const antigravityInitialThinking = process.env.T3_ACP_ANTIGRAVITY_INITIAL_THINKING;
 const antigravityDefaultWithoutThoughtLevel =
   process.env.T3_ACP_ANTIGRAVITY_DEFAULT_WITHOUT_THOUGHT_LEVEL === "1";
 const antigravityResumeThoughtLevel = process.env.T3_ACP_RESUME_THOUGHT_LEVEL;
@@ -144,7 +145,7 @@ let currentModeId = antigravityProfile
     ? copilotModeId("agent")
     : "ask";
 let currentModelId = antigravityProfile ? "gemini-test-low" : "default";
-let currentAntigravityThoughtLevel = "high";
+let currentAntigravityThoughtLevel = antigravityInitialThinking ?? "high";
 let parameterizedModelPicker = false;
 let currentReasoning = "medium";
 let currentContext = "272k";
@@ -885,7 +886,12 @@ const program = Effect.gen(function* () {
       if (request.configId === "model" && typeof request.value === "string") {
         currentModelId = request.value;
         if (antigravityProfile && antigravityThoughtLevel) {
-          currentAntigravityThoughtLevel = request.value === "gemini-test-high" ? "medium" : "high";
+          currentAntigravityThoughtLevel =
+            antigravityInitialThinking !== undefined
+              ? "medium"
+              : request.value === "gemini-test-high"
+                ? "medium"
+                : "high";
         }
       }
       if (request.configId === "thought_level" && typeof request.value === "string") {
@@ -1235,6 +1241,83 @@ const program = Effect.gen(function* () {
           {
             sessionUpdate: "terminal_update",
             terminalId: "standalone-terminal",
+            exitStatus: { exitCode: 0 },
+          },
+          // A terminal announced after its tool call opened but before the call references it.
+          {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "terminal-after-open",
+            title: "Bash",
+            kind: "execute",
+            status: "in_progress",
+            rawInput: { command: "printf 'line-1\\nline-2'" },
+          },
+          {
+            sessionUpdate: "terminal_update",
+            terminalId: "terminal-after-open",
+            output: { data: "" },
+          },
+          {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "terminal-after-open",
+            content: [{ type: "terminal", terminalId: "terminal-after-open" }],
+          },
+          {
+            sessionUpdate: "terminal_update",
+            terminalId: "terminal-after-open",
+            output: { data: Buffer.from("line-1\n").toString("base64") },
+          },
+          {
+            sessionUpdate: "terminal_update",
+            terminalId: "terminal-after-open",
+            output: { data: Buffer.from("line-1\nline-2").toString("base64") },
+            exitStatus: { exitCode: 0 },
+          },
+          {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "terminal-after-open",
+            status: "completed",
+          },
+          // A terminal that ran to completion before its tool call was first reported.
+          {
+            sessionUpdate: "terminal_update",
+            terminalId: "early-terminal",
+            command: "printf early",
+            output: { data: Buffer.from("early-output\n").toString("base64") },
+            exitStatus: { exitCode: 0 },
+          },
+          {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "terminal-before-open",
+            title: "Bash",
+            kind: "execute",
+            status: "completed",
+            content: [{ type: "terminal", terminalId: "early-terminal" }],
+          },
+          // A terminal no tool call references, streaming while an unrelated tool call is open.
+          {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "overlap-read",
+            title: "Read `src/overlap.ts`",
+            kind: "read",
+            status: "in_progress",
+            rawInput: { path: "src/overlap.ts" },
+          },
+          {
+            sessionUpdate: "terminal_update",
+            terminalId: "overlap-terminal",
+            command: "printf live",
+            output: { data: Buffer.from("live-1\n").toString("base64") },
+          },
+          {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "overlap-read",
+            status: "completed",
+          },
+          {
+            sessionUpdate: "terminal_update",
+            terminalId: "overlap-terminal",
+            output: { data: Buffer.from("live-1\nlive-2\n").toString("base64") },
             exitStatus: { exitCode: 0 },
           },
           { sessionUpdate: "state_update", state: "requires_action" },

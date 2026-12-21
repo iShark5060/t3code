@@ -75,7 +75,11 @@ export const PullRequestTargetInput = Schema.Struct({
       description: "Custom HTTP(S) URLs also need repository and number.",
     }),
   ),
-  repository: Schema.optional(TrimmedNonEmptyString),
+  repository: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description: "`owner/repo`, without the host.",
+    }),
+  ),
   number: Schema.optional(PositiveInt),
   host: Schema.optional(
     TrimmedNonEmptyString.annotate({
@@ -87,10 +91,14 @@ export type PullRequestTargetInput = typeof PullRequestTargetInput.Type;
 
 export class PullRequestThreadRequiredError extends Schema.TaggedError<PullRequestThreadRequiredError>()(
   "PullRequestThreadRequiredError",
-  {},
+  {
+    acceptsThreadId: Schema.optional(Schema.Boolean),
+  },
 ) {
   override get message(): string {
-    return "Pass threadId: this MCP client is not running inside a T3 thread.";
+    return this.acceptsThreadId === false
+      ? "This tool requires a T3 thread: this MCP client is not running inside one."
+      : "Pass threadId: this MCP client is not running inside a T3 thread.";
   }
 }
 
@@ -361,6 +369,9 @@ export const snoozedUnwatchNext = (snoozedUntil: string) =>
 export const CHECKS_ALREADY_PASSED_WATCH_NEXT =
   "Checks already pass on this head, so no wake will come for them. Act on that now; the watch still wakes you on later changes.";
 
+export const CHECKS_ALREADY_FAILING_WATCH_NEXT =
+  "Checks already fail on this head, so no wake will come for those failures. Investigate them now; the watch still wakes you on later changes. If you hand the work back to the user, call unwatch_pull_request first.";
+
 export const ThreadPullRequestEntry = Schema.Struct({
   ...PullRequestIdentity,
   source: ThreadPullRequestLinkSource,
@@ -584,7 +595,11 @@ const ReadPullRequestGuideTool = Tool.make("read_pull_request_guide", {
 export const ThreadPullRequestInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   number: Schema.optional(PositiveInt.annotate({ description: "Default: branch PR." })),
-  repository: Schema.optional(TrimmedNonEmptyString),
+  repository: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description: "`owner/repo`, without the host.",
+    }),
+  ),
 });
 export type ThreadPullRequestInput = typeof ThreadPullRequestInput.Type;
 
@@ -619,6 +634,11 @@ export const ReadPullRequestResult = Schema.Struct({
   headBranch: Schema.String,
   baseBranch: Schema.String,
   headSha: Schema.NullOr(Schema.String),
+  reviewDecision: Schema.NullOr(PullRequestReviewDecision),
+  reviewers: Schema.Array(Schema.String).annotate({
+    description:
+      "GitHub: outstanding review requests (logins or org/team). Other hosts may include reviewers who already reviewed.",
+  }),
   mergeability: PullRequestMergeability,
   behindBy: Schema.NullOr(Schema.Int),
   autoMergeEnabled: Schema.NullOr(Schema.Boolean),
@@ -880,7 +900,7 @@ const RespondToPullRequestTool = Tool.make("pull_request_respond", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
 
 export const ReviewLineComment = Schema.Struct({
-  path: TrimmedNonEmptyString,
+  path: Schema.String,
   line: PositiveInt,
   startLine: Schema.optional(PositiveInt),
   side: Schema.optional(

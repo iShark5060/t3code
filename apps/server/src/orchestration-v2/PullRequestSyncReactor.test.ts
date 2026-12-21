@@ -1161,6 +1161,18 @@ describe("PullRequestSyncReactor", () => {
 
   it.effect.each([
     {
+      name: "a create after a conditional then",
+      input: "if true; then gh pr create --fill; fi",
+      output: "https://github.com/owner/repository/pull/31",
+      linked: [31],
+    },
+    {
+      name: "a create command after then used as an ordinary argument",
+      input: "echo example then gh pr create; printf '%s\\n' \"$PR\"",
+      output: "example then gh pr create\nhttps://github.com/owner/repository/pull/31",
+      linked: [],
+    },
+    {
       name: "a plain create",
       input:
         'gh pr create --base main --head feature --title "fix: 7 things" --body-file /tmp/body.md',
@@ -1190,6 +1202,36 @@ describe("PullRequestSyncReactor", () => {
       output:
         "!3 Fix the thing (feature)\n https://gitlab.com/owner/repository/-/merge_requests/3\n",
       linked: [3],
+    },
+    {
+      name: "a Forgejo pull request",
+      input: "gt pr create --title x --base main",
+      output: "https://gitea.example.com/owner/repository/pulls/7",
+      linked: [7],
+    },
+    {
+      name: "a Forgejo pull request created with the new alias",
+      input: "gt pr new",
+      output: "https://gitea.example.com/owner/repository/pulls/7",
+      linked: [7],
+    },
+    {
+      name: "a Forgejo pull request view",
+      input: "gt pr view 7",
+      output: "https://gitea.example.com/owner/repository/pulls/7",
+      linked: [],
+    },
+    {
+      name: "an unrelated fj command",
+      input: "fj pr create",
+      output: "https://gitea.example.com/owner/repository/pulls/7",
+      linked: [],
+    },
+    {
+      name: "a Forgejo create alongside a list of existing pull requests",
+      input: "gt pr create --title x; gt pr list",
+      output: "https://gitea.example.com/owner/repository/pulls/7",
+      linked: [],
     },
     {
       name: "a create whose quoted heredoc body has a lone quote and mentions a listing command",

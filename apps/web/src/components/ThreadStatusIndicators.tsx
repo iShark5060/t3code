@@ -694,7 +694,6 @@ function ThreadLinkBadge({
       side={side}
       {...(side === "right" ? { align: "start" as const } : {})}
       sideOffset={0}
-      holdPositionOnExit={side === "right"}
       variant="glass"
       className="w-80 max-w-[calc(100vw-2rem)] text-left whitespace-normal"
       label={
@@ -791,16 +790,30 @@ export function ThreadLinkedIssueBadgeControl({
             other: part`${{ count: issueCount }} linked issues`,
           },
         )}`;
+  const opensList = issueCount > 1;
+  const element =
+    opensList || firstIssue === undefined ? (
+      <button type="button" />
+    ) : (
+      <a href={firstIssue.url} target="_blank" rel="noopener noreferrer" />
+    );
   const control = useRender({
     render,
     props: {
+      render: element,
       "aria-label": issueLabel,
       onPointerEnter: preloadThreadPullRequestsPanel,
       onFocus: preloadThreadPullRequestsPanel,
       onPointerDown: (event: MouseEvent<HTMLElement>) => event.stopPropagation(),
       onClick: (event: MouseEvent<HTMLElement>) => {
-        event.preventDefault();
         event.stopPropagation();
+        if (
+          !opensList &&
+          (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button === 1)
+        ) {
+          return;
+        }
+        event.preventDefault();
         onOpenList();
       },
     },
@@ -808,6 +821,7 @@ export function ThreadLinkedIssueBadgeControl({
   if (firstIssue === undefined) return null;
   return (
     <ThreadLinkBadge
+      key={opensList ? "list" : "link"}
       control={control}
       Icon={issueStatus?.Icon ?? IssueGlyph.issue}
       toneClassName={issueStatus?.toneClassName ?? "text-muted-foreground"}
@@ -983,7 +997,7 @@ function ThreadPullRequestMiniListItem({
           href={url}
           target="_blank"
           rel="noopener noreferrer"
-          className="flex min-w-0 items-center gap-2 rounded-sm px-1 py-1 hover:bg-accent focus-visible:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          className="flex min-w-0 items-center gap-2 rounded-sm px-1 py-1 hover:bg-accent focus-visible:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring hover:text-accent-foreground focus-visible:text-accent-foreground hover:[--contrast-foreground:var(--contrast-accent-foreground)] focus-visible:[--contrast-foreground:var(--contrast-accent-foreground)]"
           onPointerEnter={preloadPullRequestDetailPanel}
           onFocus={preloadPullRequestDetailPanel}
           onPointerDown={(event) => event.stopPropagation()}

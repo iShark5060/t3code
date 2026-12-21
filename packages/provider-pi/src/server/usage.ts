@@ -3,6 +3,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as NodeURL from "node:url";
 
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import {
@@ -141,7 +142,7 @@ export const piUsageReader: ProviderUsageReader<PiSettings, PiUsageReaderEnv> = 
     const launchHome = piHome(environment, home, platform);
     const sessionDirArg = config === undefined ? undefined : piLaunchSessionDir(config.launchArgs);
     const launchDir =
-      sessionDirArg === undefined ? undefined : expandHomePath(sessionDirArg, launchHome);
+      sessionDirArg === undefined ? undefined : expandPiPath(sessionDirArg, launchHome);
     // --session-dir moves only T3-launched sessions; terminal sessions stay in Pi's own directory.
     return [
       ...(launchDir !== undefined && path.isAbsolute(launchDir)
@@ -165,6 +166,18 @@ export function piLaunchSessionDir(launchArgs: string): string | undefined {
   return sessionDir;
 }
 
+// Mirrors Pi's normalizePath, which decodes only a lowercase `file://` prefix.
+function expandPiPath(value: string, home: string): string {
+  if (value.startsWith("file://")) {
+    try {
+      return NodeURL.fileURLToPath(value);
+    } catch {
+      return value;
+    }
+  }
+  return expandHomePath(value, home);
+}
+
 /** The home Pi resolves `~` against: the instance's HOME (USERPROFILE on Windows), else the host's. */
 export function piHome(
   environment: NodeJS.ProcessEnv,
@@ -185,10 +198,10 @@ export const resolvePiSessionsDir = Effect.fn("resolvePiSessionsDir")(function* 
 ) {
   const path = yield* Path.Path;
   const sessionDir = environment.PI_CODING_AGENT_SESSION_DIR;
-  if (sessionDir) return path.resolve(expandHomePath(sessionDir, home));
+  if (sessionDir) return path.resolve(expandPiPath(sessionDir, home));
   const agentDirEnv = environment.PI_CODING_AGENT_DIR;
   const agentDir = path.resolve(
-    agentDirEnv ? expandHomePath(agentDirEnv, home) : path.join(home, ".pi", "agent"),
+    agentDirEnv ? expandPiPath(agentDirEnv, home) : path.join(home, ".pi", "agent"),
   );
   const settings = yield* (yield* FileSystem.FileSystem)
     .readFileString(path.join(agentDir, "settings.json"))

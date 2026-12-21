@@ -2,6 +2,8 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   type DesktopPreviewColorScheme,
+  type DesktopPreviewAuthChallenge,
+  type DesktopPreviewDialog,
   type DesktopPreviewFavicon,
   type PreviewEvent,
   type PreviewListResult,
@@ -27,6 +29,8 @@ export interface DesktopPreviewOverlay {
   controller: "human" | "agent" | "none";
   viewerSize: { readonly width: number; readonly height: number } | null;
   favicon: DesktopPreviewFavicon | null;
+  dialog?: DesktopPreviewDialog;
+  authChallenge?: DesktopPreviewAuthChallenge;
 }
 
 export interface ThreadPreviewState {
@@ -421,7 +425,9 @@ function isPreviewStateEqual(
       previous.viewerSize?.height === next.viewerSize?.height &&
       previous.favicon?.dataUrl === next.favicon?.dataUrl &&
       previous.favicon?.pageUrl === next.favicon?.pageUrl &&
-      previous.favicon?.capturedAt === next.favicon?.capturedAt)
+      previous.favicon?.capturedAt === next.favicon?.capturedAt &&
+      previous.dialog?.id === next.dialog?.id &&
+      previous.authChallenge?.id === next.authChallenge?.id)
   );
 }
 
@@ -571,9 +577,18 @@ export function isPreviewSupportedInRuntime(): boolean {
 
 /** Releases desktop-host pages as well as local session state. */
 export function clearThreadPreviewState(ref: ScopedThreadRef): void {
-  updateThreadPreviewState(ref, (current) =>
-    Object.keys(current.sessions).length === 0 ? current : EMPTY_THREAD_PREVIEW_STATE,
-  );
+  const threadKey = scopedThreadKey(ref);
+  if (!appAtomRegistry.get(previewThreadRefsAtom).has(threadKey)) return;
+  const atom = previewStateAtom(threadKey);
+  if (appAtomRegistry.get(atom) !== EMPTY_THREAD_PREVIEW_STATE) {
+    appAtomRegistry.set(atom, EMPTY_THREAD_PREVIEW_STATE);
+    syncActivePreviewThread(threadKey, EMPTY_THREAD_PREVIEW_STATE);
+  }
+  appAtomRegistry.update(previewThreadRefsAtom, (refs) => {
+    const next = new Map(refs);
+    next.delete(threadKey);
+    return next;
+  });
 }
 
 export function resetPreviewStateForTests(): void {

@@ -11,6 +11,7 @@ import { hydrateCachedProvider } from "./providerStatusCache.ts";
 
 const emptyCapabilities = createModelCapabilities({ optionDescriptors: [] });
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
+const ANTIGRAVITY_DRIVER = ProviderDriverKind.make("antigravity");
 
 const makeProvider = (
   provider: ProviderDriverKind,
@@ -34,11 +35,13 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
   it("hydrates cached provider status while preserving current settings-derived models", () => {
     const cachedCodex = makeProvider(CODEX_DRIVER, {
       checkedAt: "2026-04-10T12:00:00.000Z",
+      auth: { status: "authenticated", subscriptionSharing: true },
       models: [
         {
           slug: "gpt-5-mini",
           name: "GPT-5 Mini",
           isCustom: false,
+          supportsAudioInput: true,
           capabilities: emptyCapabilities,
         },
       ],
@@ -53,6 +56,7 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
       ],
     });
     const fallbackCodex = makeProvider(CODEX_DRIVER, {
+      auth: { status: "unknown", subscriptionSharing: true },
       models: [
         {
           slug: "gpt-5.4",
@@ -64,6 +68,11 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
       message: "Pending refresh",
     });
 
+    const cliCache = { ...cachedCodex, auth: { status: "authenticated" as const } };
+    assert.strictEqual(
+      hydrateCachedProvider({ cachedProvider: cliCache, fallbackProvider: fallbackCodex }),
+      fallbackCodex,
+    );
     assert.deepStrictEqual(
       hydrateCachedProvider({
         cachedProvider: cachedCodex,
@@ -77,6 +86,7 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
             slug: "gpt-5-mini",
             name: "GPT-5 Mini",
             isCustom: false,
+            supportsAudioInput: false,
             capabilities: emptyCapabilities,
           },
         ],
@@ -89,6 +99,45 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
         skills: cachedCodex.skills,
         message: cachedCodex.message,
       },
+    );
+  });
+
+  it("strips stale supportsAudioInput from cached Antigravity third-party models", () => {
+    const cachedAntigravity = makeProvider(ANTIGRAVITY_DRIVER, {
+      models: [
+        {
+          slug: "gemini-4-neon",
+          name: "Gemini 4 Neon",
+          isCustom: false,
+          supportsAudioInput: true,
+          capabilities: emptyCapabilities,
+        },
+        {
+          slug: "claude-opus-5-5",
+          name: "Claude Opus 5.5",
+          isCustom: false,
+          supportsAudioInput: true,
+          capabilities: emptyCapabilities,
+        },
+      ],
+    });
+    const fallbackAntigravity = makeProvider(ANTIGRAVITY_DRIVER, {
+      status: "warning",
+      auth: { status: "unknown" },
+      models: [],
+    });
+
+    const hydrated = hydrateCachedProvider({
+      cachedProvider: cachedAntigravity,
+      fallbackProvider: fallbackAntigravity,
+    });
+
+    assert.deepStrictEqual(
+      hydrated.models.map((model) => [model.slug, model.supportsAudioInput]),
+      [
+        ["gemini-4-neon", true],
+        ["claude-opus-5-5", undefined],
+      ],
     );
   });
 });

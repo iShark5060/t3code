@@ -19,6 +19,7 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
@@ -1304,6 +1305,42 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
       }),
   );
 
+  // Strict snap confinement blocks the hidden ~/.t3 profile, so a snap agy cannot start sessions.
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "falls back to the managed runtime when the PATH agy is a snap",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs
+          .makeTempDirectoryScoped({ prefix: "t3-agy-snap-test-" })
+          .pipe(Effect.flatMap((directory) => fs.realPath(directory)));
+        // Mirrors /snap/bin/agy -> antigravity-cli -> /usr/bin/snap.
+        const snapBin = path.join(baseDir, "snap", "bin");
+        const usrBin = path.join(baseDir, "usr", "bin");
+        yield* fs.makeDirectory(snapBin, { recursive: true });
+        yield* fs.makeDirectory(usrBin, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(usrBin, "snap"),
+          "#!/bin/sh\ncase \"$1\" in\n--version) printf '1.5.24\\n';;\nacp) exit 0;;\n*) exit 1;;\nesac\n",
+          { mode: 0o755 },
+        );
+        yield* fs.symlink(path.join(usrBin, "snap"), path.join(snapBin, "antigravity-cli"));
+        yield* fs.symlink("antigravity-cli", path.join(snapBin, "agy"));
+        const { installation } = yield* makeHarness({
+          baseDir,
+          platform: "linux",
+          previous: true,
+        });
+
+        expect(yield* installation.resolve(undefined, { PATH: snapBin })).toMatchObject({
+          source: "managed",
+          version: previousVersion,
+        });
+        yield* installation.remove();
+      }),
+  );
+
   // process.env enumeration costs O(N) getenv scans per key, so each copy is O(N²) in its size.
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     "does not copy the process environment once per PATH entry when resolving PATH agy",
@@ -1423,6 +1460,57 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
         expect(yield* fs.readFileString(externalExecutable)).toBe("external cli");
         expect(yield* fs.readFileString(profilePath)).toBe("{}");
       }),
+  );
+
+  it.effect("installs on Windows when the validation process exits before it is killed", () =>
+    Effect.gen(function* () {
+      const nodeSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const initializeResult = {
+        protocolVersion: 1,
+        agentInfo: { name: "Antigravity ACP Server", version: assetVersion },
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { resume: {} },
+          auth: { logout: {} },
+        },
+        authMethods: [{ id: "oauth-personal", name: "Google" }],
+      };
+      const agent = `
+        const result = ${JSON.stringify(initializeResult)};
+        require("node:readline")
+          .createInterface({ input: process.stdin })
+          .once("line", (line) => {
+            const { id } = JSON.parse(line);
+            const response = JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n";
+            process.stdout.write(response, () => process.exit(0));
+          });
+      `;
+      const archive = Buffer.from(serverContents);
+      const { installation } = yield* makeHarness({
+        platform: "win32",
+        archive,
+        useDefaultValidation: true,
+        spawner: ChildProcessSpawner.make((command) => {
+          if (command._tag !== "StandardCommand" || !command.command.endsWith("agy.exe")) {
+            return nodeSpawner.spawn(command);
+          }
+          return nodeSpawner.spawn(ChildProcess.make(process.execPath, ["-e", agent])).pipe(
+            Effect.map((child) =>
+              ChildProcessSpawner.makeHandle({
+                ...child,
+                // The runtime exits on its own before cleanup; Node then refuses the kill.
+                kill: (options) => child.exitCode.pipe(Effect.andThen(child.kill(options))),
+              }),
+            ),
+          );
+        }),
+      });
+      yield* installation.start;
+      expect(yield* terminalState(installation)).toMatchObject({
+        phase: "succeeded",
+        installedVersion: assetVersion,
+      });
+    }),
   );
 
   it.effect("publishes a Windows release once a transient EPERM on the release rename clears", () =>

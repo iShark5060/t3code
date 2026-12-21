@@ -6,7 +6,15 @@ import { userEvent } from "vite-plus/test/browser";
 import { render } from "../../test/render";
 import { BrowserDeviceToolbar } from "./BrowserDeviceToolbar";
 
-function Viewport({ width = 1920, height = 1080 }: { width?: number; height?: number }) {
+function Viewport({
+  width = 1920,
+  height = 1080,
+  onCommit,
+}: {
+  width?: number;
+  height?: number;
+  onCommit?: () => Promise<void>;
+}) {
   const [setting, setSetting] = useState<PreviewViewportSetting>({
     _tag: "freeform",
     width,
@@ -21,7 +29,10 @@ function Viewport({ width = 1920, height = 1080 }: { width?: number; height?: nu
         width={800}
         aspectRatio={aspectRatio}
         onAspectRatioChange={setAspectRatio}
-        onChange={async (next) => setSetting(next)}
+        onChange={async (next) => {
+          await onCommit?.();
+          setSetting(next);
+        }}
       />
       <output aria-label="Saved viewport">
         {setting.width} × {setting.height}
@@ -68,4 +79,15 @@ it("keeps another client's resize when an untouched field loses focus", async ()
   (screen.getByRole("button", { name: "Leave toolbar" }).element() as HTMLButtonElement).focus();
   await expect.element(input).toHaveValue(1024);
   expect(onChange).not.toHaveBeenCalled();
+});
+
+it("applies a typed size when Enter is pressed", async () => {
+  await using screen = await render(<Viewport width={1280} height={720} />);
+  const input = screen.getByRole("spinbutton", { name: "Viewport width" });
+  await userEvent.clear(input);
+  await userEvent.type(input, "1024{Enter}");
+  await expect.element(input).toHaveFocus();
+  await expect
+    .element(screen.getByRole("status", { name: "Saved viewport" }))
+    .toHaveTextContent("1024 × 576");
 });

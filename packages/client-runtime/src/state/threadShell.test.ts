@@ -848,16 +848,33 @@ describe("v2 thread shell lists", () => {
       "user_input",
     );
 
-    // A task whose parent is gone there is listed on its own, as is one whose
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [task, helper],
+    });
+    // A live task whose parent is gone there is listed on its own, as is one whose
     // parent's environment is switched off.
     registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [] });
     expect(listed()).toEqual([`${remoteEnvironmentId}/${task.id}`]);
-    // Archiving the parent here leaves the task there unarchived, so it is listed on its own.
+    // Archiving the parent here leaves the live task there unarchived, so it is listed on its own.
     registry.set(snapshotAtom(environmentId), {
       ...v2ShellSnapshot,
       threads: [{ ...parent, archivedAt: v2Now }],
     });
     expect(listed()).toEqual([`${remoteEnvironmentId}/${task.id}`]);
+    // Once settled, the task stays under its archived parent instead of flooding the list.
+    const settled = { ...task, status: "idle" as const, activityRunStatus: null };
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [settled, helper],
+    });
+    expect(listed()).toEqual([]);
+    registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [] });
+    expect(listed()).toEqual([]);
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [task, helper],
+    });
     registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [parent] });
     expect(listed()).toEqual([`${environmentId}/${parent.id}`]);
     const catalog = registry.get(catalogValueAtom);
@@ -1285,8 +1302,21 @@ describe("filterVisibleThreadListThreads", () => {
         },
       },
       thread(there, "thread-continues"),
+      thread(here, "thread-stale-source"),
+      {
+        ...thread(there, "thread-continued"),
+        movedFrom: { environmentId: here, threadId: ThreadId.make("thread-stale-source") },
+      },
+      {
+        ...thread(there, "thread-self"),
+        movedFrom: { environmentId: there, threadId: ThreadId.make("thread-self") },
+      },
     ]);
-    expect(visible.map((entry) => entry.id)).toEqual(["thread-continues"]);
+    expect(visible.map((entry) => entry.id)).toEqual([
+      "thread-continues",
+      "thread-continued",
+      "thread-self",
+    ]);
 
     // Without the destination's live list, an archived continuation is indistinguishable from an
     // offline one, so the copy left behind stays; display shell lists drop it when the destination
@@ -1301,7 +1331,11 @@ describe("filterVisibleThreadListThreads", () => {
         threadId: ThreadId.make("thread-archived-there"),
       },
     };
-    const archived = { ...thread(there, "thread-archived-there"), archivedAt: "2026-01-01" };
+    const archived = {
+      ...thread(there, "thread-archived-there"),
+      archivedAt: "2026-01-01",
+      movedFrom: { environmentId: here, threadId: ThreadId.make("thread-left") },
+    };
     expect(filterVisibleThreadListThreads([left, archived]).map((entry) => entry.id)).toEqual([
       "thread-left",
     ]);

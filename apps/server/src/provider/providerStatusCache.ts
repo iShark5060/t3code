@@ -1,4 +1,5 @@
 import {
+  ProviderDriverKind,
   type ProviderInstanceId,
   type ServerProvider,
   ServerProvider as ServerProviderSchema,
@@ -10,6 +11,9 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { antigravityModelSupportsAudioInput } from "./acp/AntigravityConfig.ts";
+
+const ANTIGRAVITY_DRIVER = ProviderDriverKind.make("antigravity");
 
 const decodeProviderStatusCache = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ServerProviderSchema),
@@ -70,15 +74,32 @@ export const hydrateCachedProvider = (input: {
 
   if (
     !input.fallbackProvider.enabled ||
-    input.cachedProvider.enabled !== input.fallbackProvider.enabled
+    input.cachedProvider.enabled !== input.fallbackProvider.enabled ||
+    input.cachedProvider.auth.subscriptionSharing !==
+      input.fallbackProvider.auth.subscriptionSharing
   ) {
     return input.fallbackProvider;
   }
 
   const { message: _fallbackMessage, ...fallbackWithoutMessage } = input.fallbackProvider;
+  const cachedModels =
+    input.cachedProvider.driver === ANTIGRAVITY_DRIVER
+      ? input.cachedProvider.models.map((model) => {
+          if (model.supportsAudioInput !== true || antigravityModelSupportsAudioInput(model.slug)) {
+            return model;
+          }
+          const { supportsAudioInput: _unsupported, ...rest } = model;
+          return rest;
+        })
+      : input.cachedProvider.models;
+  const models = mergeProviderModels(input.fallbackProvider.models, cachedModels);
   const hydratedProvider: ServerProvider = {
     ...fallbackWithoutMessage,
-    models: mergeProviderModels(input.fallbackProvider.models, input.cachedProvider.models),
+    models: input.fallbackProvider.auth.subscriptionSharing
+      ? models.map((model) =>
+          model.supportsAudioInput ? { ...model, supportsAudioInput: false } : model,
+        )
+      : models,
     installed: input.cachedProvider.installed,
     version: input.cachedProvider.version,
     status: input.cachedProvider.status,

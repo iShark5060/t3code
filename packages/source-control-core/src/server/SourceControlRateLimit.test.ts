@@ -16,7 +16,7 @@ it("parses Retry-After seconds and HTTP dates", () => {
   assert.isUndefined(SourceControlRateLimit.retryAtFromHeader("later", 1_000));
 });
 
-it.effect("lets an interactive request through without clearing an active pause", () =>
+it.effect("honors host reset times without counting interactive retries toward backoff", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(1_000);
     const limits = yield* SourceControlRateLimit.SourceControlRateLimit;
@@ -26,7 +26,7 @@ it.effect("lets an interactive request through without clearing an active pause"
     const interactiveLease = yield* limits.check(github, { allowPaused: true });
     yield* limits.recordSuccess({ ...github, lease: interactiveLease });
 
-    assert.equal(interactiveLease, 1);
+    assert.equal(interactiveLease.generation, 1);
     const paused = yield* Effect.flip(limits.check(github));
     assert.equal(paused.retryAt, 121_000);
     assert.equal(
@@ -34,12 +34,27 @@ it.effect("lets an interactive request through without clearing an active pause"
       "github requests to github.com are paused due to a rate limit. Retry at 1970-01-01T00:02:01.000Z.",
     );
 
-    yield* limits.recordRateLimit({ ...github, lease: interactiveLease, retryAt: 61_000 });
+    const shorter = yield* limits.check(github, { allowPaused: true });
+    yield* limits.recordRateLimit({ ...github, lease: shorter, retryAt: 61_000 });
     assert.equal((yield* Effect.flip(limits.check(github))).retryAt, 121_000);
+
+    yield* TestClock.setTime(120_000);
+    const late = yield* limits.check(github, { allowPaused: true });
+    const concurrent = yield* limits.check(github, { allowPaused: true });
+    yield* TestClock.setTime(121_001);
+    yield* limits.recordRateLimit({ ...github, lease: late, retryAt: 151_000 });
+    assert.equal((yield* Effect.flip(limits.check(github))).retryAt, 151_000);
+    yield* limits.recordRateLimit({ ...github, lease: concurrent, retryAt: 181_000 });
+    assert.equal((yield* Effect.flip(limits.check(github))).retryAt, 181_000);
+
+    yield* TestClock.setTime(181_000);
+    const resumed = yield* limits.check(github);
+    yield* limits.recordRateLimit({ ...github, lease: resumed });
+    assert.equal((yield* Effect.flip(limits.check(github))).retryAt, 241_000);
   }).pipe(Effect.provide(SourceControlRateLimit.layer)),
 );
 
-it.effect("does not let an older success clear a concurrent pause", () =>
+it.effect("keeps the background retry window across concurrent and interactive requests", () =>
   Effect.gen(function* () {
     const limits = yield* SourceControlRateLimit.SourceControlRateLimit;
     const firstLease = yield* limits.check(github);
@@ -49,5 +64,22 @@ it.effect("does not let an older success clear a concurrent pause", () =>
     yield* limits.recordSuccess({ ...github, lease: concurrentLease });
 
     assert.equal((yield* Effect.flip(limits.check(github))).retryAt, 30_000);
+
+    yield* TestClock.adjust("10 seconds");
+    const slow = yield* limits.check(github, { allowPaused: true });
+    const interactive = yield* limits.check(github, { allowPaused: true });
+    yield* limits.recordRateLimit({ ...github, lease: interactive });
+    assert.equal((yield* Effect.flip(limits.check(github))).retryAt, 30_000);
+
+    yield* TestClock.setTime(29_000);
+    const late = yield* limits.check(github, { allowPaused: true });
+    yield* TestClock.setTime(30_001);
+    yield* limits.recordSuccess({ ...github, lease: slow });
+    const resumed = yield* limits.check(github);
+    yield* limits.recordRateLimit({ ...github, lease: late });
+    yield* limits.check(github);
+
+    yield* limits.recordRateLimit({ ...github, lease: resumed });
+    assert.equal((yield* Effect.flip(limits.check(github))).retryAt, 90_001);
   }).pipe(Effect.provide(SourceControlRateLimit.layer)),
 );

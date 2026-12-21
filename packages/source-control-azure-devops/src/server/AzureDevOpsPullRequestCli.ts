@@ -24,6 +24,8 @@ import {
   decodeIterationsJson,
   decodeLabelsJson,
   decodePolicyChecksJson,
+  joinPolicyCheckPages,
+  type AzureDevOpsPolicyCheckPage,
   decodePullRequestJson,
   decodePullRequestListJson,
   decodeThreadsJson,
@@ -648,7 +650,7 @@ export const make = Effect.gen(function* () {
           operation: "listPolicyChecks",
           cause,
         });
-      const checks: PullRequestCheck[] = [];
+      const pages: AzureDevOpsPolicyCheckPage[] = [];
       for (let skip = 0; skip < MAX_POLICY_EVALUATIONS; skip += POLICY_EVALUATIONS_PER_PAGE) {
         const result = yield* executeJson({
           cwd: input.cwd,
@@ -669,8 +671,10 @@ export const make = Effect.gen(function* () {
         if (result.stdoutTruncated) return yield* unreadable("Policy output was truncated");
         const page = decodePolicyChecksJson(result.stdout.trim(), { isDraft: input.isDraft });
         if (!Result.isSuccess(page)) return yield* unreadable(page.failure);
-        checks.push(...page.success.checks);
-        if (page.success.rawCount < POLICY_EVALUATIONS_PER_PAGE) return sortChecks(checks);
+        pages.push(page.success);
+        if (page.success.rawCount < POLICY_EVALUATIONS_PER_PAGE) {
+          return sortChecks(joinPolicyCheckPages(pages));
+        }
       }
       return yield* unreadable("Policy evaluations exceeded the read limit");
     }),
@@ -887,12 +891,14 @@ export const make = Effect.gen(function* () {
     ),
 
     updatePullRequest: Effect.fn("AzureDevOpsPullRequestCli.updatePullRequest")(function (input) {
-      // One argv entry preserves leading dashes and multi-string descriptions.
       const fields = [
         ...(input.title === undefined ? [] : [AzureDevOpsCli.textOption("--title", input.title)]),
         ...(input.body === undefined
           ? []
-          : [AzureDevOpsCli.textOption("--description", input.body)]),
+          : // cmd.exe ends a Windows az.cmd line at a newline; stdin keeps every line.
+            input.body.includes("\n")
+            ? [{ arg: "--description=@-", stdin: input.body }]
+            : [AzureDevOpsCli.textOption("--description", input.body)]),
       ];
       // az has one stdin, so each value read from it needs its own call.
       const batches =

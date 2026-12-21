@@ -1,3 +1,5 @@
+import { resolveEventKeys } from "@t3tools/shared/keybindingMatching";
+
 /**
  * What a new version of the file on disk means for an editor holding `baseline`. A change that
  * lands while a save is out is never the save's own unless it is the saved text itself.
@@ -24,10 +26,14 @@ export const staleAfterSave = (now: DiskChange | null, overwrote: DiskChange | n
 
 /** Plain Cmd+S on macOS or Ctrl+S elsewhere; another modifier makes it a different shortcut. */
 export const isSaveChord = (
-  event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey">,
+  event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey">,
   mac: boolean,
 ) =>
   (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) &&
   !event.shiftKey &&
   !event.altKey &&
-  event.key.toLowerCase() === "s";
+  resolveEventKeys(event).has("s");
+
+/** Whether a key in the new file name field drops the name. An Escape that ends IME composition does not. */
+export const cancelsNaming = (event: Pick<KeyboardEvent, "key" | "isComposing" | "keyCode">) =>
+  event.key === "Escape" && !event.isComposing && event.keyCode !== 229;

@@ -35,6 +35,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import { isWindowsCommandNotFound } from "@t3tools/provider-core/server/snapshotProbe";
 import * as OpenCodeServerLedger from "./OpenCodeServerLedger.ts";
+import { splitServerUrl } from "./serverUrl.ts";
 import { collectStreamAsString } from "@t3tools/provider-core/server/snapshotProbe";
 import * as NetService from "@t3tools/shared/Net";
 import { trackAgentProcess, AgentScope } from "@t3tools/shared/AgentScope";
@@ -96,6 +97,8 @@ export interface OpenCodeServerProcess {
   readonly url: string;
   readonly serverPassword?: string;
   readonly version: string;
+  /** The systemd scope the server and its tool processes run in, when there is one. */
+  readonly unit?: string | undefined;
   readonly isRunning: Effect.Effect<boolean>;
   readonly exitCode: Effect.Effect<number, never>;
 }
@@ -120,7 +123,13 @@ export class OpenCodeRuntimeError extends Schema.TaggedError<OpenCodeRuntimeErro
     detail: Schema.String,
     reason: Schema.optional(OpenCodeStartupFailureReason),
   },
-) {}
+) {
+  // Without a cause, `detail` is text T3 wrote (a timeout, a missing binary); with one it may
+  // copy outside text, which stays in `cause`.
+  override get message(): string {
+    return this.cause === undefined ? this.detail : `OpenCode ${this.operation} failed.`;
+  }
+}
 
 // Classify stderr database locks at exit so callers need not parse diagnostics.
 function classifyStartupExit(stderr: string): OpenCodeStartupFailureReason | undefined {
@@ -606,14 +615,26 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
           cause,
         }),
     });
+    const { baseUrl, query } = splitServerUrl(input.baseUrl);
     return createOpencodeClient({
-      baseUrl: input.baseUrl,
+      baseUrl,
       directory: input.directory,
       ...(input.serverPassword
         ? {
             headers: {
               Authorization: `Basic ${Buffer.from(`opencode:${input.serverPassword}`, "utf8").toString("base64")}`,
             },
+          }
+        : {}),
+      // The SDK joins paths onto baseUrl verbatim, so the configured query is re-applied per request.
+      ...(query.size > 0
+        ? {
+            fetch: ((request: Request) => {
+              const url = new URL(request.url);
+              for (const [key, value] of query) url.searchParams.append(key, value);
+              // oxlint-disable-next-line effecttsgo/global-fetch -- The SDK sends each built Request here.
+              return globalThis.fetch(new Request(url, request));
+            }) as typeof fetch,
           }
         : {}),
       throwOnError: true,
@@ -670,6 +691,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
       yield* Scope.addFinalizer(runtimeScope, agentScope.stop(launch.unit));
     }
     const ledgerScope = yield* Scope.fork(runtimeScope);
+    const marker = yield* Effect.sync(() => SecureRandom.uuidV4Unsafe());
     const child = yield* spawner
       .spawn(
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {
@@ -681,6 +703,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
             // The value is set explicitly (rather than relying on inheritance) because
             // `extendEnv` is false whenever `input.environment` is provided.
             OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(input.environment),
+            [OpenCodeServerLedger.SERVER_MARKER_ENV]: marker,
           },
           extendEnv: input.environment === undefined,
         }),
@@ -707,7 +730,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
     yield* Scope.addFinalizer(runtimeScope, terminateChild);
     yield* trackAgentProcess(agentScope, runtimeScope, Number(child.pid), "opencode");
     if (launch.unit !== undefined) yield* agentScope.hold(launch.unit, Number(child.pid));
-    const forgetServer = yield* serverLedger.track({ pid: Number(child.pid), port, args });
+    const forgetServer = yield* serverLedger.track({ pid: Number(child.pid), port, args, marker });
     yield* Scope.addFinalizer(ledgerScope, forgetServer);
 
     const stdoutRef = yield* Ref.make<string | null>("");
@@ -829,6 +852,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
       url,
       serverPassword,
       version,
+      unit: launch.unit,
       isRunning: child.isRunning.pipe(Effect.orElseSucceed(() => false)),
       exitCode: child.exitCode.pipe(
         Effect.map(Number),

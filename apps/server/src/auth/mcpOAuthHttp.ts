@@ -6,6 +6,7 @@ import {
   AuthMcpRegistrationError,
   type EnvironmentCloudLinkStateResult,
   EnvironmentHttpApi,
+  MCP_PEER_LINK_SOFTWARE_ID,
   mcpClientScopes,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -43,6 +44,17 @@ const PAGE_HEADERS = {
 const noStore = HttpEffect.appendPreResponseHandler((_request, response) =>
   Effect.succeed(
     HttpServerResponse.setHeaders(response, { "cache-control": "no-store", pragma: "no-cache" }),
+  ),
+);
+
+// RFC 6749 §5.2: invalid_client after an Authorization header attempt is a 401 with a challenge.
+const basicChallenge = HttpEffect.appendPreResponseHandler((_request, response) =>
+  Effect.succeed(
+    HttpServerResponse.setHeader(
+      HttpServerResponse.setStatus(response, 401),
+      "www-authenticate",
+      'Basic realm="t3code"',
+    ),
   ),
 );
 
@@ -133,6 +145,7 @@ export const layerWithLinkState = <E = never>(
             Effect.map((client) => ({
               client_id: client.clientId,
               client_name: client.name,
+              ...(client.peerLink ? ({ software_id: MCP_PEER_LINK_SOFTWARE_ID } as const) : {}),
               redirect_uris: client.redirectUris,
               grant_types: ["authorization_code" as const],
               response_types: ["code" as const],
@@ -215,7 +228,15 @@ export const layerWithLinkState = <E = never>(
         .handle("token", ({ payload, request }) =>
           Effect.gen(function* () {
             yield* noStore;
-            return yield* oauth.exchangeCode({ request, urls: yield* requestUrls, token: payload });
+            return yield* oauth
+              .exchangeCode({ request, urls: yield* requestUrls, token: payload })
+              .pipe(
+                Effect.tapError((error) =>
+                  error.error === "invalid_client" && request.headers.authorization !== undefined
+                    ? basicChallenge
+                    : Effect.void,
+                ),
+              );
           }),
         )
         .handle("revoke", ({ payload }) =>

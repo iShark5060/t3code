@@ -753,6 +753,9 @@ export default function DiffPanel({
     void openLink(url, { event });
   };
   const refreshPreviewQuery = branchDiffPreview.refresh;
+  const fetchReviewBase = useAtomCommand(reviewEnvironment.fetchBase, { reportFailure: false });
+  const [isFetchingBase, setIsFetchingBase] = useState(false);
+  // Automatic Git fetches can be off, so asking for a refresh first brings the base up to date.
   const refreshDiffFromUserAction = () => {
     if (activeThread && branchDiffPreviewInput) {
       reviewEnvironment.markDiffPreviewUserRefresh(atomRegistry, {
@@ -760,7 +763,22 @@ export default function DiffPanel({
         input: branchDiffPreviewInput,
       });
     }
-    refreshPreviewQuery();
+    if (branchDiffPreviewInput?.sourceKind !== "branch-range" || !activeThread) {
+      refreshPreviewQuery();
+      return;
+    }
+    if (isFetchingBase) return;
+    setIsFetchingBase(true);
+    void fetchReviewBase({
+      environmentId: activeThread.environmentId,
+      input: {
+        cwd: branchDiffPreviewInput.cwd,
+        ...(branchDiffPreviewInput.baseRef ? { baseRef: branchDiffPreviewInput.baseRef } : {}),
+      },
+    }).finally(() => {
+      setIsFetchingBase(false);
+      refreshPreviewQuery();
+    });
   };
 
   const threadFolderName = activeProject?.title ?? gt`Project folder`;
@@ -1447,7 +1465,7 @@ export default function DiffPanel({
                         <div
                           key={commit.sha}
                           className={cn(
-                            "flex items-center rounded-sm hover:bg-accent has-data-highlighted:bg-accent has-focus-visible:bg-accent [&_[data-checked]]:bg-transparent [&_[data-highlighted]]:bg-transparent",
+                            "flex items-center rounded-sm hover:bg-accent has-data-highlighted:bg-accent has-focus-visible:bg-accent [&_[data-checked]]:bg-transparent [&_[data-highlighted]]:bg-transparent hover:text-accent-foreground has-data-highlighted:text-accent-foreground has-focus-visible:text-accent-foreground hover:[--contrast-muted-foreground:var(--contrast-accent-foreground)] has-data-highlighted:[--contrast-muted-foreground:var(--contrast-accent-foreground)] has-focus-visible:[--contrast-muted-foreground:var(--contrast-accent-foreground)]",
                             selectedCommitSha === commit.sha && "bg-foreground/[0.08]",
                           )}
                         >
@@ -1623,7 +1641,12 @@ export default function DiffPanel({
               </TooltipPopup>
             </Tooltip>
             <SharedTooltipTrigger
-              render={<span aria-hidden className="hidden @max-[20rem]/diff-refs:inline" />}
+              render={
+                <span
+                  aria-hidden
+                  className="hidden whitespace-nowrap @max-[20rem]/diff-refs:inline"
+                />
+              }
               label={`${comparisonHeadRef} → ${comparisonBaseRef}`}
             >
               <T>vs</T>
@@ -1644,7 +1667,7 @@ export default function DiffPanel({
             >
               <ComboboxTrigger
                 render={<Button variant="ghost-muted" size="xs" />}
-                className="min-w-9 max-w-48 shrink-0"
+                className="min-w-9 max-w-48 @max-[20rem]/diff-refs:shrink"
                 aria-label={gt`Change comparison target. Currently ${{ base: comparisonBaseRef }}`}
               >
                 <span className="min-w-0 truncate">{comparisonBaseRef}</span>
@@ -1769,16 +1792,18 @@ export default function DiffPanel({
                 type="button"
                 size="icon-sm"
                 variant="ghost"
-                aria-label={isRefreshingDiff ? gt`Refreshing diff` : gt`Refresh diff`}
+                aria-label={
+                  isRefreshingDiff || isFetchingBase ? gt`Refreshing diff` : gt`Refresh diff`
+                }
                 onClick={refreshDiffFromUserAction}
               />
             }
-            label={isRefreshingDiff ? gt`Refreshing diff…` : gt`Refresh diff`}
+            label={isRefreshingDiff || isFetchingBase ? gt`Refreshing diff…` : gt`Refresh diff`}
           >
-            <RefreshIcon size="sm" refreshing={isRefreshingDiff} />
+            <RefreshIcon size="sm" refreshing={isRefreshingDiff || isFetchingBase} />
           </SharedTooltipTrigger>
         )}
-        {diffFileKeys.length > 0 && (
+        {shownFileKeys.length > 0 && (
           <SharedTooltipTrigger
             render={
               <Button
@@ -1879,7 +1904,7 @@ export default function DiffPanel({
             <FlaskConicalOffIcon className="size-3.5" />
           </SharedTooltipTrigger>
         )}
-        {diffFileKeys.length > 0 && (
+        {shownFileKeys.length > 0 && (
           <SharedTooltipTrigger
             render={
               <Toggle

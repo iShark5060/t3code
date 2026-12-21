@@ -2,8 +2,6 @@ import type { ClaudeSettings, ProviderInstanceEnvironment } from "@t3tools/contr
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import * as Schema from "effect/Schema";
-
 import {
   mergeProviderInstanceEnvironment,
   withVendorCliInstallPath,
@@ -14,11 +12,10 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { parseGitfileTarget } from "../../project/worktreeContainer.ts";
 import { readClaudeSettingsEnv } from "./ClaudeSkills.ts";
 
-const quotePath = Schema.encodeSync(Schema.fromJsonString(Schema.String));
-
 export const resolveClaudeHomePath = Effect.fn("resolveClaudeHomePath")(function* (
   config: Pick<ClaudeSettings, "homePath">,
   environment?: NodeJS.ProcessEnv,
+  cwd?: string,
 ): Effect.fn.Return<string, never, Path.Path> {
   const path = yield* Path.Path;
   const home = yield* HostProcess.HomeDirectory;
@@ -26,10 +23,11 @@ export const resolveClaudeHomePath = Effect.fn("resolveClaudeHomePath")(function
   if (homePath.length > 0) {
     return path.resolve(expandHomePath(homePath, home));
   }
-  // Inherited env vars are not shell-expanded, so a literal `~` stays literal.
-  const inherited = environment?.CLAUDE_CONFIG_DIR?.trim() ?? "";
+  // Inherited env vars are not shell-expanded, so a literal `~` stays literal. The spawned CLI
+  // resolves a relative value against its own cwd.
+  const inherited = environment?.CLAUDE_CONFIG_DIR ?? "";
   if (inherited.length > 0) {
-    return path.resolve(inherited);
+    return cwd ? path.resolve(cwd, inherited) : path.resolve(inherited);
   }
   return path.resolve(path.join(home, ".claude"));
 });
@@ -50,9 +48,10 @@ export const makeClaudeEnvironment = Effect.fn("makeClaudeEnvironment")(function
 });
 
 // A Claude Code session that launched T3 exports these. A claude spawned with them acts as part of
-// that session: its session id, messaging socket and token, and effort.
+// that session: its session id, messaging socket and token, effort, and the entrypoint it reports.
 const CLAUDE_HOST_SESSION_VARIABLES = [
   "CLAUDECODE",
+  "CLAUDE_CODE_ENTRYPOINT",
   "CLAUDE_CODE_SESSION_ID",
   "CLAUDE_CODE_HOST_SESSION_ID",
   "CLAUDE_CODE_CHILD_SESSION",
@@ -68,16 +67,24 @@ const CLAUDE_HOST_SESSION_VARIABLES = [
 
 /**
  * Base env for the Claude processes T3 Code runs, before `makeClaudeEnvironment`.
- * Claude Code reads its entrypoint from the process env, not its settings `env`, so T3 Code applies that override itself.
+ * The Agent SDK and the CLI name their own entrypoint. Claude Code keeps defaults such as its
+ * tuned auto-compact window for the entrypoints it knows, so T3 Code sets none of its own.
+ * Claude Code reads an entrypoint from the process env, not its settings `env`, so T3 Code applies that override itself.
  */
 export const mergeClaudeProcessEnvironment = Effect.fn("mergeClaudeProcessEnvironment")(function* (
   config: Pick<ClaudeSettings, "homePath" | "enabled">,
   instanceEnvironment: ProviderInstanceEnvironment | undefined,
   hostEnvironment: NodeJS.ProcessEnv,
 ) {
+  // Windows reads names without regard to case, so any spelling there is the user's choice.
+  const windows = (yield* HostProcess.Platform) === "win32";
+  const hostSetsArtifact = Object.keys(hostEnvironment).some(
+    (name) => (windows ? name.toUpperCase() : name) === "CLAUDE_CODE_ARTIFACT",
+  );
   const baseEnvironment: NodeJS.ProcessEnv = {
     ...hostEnvironment,
-    CLAUDE_CODE_ENTRYPOINT: "t3-code",
+    // Claude Code turns its artifact tools off by default only for SDK entrypoints, not t3-code.
+    ...(hostSetsArtifact ? {} : { CLAUDE_CODE_ARTIFACT: "0" }),
   };
   for (const name of CLAUDE_HOST_SESSION_VARIABLES) delete baseEnvironment[name];
   // The desktop runs the server as Node through Electron. Commands Claude runs inherit its env, so
@@ -178,14 +185,58 @@ export const makeClaudeCapabilitiesCacheKey = Effect.fn("makeClaudeCapabilitiesC
   },
 );
 
-/** Separate spawn env from login commands to preserve literal paths, including relative inherited values. */
+const quotePosixSingle = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+
+/** PowerShell also treats typographic quotes as delimiters; escape them and suppress expansion. */
+const quotePowerShellDouble = (value: string): string =>
+  `"${value
+    .replaceAll("`", "``")
+    .replaceAll("$", "`$")
+    .replace(/["\u201C\u201D\u201E]/g, "$&$&")}"`;
+
+/**
+ * `set "NAME=VALUE"` keeps everything literal except `%`, `"`, and (with delayed expansion on) `!`,
+ * and no escape for those works in every cmd mode, so such paths get no Command Prompt line.
+ */
+const cmdSafePath = (value: string): boolean => !/[%"!]/.test(value);
+
+const isAbsoluteForPlatform = (value: string, platform: NodeJS.Platform): boolean =>
+  platform === "win32" ? /^(?:[a-zA-Z]:[\\/]|[\\/])/.test(value) : value.startsWith("/");
+
+/** Render copyable `claude auth login` commands for the host platform without JSON-escaping paths. */
 export const claudeSignedOutMessage = (input: {
   readonly configDir: string | undefined;
-  readonly cwd: string;
+  readonly platform: NodeJS.Platform;
+  readonly cwd?: string;
 }): string => {
-  const configuration =
-    input.configDir !== undefined
-      ? ` from ${quotePath(input.cwd)}, with CLAUDE_CONFIG_DIR set to ${quotePath(input.configDir)}`
-      : "";
-  return `Claude could not authenticate. Sign in to Claude Code in this provider's settings, or run \`claude auth login\` on this environment's machine${configuration}, then start a new thread. For API-key authentication, check this instance's configured credentials.`;
+  const configDir =
+    input.configDir !== undefined && input.configDir.trim().length > 0
+      ? input.configDir
+      : undefined;
+  if (configDir === undefined) {
+    return "Claude could not authenticate. Sign in to Claude Code in this provider's settings, or run `claude auth login` on this environment's machine, then start a new thread. For API-key authentication, check this instance's configured credentials.";
+  }
+  const cwd =
+    !isAbsoluteForPlatform(configDir, input.platform) &&
+    input.cwd !== undefined &&
+    input.cwd.trim().length > 0
+      ? input.cwd
+      : undefined;
+  const location = cwd !== undefined ? ` from ${cwd}` : "";
+  if (input.platform === "win32") {
+    return [
+      `Claude could not authenticate. Sign in to Claude Code in this provider's settings, or run one of these commands${location} on this environment's machine, then start a new thread:`,
+      `PowerShell: $env:CLAUDE_CONFIG_DIR=${quotePowerShellDouble(configDir)}; claude auth login`,
+      ...(cmdSafePath(configDir)
+        ? [`Command Prompt: set "CLAUDE_CONFIG_DIR=${configDir}" && claude auth login`]
+        : []),
+      `Git Bash: CLAUDE_CONFIG_DIR=${quotePosixSingle(configDir)} claude auth login`,
+      "For API-key authentication, check this instance's configured credentials.",
+    ].join("\n");
+  }
+  return [
+    `Claude could not authenticate. Sign in to Claude Code in this provider's settings, or run this command${location} on this environment's machine, then start a new thread:`,
+    `CLAUDE_CONFIG_DIR=${quotePosixSingle(configDir)} claude auth login`,
+    "For API-key authentication, check this instance's configured credentials.",
+  ].join("\n");
 };

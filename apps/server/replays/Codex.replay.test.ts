@@ -2,11 +2,15 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, it } from "@effect/vitest";
 import * as Tracer from "effect/Tracer";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 
-import type { ProviderReplayTranscript } from "@t3tools/contracts";
+import { ProviderThreadId, RunId, type ProviderReplayTranscript } from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { materializeReplayTranscriptWorkspace } from "@t3tools/provider-testing/replayTranscript";
+import * as ContextHandoffService from "../src/orchestration-v2/ContextHandoffService.ts";
 import { CodexOrchestratorReplayHarness } from "../src/orchestration-v2/Adapters/CodexAdapter.testkit.ts";
+import { CLAUDE_MODEL_SELECTION, projectionFor } from "../testkit/fixtures/shared.ts";
 import {
   findReplayFixture,
   itRunsReplayFixtures,
@@ -34,6 +38,44 @@ const renameRecordedThread =
         : entry,
     ),
   });
+
+const record = (value: unknown): Record<string, unknown> =>
+  Predicate.isObject(value) ? { ...value } : {};
+
+/**
+ * Ends the recorded child the way Codex ended the child of an archived parent in a live run: no
+ * turn/completed and no "completed" activity arrive, the child thread unloads and closes, and the
+ * app-server keeps running.
+ */
+const closeChildWithoutCompletion = (
+  transcript: ProviderReplayTranscript,
+): ProviderReplayTranscript => {
+  const inbound = transcript.entries.map((entry) => {
+    const frame = record(entry.type === "emit_inbound" ? entry.frame : undefined);
+    const params = record(frame.params);
+    return { method: frame.method, threadId: params.threadId, item: record(params.item) };
+  });
+  const threadId = inbound.find(({ item }) => item.type === "subAgentActivity")?.item.agentThreadId;
+  const closure = [
+    { method: "thread/status/changed", params: { threadId, status: { type: "notLoaded" } } },
+    { method: "thread/closed", params: { threadId } },
+  ];
+  return {
+    ...transcript,
+    entries: [
+      ...transcript.entries.filter(
+        (entry, index) =>
+          entry.type !== "runtime_exit" &&
+          !(inbound[index]!.method === "turn/completed" && inbound[index]!.threadId === threadId) &&
+          !(
+            inbound[index]!.item.type === "subAgentActivity" &&
+            inbound[index]!.item.kind === "completed"
+          ),
+      ),
+      ...closure.map((frame) => ({ type: "emit_inbound" as const, label: frame.method, frame })),
+    ],
+  };
+};
 
 describe("Codex replay fixtures", () => {
   itRunsReplayFixtures("codex", (input) =>
@@ -79,6 +121,47 @@ describe("Codex replay fixtures", () => {
       assert.equal(projection?.providerTurns[0]?.promptDropped, received ? undefined : true);
     }).pipe(Effect.provide(NodeCrypto.layerSecureRandom)),
   );
+
+  it.effect("ends a native child whose thread Codex closes without completing its turn", () =>
+    Effect.gen(function* () {
+      const fixture = findReplayFixture("subagent_v2")!;
+      const driver = fixture.providers.find((provider) => provider.driver === "codex")!;
+      const result = yield* runReplayFixture({
+        fixtureName: fixture.name,
+        // The closure follows the parent's completion, so thread idle does not cover it. The
+        // parent's item is the last record the closure persists.
+        buildInput: () => ({
+          steps: [
+            ...fixture.buildInput().steps,
+            {
+              type: "await_run_status",
+              targetRunIndex: 1,
+              status: "completed",
+              waitForTurnItemType: "subagent",
+              waitForTurnItemStatus: "interrupted",
+            },
+          ],
+        }),
+        driver: { ...driver, assertOutput: () => undefined },
+        harness: CodexOrchestratorReplayHarness,
+        materializeWorkspace: (transcript, workspace) =>
+          Effect.succeed(materializeReplayTranscriptWorkspace(transcript, workspace)),
+        transformTranscript: closeChildWithoutCompletion,
+      });
+      const parent = [...result.projections.values()].find(
+        (projection) => projection.subagents.length > 0,
+      )!;
+      const subagent = parent.subagents[0]!;
+      const child = result.projections.get(subagent.childThreadId!)!;
+      assert.deepEqual(
+        parent.runs.map((run) => run.status),
+        ["completed"],
+      );
+      assert.equal(subagent.status, "interrupted");
+      assert.equal(subagent.result, "Hello.");
+      assert.equal(child.providerTurns[0]?.status, "interrupted");
+    }).pipe(Effect.provide(NodeCrypto.layerSecureRandom)),
+  );
 });
 
 it.effect(
@@ -119,4 +202,77 @@ it.effect(
       );
       assert.isTrue(writes.every((count) => count <= 3));
     }),
+);
+
+it.effect.each([true, false])(
+  "a provider handoff preserves a steered Codex reply only when it completed (completed: %s)",
+  (completed) =>
+    Effect.gen(function* () {
+      const fixture = findReplayFixture("message_steering")!;
+      const driver = fixture.providers.find((provider) => provider.driver === "codex")!;
+      const result = yield* runReplayFixture({
+        fixtureName: fixture.name,
+        buildInput: fixture.buildInput,
+        driver,
+        harness: CodexOrchestratorReplayHarness,
+        materializeWorkspace: (transcript, workspace) =>
+          Effect.succeed(materializeReplayTranscriptWorkspace(transcript, workspace)),
+        // Keep every frame except the first reply's completion in the abandoned case.
+        transformTranscript: (transcript) => ({
+          ...transcript,
+          entries: transcript.entries.filter((entry) => {
+            if (completed || entry.type !== "emit_inbound" || entry.label !== "item/completed")
+              return true;
+            const frame = entry.frame;
+            return !(
+              Predicate.isObject(frame) &&
+              Predicate.isObject(frame.params) &&
+              Predicate.isObject(frame.params.item) &&
+              frame.params.item.type === "agentMessage" &&
+              frame.params.item.text === "steering fixture initial response"
+            );
+          }),
+        }),
+      });
+      const projection = projectionFor(result, fixture.name);
+      const source = projection.providerThreads[0]!;
+      const handoffs = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const handoff = yield* handoffs.prepareProviderHandoff({
+        threadId: projection.thread.id,
+        targetRunId: RunId.make("run:switch"),
+        transferId: null,
+        fromProviderThreadIds: [source.id],
+        toProviderThreadId: ProviderThreadId.make("provider-thread:claude"),
+        fromProviderInstanceId: source.providerInstanceId,
+        toProviderInstanceId: CLAUDE_MODEL_SELECTION.instanceId,
+        coveredRunOrdinals: { from: 1, to: 1 },
+        strategy: "full_thread_summary",
+        items: projection.turnItems,
+        runs: projection.runs,
+        createdAt: source.createdAt,
+      });
+      const replies = [
+        ...(completed ? ["steering fixture initial response"] : []),
+        "steering fixture observed",
+      ];
+      assert.deepEqual(
+        projection.messages
+          .filter((message) => message.role === "assistant")
+          .map((message) => message.text),
+        replies,
+      );
+      assert.deepEqual(
+        handoff.history?.messages
+          .filter((message) => message.role === "assistant")
+          .map(({ text, status }) => ({ text, status })),
+        replies.map((text) => ({ text, status: "completed" })),
+      );
+    }).pipe(
+      Effect.provide(
+        ContextHandoffService.layer.pipe(
+          Layer.provide(IdAllocator.layer),
+          Layer.provideMerge(NodeCrypto.layerSecureRandom),
+        ),
+      ),
+    ),
 );

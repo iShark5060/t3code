@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- sha512 of a cached update package
+import * as NodeCrypto from "node:crypto";
 import {
   DESKTOP_UPDATE_RESTART_MARKER_FILE,
   DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
@@ -354,6 +356,9 @@ function shouldBroadcastDownloadProgress(
   currentState: DesktopUpdateState,
   nextPercent: number,
 ): boolean {
+  if (currentState.status === "downloaded") {
+    return false;
+  }
   if (currentState.status !== "downloading") {
     return true;
   }
@@ -411,6 +416,48 @@ const trackMismatchMessage = (build: DesktopUpdateChannel, saved: DesktopUpdateC
 
 function isArm64HostRunningIntelBuild(runtimeInfo: DesktopRuntimeInfo): boolean {
   return runtimeInfo.hostArch === "arm64" && runtimeInfo.appArch === "x64";
+}
+
+const CachedDownloadInfo = Schema.Struct({
+  fileName: Schema.String,
+  sha512: Schema.String,
+});
+const decodeCachedDownloadInfo = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(CachedDownloadInfo),
+);
+
+// Mirrors electron-updater 6.8.9's MacUpdater.filterFilesForArch and Provider.findFile: resuming
+// a cached artifact the updater would not select makes it download the selected one instead.
+function selectUpdateFile(
+  files: ElectronUpdater.ElectronUpdaterOfferedFiles["files"],
+  platform: NodeJS.Platform,
+  isDebPackage: boolean,
+  runtimeInfo: DesktopRuntimeInfo,
+) {
+  if (runtimeInfo.appArch === "other") return undefined;
+  const mentions = (file: (typeof files)[number], text: string) =>
+    file.pathname.includes(text) || file.infoUrl.includes(text);
+  let candidates = files;
+  if (platform === "darwin") {
+    const isArm64File = (file: (typeof files)[number]) => mentions(file, "arm64");
+    const preferArm64 = runtimeInfo.hostArch === "arm64" && files.some(isArm64File);
+    candidates = files.filter((file) => isArm64File(file) === preferArm64);
+  }
+  const [extension, excluded] =
+    platform === "darwin"
+      ? ["zip", ["pkg", "dmg"]]
+      : platform === "win32"
+        ? ["exe", undefined]
+        : isDebPackage
+          ? ["deb", ["appimage", "rpm", "pacman"]]
+          : ["appimage", ["rpm", "deb", "pacman"]];
+  const hasExtension = (file: (typeof files)[number], ext: string) =>
+    file.pathname.toLowerCase().endsWith(`.${ext}`);
+  const packageFiles = candidates.filter((file) => hasExtension(file, extension));
+  const selected =
+    packageFiles.find((file) => mentions(file, runtimeInfo.appArch)) ?? packageFiles[0];
+  if (selected !== undefined || excluded === undefined) return selected ?? candidates[0];
+  return candidates.find((file) => !excluded.some((ext) => hasExtension(file, ext)));
 }
 
 /** @public */
@@ -713,9 +760,10 @@ export const make = Effect.gen(function* () {
     });
 
     return yield* actionReservation === "held"
-      ? check
+      ? check.pipe(Effect.tap(() => resumeCachedDownload))
       : check.pipe(
           Effect.onInterrupt(() => setState(state)),
+          Effect.tap(() => resumeCachedDownload),
           Effect.ensuring(finishUpdateAction("check")),
         );
   });
@@ -901,6 +949,46 @@ export const make = Effect.gen(function* () {
       Effect.ensuring(finishUpdateAction("download")),
     );
   });
+
+  // A launch that quit without installing leaves its verified package in electron-updater's cache.
+  // downloadUpdate re-hashes it and emits update-downloaded without fetching it again.
+  const resumeCachedDownload = Effect.gen(function* () {
+    const offered = yield* electronUpdater.offeredUpdateFiles;
+    if (Option.isNone(offered)) return;
+    const { version } = offered.value;
+    const sha512 = selectUpdateFile(
+      offered.value.files,
+      environment.platform,
+      isDebPackage,
+      environment.runtimeInfo,
+    )?.sha512;
+    if (sha512 === undefined) return;
+    const state = yield* Ref.get(updateStateRef);
+    if (state.status !== "available" || state.availableVersion !== version) return;
+    if (!(yield* offerable(version, state))) return;
+
+    const pendingDirectory = yield* electronUpdater.pendingDownloadDirectory;
+    if (Option.isNone(pendingDirectory)) return;
+    const cached = yield* fileSystem
+      .readFileString(environment.path.join(pendingDirectory.value, "update-info.json"))
+      .pipe(Effect.flatMap(decodeCachedDownloadInfo), Effect.option);
+    if (Option.isNone(cached) || cached.value.sha512 !== sha512) return;
+    const packageSha512 = yield* Effect.suspend(() => {
+      const hash = NodeCrypto.createHash("sha512");
+      return fileSystem
+        .stream(environment.path.join(pendingDirectory.value, cached.value.fileName))
+        .pipe(
+          Stream.runForEach((chunk) => Effect.sync(() => hash.update(chunk))),
+          Effect.map(() => hash.digest("base64")),
+          Effect.option,
+        );
+    });
+    if (Option.getOrUndefined(packageSha512) !== sha512) return;
+    if (yield* Ref.get(desktopState.quitting)) return;
+
+    yield* logUpdaterInfo("restoring cached update download", { version });
+    yield* downloadAvailableUpdate("explicit");
+  }).pipe(Effect.withSpan("desktop.updates.resumeCachedDownload"));
 
   const updateRestartMarkerPath = environment.path.join(
     updateRestartMarkerDir,
@@ -1221,10 +1309,33 @@ export const make = Effect.gen(function* () {
       (expectedVersion === undefined || retainedVersion === expectedVersion);
     // A cache cleaner can delete the archive; Squirrel.Mac would then fail every install attempt.
     if (retainsExpectedDownload && (yield* downloadedFileMissing)) {
+      const cleared = yield* stateMutex.withPermits(1)(
+        Effect.gen(function* () {
+          if (Option.isSome(yield* Ref.get(activeUpdateActionRef))) {
+            return false;
+          }
+          const current = yield* Ref.get(updateStateRef);
+          if (current.downloadedVersion !== retainedVersion) {
+            return false;
+          }
+          const nextState = reduceDesktopUpdateStateOnDownloadLost(current);
+          yield* Ref.set(updateStateRef, nextState);
+          yield* PubSub.publish(stateChanges, nextState);
+          return true;
+        }),
+      );
+      if (!cleared) {
+        return {
+          accepted: false,
+          completed: false,
+          failed: false,
+          state: yield* Ref.get(updateStateRef),
+        };
+      }
+      yield* emitState;
       yield* logUpdaterWarning("the downloaded update file is gone; downloading it again", {
         version: retainedVersion,
       });
-      yield* updateState(reduceDesktopUpdateStateOnDownloadLost);
       const download = yield* downloadAvailableUpdate("explicit", retainedVersion);
       if (!download.completed) {
         return {
@@ -1377,7 +1488,24 @@ export const make = Effect.gen(function* () {
   const handleUpdateNotAvailable = Effect.gen(function* () {
     const checkedAt = yield* currentIsoTimestamp;
     const state = yield* Ref.get(updateStateRef);
-    yield* setState(yield* noOfferState(state, checkedAt));
+    const next = yield* noOfferState(state, checkedAt);
+    if (next.status === "up-to-date") {
+      // Nothing is left to retry, so later failed checks and relaunches must not bring the failed
+      // install back.
+      yield* Ref.set(notAppliedVersionRef, Option.none());
+      // If the record stays, the next launch flags it again until another check retires it.
+      yield* fileSystem.remove(installRecordPath, { force: true }).pipe(
+        Effect.catch((error) =>
+          logUpdaterWarning("Could not remove the update install record.", {
+            errorTag: error._tag,
+          }),
+        ),
+      );
+      const { notAppliedVersion: _retired, ...upToDate } = next;
+      yield* setState(upToDate);
+    } else {
+      yield* setState(next);
+    }
     yield* Ref.set(lastLoggedDownloadMilestoneRef, -1);
     yield* logUpdaterInfo("no updates available");
   }).pipe(Effect.withSpan("desktop.updates.handleUpdateNotAvailable"));
@@ -1429,10 +1557,30 @@ export const make = Effect.gen(function* () {
     yield* decodeDownloadProgressInfo(raw).pipe(
       Effect.flatMap(
         Effect.fn("desktop.updates.applyDownloadProgress")(function* (progress) {
-          const state = yield* Ref.get(updateStateRef);
           const percent = Math.floor(progress.percent);
-          if (shouldBroadcastDownloadProgress(state, progress.percent) || state.message !== null) {
-            yield* setState(reduceDesktopUpdateStateOnDownloadProgress(state, progress.percent));
+          const outcome = yield* stateMutex.withPermits(1)(
+            Effect.gen(function* () {
+              const state = yield* Ref.get(updateStateRef);
+              if (state.status === "downloaded") {
+                return "ignored" as const;
+              }
+              if (
+                !shouldBroadcastDownloadProgress(state, progress.percent) &&
+                state.message === null
+              ) {
+                return "unchanged" as const;
+              }
+              const nextState = reduceDesktopUpdateStateOnDownloadProgress(state, progress.percent);
+              yield* Ref.set(updateStateRef, nextState);
+              yield* PubSub.publish(stateChanges, nextState);
+              return "updated" as const;
+            }),
+          );
+          if (outcome === "ignored") {
+            return;
+          }
+          if (outcome === "updated") {
+            yield* emitState;
           }
           const milestone = percent - (percent % 10);
           const lastLoggedMilestone = yield* Ref.get(lastLoggedDownloadMilestoneRef);

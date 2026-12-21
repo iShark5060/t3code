@@ -62,7 +62,7 @@ const statusesRefused = (error: IssueTrackerError) =>
     /planningStatus|viewerCanSetStatus|\bstatus\b/i.test(message),
   );
 
-const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/;
+const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9_-]*\/[A-Za-z0-9_.-]+$/;
 
 /** Quoted, so no character in it can start a qualifier of its own. */
 function quotedTerm(value: string): string {
@@ -235,6 +235,7 @@ export const make = Effect.gen(function* () {
   return {
     kind: KIND,
     capabilities: CAPABILITIES,
+    readsPublicHostWithoutCheckout: true,
 
     getViewer: (input) =>
       client.IssueViewer({}).pipe(

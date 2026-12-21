@@ -245,6 +245,23 @@ it.effect("reads the host of an SSH remote that leaves its user to ssh config", 
   }),
 );
 
+it.effect("prefers a recognized remote over an origin no integration claims", () =>
+  Effect.gen(function* () {
+    const registry = yield* makeRegistry({
+      remotes: [
+        { name: "github", url: "git@github.com:team/project.git" },
+        { name: "origin", url: "ssh://user@code.example.test/repos/project.git" },
+        { name: "remote1", url: "ssh://user@other.example.test/repos/project.git" },
+      ],
+    });
+
+    const handle = yield* registry.resolveHandle({ cwd: "/repo" });
+
+    assert.strictEqual(handle.provider.kind, kind("github"));
+    assert.strictEqual(handle.context?.remoteName, "github");
+  }),
+);
+
 it.effect("falls back to a non-origin remote when origin is not configured", () =>
   Effect.gen(function* () {
     const registry = yield* makeRegistry({
@@ -356,11 +373,11 @@ it.effect("asks once for every checkout of a server no integration claims", () =
       "gitlab-cli auth status --hostname git.example.internal",
     ]);
 
-    yield* TestClock.adjust("59 minutes");
+    // An SSH host names no forge, so a sign-in may claim it at any time.
+    yield* TestClock.adjust("59 seconds");
     yield* resolveUnknown(registry, "a");
     assert.deepStrictEqual(asked, once);
-
-    yield* TestClock.adjust("1 minute");
+    yield* TestClock.adjust("1 second");
     yield* resolveUnknown(registry, "a");
     assert.deepStrictEqual(asked, [...once, ...once]);
   }).pipe(Effect.provideService(SpawnExecutableResolution, onPath)),

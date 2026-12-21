@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
+import { NonBlankString, ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
 import { SecretReference } from "./secretReference.ts";
 
 /** The http(s) page a secret card may open, or null for anything else. */
@@ -19,11 +19,11 @@ export const SecretRequestAnswerInput = Schema.Struct({
   threadId: ThreadId,
   turnItemId: TurnItemId,
   answer: Schema.Union([
-    Schema.Struct({ type: Schema.Literal("save"), secret: TrimmedNonEmptyString }),
+    Schema.Struct({ type: Schema.Literal("save"), secret: NonBlankString }),
     /** A request with `fields`: one value per field name; an optional field left empty is omitted. */
     Schema.Struct({
       type: Schema.Literal("save"),
-      values: Schema.Record(Schema.String, TrimmedNonEmptyString),
+      values: Schema.Record(Schema.String, NonBlankString),
     }),
     Schema.Struct({ type: Schema.Literal("decline") }),
     /** Read once through a configured secret provider; only servers advertising `secretRequestReferences` accept it. */
@@ -65,6 +65,8 @@ const SECRET_REQUEST_FAILURE_MESSAGES = {
   read_failed: "Could not read the secret.",
   ref_unavailable:
     "That secretRef was already used or does not exist. Ask the user again with request_secret.",
+  ref_wrong_project:
+    "That secretRef was entered in another project. Ask with request_secret from a thread in the project that uses it.",
   ref_expired: "That secretRef expired. Ask the user again with request_secret.",
   consume_failed: "Could not use that secretRef. Try again.",
   not_a_file_request:

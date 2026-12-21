@@ -3,7 +3,6 @@ import {
   applyIssueContinuations,
   groupIssues,
   holdIssuePages,
-  issueCursorsForHost,
   issueMoreFailureForHost,
   issueFilterScopes,
   issueTrackerKey,
@@ -24,7 +23,7 @@ import type {
   IssueTrackerSummary,
   ProjectId,
 } from "@t3tools/contracts";
-import { useNavigate, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import {
   ArrowDownUpIcon,
   AtSignIcon,
@@ -224,7 +223,9 @@ export function IssuesPage() {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
 
   const capableEnvironments = environments.filter(
-    (environment) => environment.serverConfig?.environment.capabilities.issues === true,
+    (environment) =>
+      environment.entry.enabled &&
+      environment.serverConfig?.environment.capabilities.issues === true,
   );
   const environmentLabels = new Map(environments.map((e) => [e.environmentId, e.label] as const));
   const filterProjects = issueFilterProjects(
@@ -269,7 +270,7 @@ export function IssuesPage() {
     () => {
       if (!list.isPending) list.reload();
     },
-    { key: JSON.stringify(targets) },
+    { key: "issues-list" },
   );
 
   const [pagesAtom] = useState(() =>
@@ -311,9 +312,12 @@ export function IssuesPage() {
   });
   const [loadingMore, setLoadingMore] = useState<string | null>(null);
   // One tracker group's button carries on that tracker's scopes only.
-  const loadMore = async (environmentId: EnvironmentId, host: string) => {
+  const loadMore = async (
+    environmentId: EnvironmentId,
+    host: string,
+    cursors: IssueListCursors,
+  ) => {
     const page = held.get(environmentId);
-    const cursors = page ? issueCursorsForHost(page.nextCursors, host) : {};
     if (!page || page.rereading || Object.keys(cursors).length === 0 || loadingMore !== null)
       return;
     setLoadingMore(`${environmentId} ${host}`);
@@ -600,7 +604,7 @@ export function IssuesPage() {
       error={gt`Update this environment's T3 Code server to browse issues.`}
     />
   ) : noneAnswered && list.isPending ? (
-    <PullRequestListGhost />
+    <PullRequestListGhost ariaLabel={gt`Loading issues`} />
   ) : noneAnswered && list.error ? (
     <PullRequestsUnavailableState
       error={list.error}
@@ -686,6 +690,21 @@ export function IssuesPage() {
                 className="px-3 text-xs text-destructive"
               >
                 {error.projectTitle}: {error.message}
+                {error.reason === "unauthenticated" ? (
+                  <>
+                    {" "}
+                    <Link
+                      to="/settings/source-control"
+                      search={{ machine: error.environmentId }}
+                      className="underline underline-offset-2"
+                    >
+                      {gt`Open settings`}
+                      {capableEnvironments.length > 1 && environmentLabels.has(error.environmentId)
+                        ? ` · ${environmentLabels.get(error.environmentId)}`
+                        : null}
+                    </Link>
+                  </>
+                ) : null}
               </p>
             ))}
             {group.tracker.configured && group.rows.length === 0 && group.errors.length === 0 ? (
@@ -703,6 +722,7 @@ export function IssuesPage() {
                   {index > 0 ? <Separator /> : null}
                   <IssueRow
                     entry={row}
+                    deferDecorations={group.rows.length > 100}
                     selected={row === panelListEntry}
                     showScope={showScope}
                     showTracker={showTracker}
@@ -728,7 +748,13 @@ export function IssuesPage() {
                     variant="ghost-muted"
                     className="self-start"
                     disabled={loadingMore !== null}
-                    onClick={() => void loadMore(environmentId, group.tracker.host)}
+                    onClick={() =>
+                      void loadMore(
+                        environmentId,
+                        group.tracker.host,
+                        group.moreCursors.get(environmentId) ?? {},
+                      )
+                    }
                   >
                     {loadingMore === `${environmentId} ${group.tracker.host}` ? (
                       <T>Loading…</T>
@@ -877,6 +903,9 @@ export function IssuesPage() {
         {presence.present &&
         renderedSurface &&
         panelEnvironmentId !== null &&
+        capableEnvironments.some(
+          (environment) => environment.environmentId === panelEnvironmentId,
+        ) &&
         rightPanelRef !== null ? (
           <RightPanelTabs
             ref={rightPanelTabsRef}

@@ -2,6 +2,7 @@ import { Schema } from "effect";
 
 import { EnvironmentId, NonBlankString, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
+  PREVIEW_URL_MAX_LENGTH,
   PREVIEW_VIEWPORT_MAX_AREA,
   PreviewRenderedViewportSize,
   PreviewTabId,
@@ -14,7 +15,7 @@ import { BrowserProfileId } from "./browserProfile.ts";
 
 const BoundedUrl = Schema.String.check(Schema.isTrimmed())
   .check(Schema.isNonEmpty())
-  .check(Schema.isMaxLength(2048));
+  .check(Schema.isMaxLength(PREVIEW_URL_MAX_LENGTH));
 const URL_GUIDANCE = "Absolute http(s) URL, or a bare host (https; http for loopback).";
 const PROFILE_GUIDANCE =
   "Profile id or name from preview_status, for a new tab. Default: the user's. A tab keeps its profile.";
@@ -805,6 +806,11 @@ export class PreviewAutomationTimeoutError extends Schema.TaggedError<PreviewAut
   },
 ) {
   override get message(): string {
+    if (this.remoteTag === "PreviewAutomationTimeoutError" && this.reason === undefined) {
+      return this.operation === "open"
+        ? "Preview automation open exceeded the browser's operation deadline. The browser responded; check preview_status.tabs for the opened or reused tab and use its tabId before retrying."
+        : `Preview automation ${this.operation} exceeded the browser's operation deadline. The browser responded; check preview_status on the same tab before retrying.`;
+    }
     const summary = `Preview automation ${this.operation} timed out after ${this.timeoutMs}ms.`;
     const stages = this.pendingStages?.length
       ? ` Waiting for: ${this.pendingStages.join(", ")}.`

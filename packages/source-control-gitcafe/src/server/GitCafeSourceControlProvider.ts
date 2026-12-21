@@ -343,8 +343,11 @@ export const make = Effect.gen(function* () {
               reference: `https://${target.host}/${target.repository}/pulls/${pull.number}`,
             });
             if (
-              (!source?.repository || detail.headRepositoryNameWithOwner === source.repository) &&
-              (!source?.owner || detail.headRepositoryOwnerLogin === source.owner)
+              (!source?.repository ||
+                detail.headRepositoryNameWithOwner.toLowerCase() ===
+                  source.repository.toLowerCase()) &&
+              (!source?.owner ||
+                detail.headRepositoryOwnerLogin?.toLowerCase() === source.owner.toLowerCase())
             )
               items.push(detail);
           }
@@ -365,6 +368,12 @@ export const make = Effect.gen(function* () {
           (source?.owner
             ? `${source.owner}/${target.repository.split("/")[1]}`
             : target.repository);
+        if (!GitCafeHosts.isGitCafeRepositoryPath(sourceRepository))
+          return yield* error(
+            "createChangeRequest",
+            input.cwd,
+            "A GitCafe repository is named owner/name or by its git.cafe URL.",
+          );
         const branch = SourceControlProvider.sourceBranch(input);
         // GitCafe names the head by its repository's id, so the head repository is looked up first.
         const head = yield* read(

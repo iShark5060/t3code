@@ -54,6 +54,8 @@ import {
   registerMistralVibeAcpExtensions,
 } from "@t3tools/provider-acp-registry/testing";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { t3AcpPromptWithInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -750,6 +752,69 @@ describe("AcpAdapter", () => {
       assert.deepEqual(promptTexts.slice(3), ["continue"], "a turn resumes only once");
       assert.deepEqual(turnStarts, [undefined, watchedChecks[0], undefined, watchedChecks[2]]);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["quota failure", "prompt error"] as const)(
+    "does not offer post-settle continuations after a %s",
+    (failureKind) =>
+      Effect.gen(function* () {
+        const quota = {
+          class: "usage_limit",
+          message: "You have reached your Antigravity quota for this period.",
+          code: "RESOURCE_EXHAUSTED",
+          retryable: true,
+          resetAt: "2026-12-06T08:09:23.000Z",
+        } as const;
+        let promptCount = 0;
+        const acp = yield* openAcpHarness({
+          continuation: true,
+          flavor: {
+            enablePostSettleContinuation: true,
+            wakeOnDetachedRequest: true,
+            watchPromptOutcome: () =>
+              Effect.succeed(() =>
+                Effect.succeed(
+                  promptCount === 1 && failureKind === "quota failure"
+                    ? { failure: quota, threadDisposition: "reusable" as const }
+                    : undefined,
+                ),
+              ),
+          },
+          runtime: {
+            onPrompt: () =>
+              Effect.sync(() =>
+                ++promptCount === 1 && failureKind === "prompt error"
+                  ? { stopReason: "error" as const }
+                  : END_TURN,
+              ),
+          },
+        });
+
+        const failed = (yield* acp.thread.turn("first prompt")).terminal;
+        assert.equal(failed.status, "failed");
+        if (failureKind === "quota failure") {
+          assert.deepEqual(failed.failure, quota);
+        } else {
+          assert.equal(failed.failure?.class, "provider_error");
+        }
+        yield* acp
+          .controller()
+          .emitSessionUpdate(u.tc("late-edit", "Changed files", "edit", "completed"));
+        assert.lengthOf(acp.offers, 0);
+        const permission = yield* acp.controller().requestPermission({
+          sessionId: SESSION_ID,
+          toolCall: { toolCallId: "late-command", title: "Run command", kind: "execute" },
+          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+        });
+        assert.deepEqual(permission, { outcome: { outcome: "cancelled" } });
+        assert.lengthOf(acp.offers, 0);
+
+        assert.equal((yield* acp.thread.turn("second prompt")).terminal.status, "completed");
+        yield* acp
+          .controller()
+          .emitSessionUpdate(u.tc("background-command", "Background task", "execute", "completed"));
+        assert.lengthOf(acp.offers, 1);
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect(
@@ -1495,6 +1560,53 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "names the session's effort in the runtime notes and resends them when it changes",
+    () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("acp-test-effort");
+        const pick = (value: string): ModelSelection => ({
+          instanceId,
+          model: "default",
+          options: [{ id: "effort", value }],
+        });
+        const prompts: Array<string> = [];
+        const acp = yield* openAcpHarness({
+          instanceId,
+          modelSelection: pick("high"),
+          runtime: {
+            configOptions: [
+              selectOpt("thinking", "Thinking", "thinking", "on", [
+                ["on", "On"],
+                ["off", "Off"],
+              ]),
+              selectOpt("effort", "Effort", "thought_level", "medium", [
+                ["auto", "Auto"],
+                ["medium", "Medium"],
+                ["high", "High"],
+              ]),
+            ],
+            onPrompt: (payload) =>
+              Effect.sync(() => {
+                prompts.push(promptText(payload));
+                return END_TURN;
+              }),
+          },
+        });
+        for (const value of ["high", "high", "medium", "auto"]) {
+          yield* acp.thread.turn("next", { modelSelection: pick(value) });
+        }
+        assert.deepEqual(
+          prompts.map((text) =>
+            text.includes("<runtime_info>")
+              ? (/with (\S+) reasoning effort/.exec(text)?.[1] ?? "unnamed")
+              : undefined,
+          ),
+          ["high", undefined, "medium", "unnamed"],
+        );
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   type ScriptedTextStep = EffectAcpSchema.SessionUpdate | { readonly advance: Duration.Input };
   const runScriptedTextTurn = Effect.fn("runScriptedTextTurn")(function* (
     steps: ReadonlyArray<ScriptedTextStep>,
@@ -1800,6 +1912,25 @@ describe("AcpAdapter", () => {
     Effect.gen(function* () {
       const file = `${"x = 1\n".repeat(800)}END_OF_FILE\n`;
       const chunks = 200;
+      // Agents resend all output so far with each chunk, often in content and rawOutput both.
+      // It passes the 8,000-character bound a third of the way in; from there each snapshot
+      // is a shifted tail.
+      const lines = Array.from({ length: 1200 }, (_, i) => `line ${i}\n`);
+      const output = (count: number) => lines.slice(0, count).join("");
+      const cumulativeOutput = (id: string, mirrored: boolean, _meta = {}) => [
+        u.tc(id, "powershell", "other", "in_progress", { _meta }),
+        ...lines.map((_, i) =>
+          u.tcu(id, {
+            rawOutput: { stdout: output(i + 1), exitCode: null },
+            ...(mirrored
+              ? { content: [{ type: "content", content: { type: "text", text: output(i + 1) } }] }
+              : {}),
+            _meta,
+          }),
+        ),
+        u.done(id, { rawOutput: { stdout: output(lines.length), exitCode: 0 }, _meta }),
+      ];
+      const shellChunks = 300;
       const streamedWrite = (
         id: string,
         parentAgentId?: string,
@@ -1855,6 +1986,25 @@ describe("AcpAdapter", () => {
                   rawOutput: { type: "Text", text: `tock ${i + 1}` },
                 }),
               ),
+              ...cumulativeOutput("root-raw", false),
+              ...cumulativeOutput("root-mirrored", true),
+              ...cumulativeOutput("child-mirrored", true, {
+                "cognition.ai/subagent_context": { parentAgentId: "child-a" },
+              }),
+              u.tc("shell", "Run build", "execute", "in_progress"),
+              ...Array.from({ length: shellChunks }, (_, i) =>
+                u.tcu("shell", { rawOutput: output(i + 1) }),
+              ),
+              // A rewrite that keeps most of the old text must not leave the dropped line behind.
+              u.tcu("shell", { rawOutput: `old warning\n${output(20)}` }),
+              u.tcu("shell", { rawOutput: `${output(20)}step finished\n` }),
+              u.tcu("shell", { rawOutput: "rewritten" }),
+              u.tcu("shell", { rawOutput: "" }),
+              u.tcu("shell", { rawOutput: "after" }),
+              u.done("shell", { rawOutput: "final" }),
+              u.tc("quiet", "Tail log", "other", "in_progress"),
+              u.tcu("quiet", { rawOutput: { stdout: output(100) } }),
+              u.tcu("quiet", { rawOutput: { stdout: `${output(100)}then nothing` } }),
               u.done("child-a", {
                 _meta: {
                   "cognition.ai/subagent_completed": {
@@ -1865,12 +2015,50 @@ describe("AcpAdapter", () => {
                 },
               }),
             );
+            yield* TestClock.adjust("1 second");
+            yield* emit(ctrl, u.done("quiet"));
             return END_TURN;
           }),
         },
       });
       yield* acp.thread.turn("write");
       const items = acp.items();
+      for (const id of ["root-raw", "root-mirrored", "child-mirrored"]) {
+        const rows = items.filter((i) => i.nativeItemRef?.nativeId?.endsWith(id));
+        assert.isAtMost(rows.length, 24, id);
+        assert.isAtMost(
+          rows.reduce((sum, i) => sum + encodeJson(i).length, 0),
+          8 * output(lines.length).length,
+          id,
+        );
+        assert.equal(rows.at(-1)?.status, "completed", id);
+        assert.include(encodeJson(rows.at(-1)), "line 1199", id);
+      }
+      // Output that stops growing is stored after a moment, while the tool still runs.
+      const quiet = items.filter((i) => i.nativeItemRef?.nativeId === "quiet");
+      assert.deepEqual(
+        quiet.map((i) => [i.status, encodeJson(i).includes("then nothing")]),
+        [
+          ["running", false],
+          ["running", false],
+          ["running", true],
+          ["completed", true],
+        ],
+      );
+      const shell = items.filter((i) => i.nativeItemRef?.nativeId === "shell");
+      assert.isAtMost(shell.length, 24);
+      assert.deepInclude(shell.at(-1), { status: "completed", output: "final" });
+      // A running command's live tail outranks its stored rows, so replaying the deltas has to
+      // give what the agent last reported at every point, rewrites and clears included.
+      const deltas = acp.eventsOf("command_output.delta").filter((d) => d.itemId === shell[0]?.id);
+      const replay = (until: number) =>
+        deltas.slice(0, until).reduce((text, d) => (d.replace ? d.chunk : text + d.chunk), "");
+      assert.equal(deltas.length, shellChunks + 5);
+      assert.equal(replay(shellChunks), output(shellChunks));
+      assert.equal(replay(shellChunks + 2), `${output(20)}step finished\n`);
+      assert.equal(replay(shellChunks + 3), "rewritten");
+      assert.deepInclude(deltas[shellChunks + 3], { chunk: "", replace: true });
+      assert.equal(replay(deltas.length), "after");
       for (const id of ["root-write", "child-write"]) {
         const writes = items.filter((i) => i.nativeItemRef?.nativeId?.endsWith(id));
         assert.isAtLeast(writes.length, chunks / 10, id);
@@ -2565,6 +2753,50 @@ describe("AcpAdapter", () => {
               u.term("standalone-terminal", { command: "printf proof", cwd: process.cwd() }),
               u.termChunk("standalone-terminal", "proof"),
               u.term("standalone-terminal", { exitStatus: { exitCode: 0 } }),
+              u.tcu("terminal-after-open", {
+                title: "Bash",
+                kind: "execute",
+                status: "in_progress",
+                rawInput: { command: "printf 'line-1\\nline-2'" },
+              }),
+              u.term("terminal-after-open", { output: { data: "" } }),
+              u.tcu("terminal-after-open", {
+                content: [{ type: "terminal", terminalId: "terminal-after-open" }],
+              }),
+              u.term("terminal-after-open", {
+                output: { data: Buffer.from("line-1\n").toString("base64") },
+              }),
+              u.term("terminal-after-open", {
+                output: { data: Buffer.from("line-1\nline-2").toString("base64") },
+                exitStatus: { exitCode: 0 },
+              }),
+              u.tcu("terminal-after-open", { status: "completed" }),
+              u.term("early-terminal", {
+                command: "printf early",
+                output: { data: Buffer.from("early-output\n").toString("base64") },
+                exitStatus: { exitCode: 0 },
+              }),
+              u.tcu("terminal-before-open", {
+                title: "Bash",
+                kind: "execute",
+                status: "completed",
+                content: [{ type: "terminal", terminalId: "early-terminal" }],
+              }),
+              u.tcu("overlap-read", {
+                title: "Read `src/overlap.ts`",
+                kind: "read",
+                status: "in_progress",
+                rawInput: { path: "src/overlap.ts" },
+              }),
+              u.term("overlap-terminal", {
+                command: "printf live",
+                output: { data: Buffer.from("live-1\n").toString("base64") },
+              }),
+              u.tcu("overlap-read", { status: "completed" }),
+              u.term("overlap-terminal", {
+                output: { data: Buffer.from("live-1\nlive-2\n").toString("base64") },
+                exitStatus: { exitCode: 0 },
+              }),
               u.state("requires_action"),
               u.state("running"),
               u.done("ambiguous-diff", {
@@ -2743,6 +2975,66 @@ describe("AcpAdapter", () => {
       assert.deepInclude(cmds, ["false", "boom: permission denied"]);
       assert.deepInclude(cmds, ["printf proof", "proof"]);
       assert.deepInclude(cmds, ["cat probe.txt", "after\n"]);
+      const events = acp.harness.events();
+      const commandUpdates = events.flatMap((event, index) =>
+        event.type === "turn_item.updated" && event.turnItem.type === "command_execution"
+          ? [{ index, item: event.turnItem }]
+          : [],
+      );
+      const commandRows = [
+        ...new Map(commandUpdates.map(({ item }) => [item.id, item])).values(),
+      ].map((item) => ({
+        nativeId: item.nativeItemRef?.nativeId,
+        input: item.input,
+        output: item.output,
+        status: item.status,
+      }));
+      assert.deepEqual(
+        commandRows.filter((row) => row.nativeId?.includes("terminal-after-open")),
+        [
+          {
+            nativeId: "terminal-after-open",
+            input: "printf 'line-1\\nline-2'",
+            output: "line-1\nline-2",
+            status: "completed",
+          },
+        ],
+        "an empty terminal update before the tool call's reference adds no second row",
+      );
+      assert.deepEqual(
+        commandRows.filter(
+          (row) => row.nativeId === "terminal-before-open" || row.nativeId?.includes("early"),
+        ),
+        [
+          {
+            nativeId: "terminal-before-open",
+            input: "printf early",
+            output: "early-output\n",
+            status: "completed",
+          },
+        ],
+        "a tool call takes over the row of the terminal it references",
+      );
+      const liveTerminal = commandUpdates.find(
+        ({ item }) => item.nativeItemRef?.nativeId === "acp-agent-terminal:overlap-terminal",
+      );
+      assert.equal(liveTerminal?.item.output, "live-1\n");
+      assert.isBelow(
+        liveTerminal?.index ?? Number.POSITIVE_INFINITY,
+        events.findIndex(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "overlap-read" &&
+            event.turnItem.status === "completed",
+        ),
+        "an unreferenced terminal streams while an unrelated tool call is still open",
+      );
+      assert.deepInclude(commandRows, {
+        nativeId: "acp-agent-terminal:overlap-terminal",
+        input: "printf live",
+        output: "live-1\nlive-2\n",
+        status: "completed",
+      });
       assert.deepInclude(cmds, [
         "npm test",
         "compiled 3 files\nerror TS2304: Cannot find name 'x'\n",
@@ -2925,6 +3217,110 @@ describe("AcpAdapter", () => {
       assert.isAtLeast(outputs.length, 2);
       assert.isAtMost(Math.max(...outputs.map((o) => o.length)), 320 * 1024);
       assert.equal(outputs.at(-1), full.slice(-320 * 1024));
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("strips T3 instructions from a replayed long prompt before the display limit", () =>
+    Effect.gen(function* () {
+      const prompt = `Summarize this log.\n${"x".repeat(70_000)}`;
+      const acp = yield* openAcpHarness({
+        initialNativeThreadId: "persisted-session",
+        runtime: {
+          sessionId: "persisted-session",
+          // agy 1.6 replays T3's whole prompt envelope as one user_message_chunk on session/load.
+          onStart: Effect.fn("longReplay.onStart")(function* (ctrl) {
+            const target = ctrl.attachedInput().resumeSessionId ?? "fresh";
+            const envelope = t3AcpPromptWithInstructions({
+              prompt,
+              state: {
+                interactionMode: "default",
+                hasT3Mcp: false,
+                hasDeviceTools: false,
+                hasBrowserTools: false,
+              },
+            });
+            yield* ctrl.emitSessionUpdate(u.user(envelope), target, { isReplay: true });
+            yield* ctrl.emitSessionUpdate(u.msg("three", "step-1"), target, { isReplay: true });
+            return acpStartResult(target);
+          }),
+          onResumeSession: (id) => Effect.succeed(acpStartResult(id)),
+        },
+      });
+      const loaded = yield* acp.harness.session.readThreadSnapshot({
+        providerThread: acp.thread.currentProviderThread(),
+      });
+      assert.deepEqual(
+        loaded.messages.map((m) => `${m.role}:${m.text}`),
+        [`user:${prompt.slice(0, 65_536)}`, "assistant:three"],
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("unwraps long T3 prompts replayed in chunks and echoed live", () =>
+    Effect.gen(function* () {
+      const state = {
+        interactionMode: "default",
+        hasT3Mcp: false,
+        hasDeviceTools: false,
+        hasBrowserTools: false,
+      } as const;
+      const prompt = `${"x".repeat(79_997)}END`;
+      const envelope = t3AcpPromptWithInstructions({ prompt, state });
+      const runtimeBlock = `\n${buildRuntimeInstructions({ harness: "acp", model: "default" })}`;
+      const replayed = (chunks: ReadonlyArray<string>) =>
+        Effect.gen(function* () {
+          const acp = yield* openAcpHarness({
+            initialNativeThreadId: "persisted-session",
+            runtime: {
+              sessionId: "persisted-session",
+              onStart: Effect.fn("splitReplay.onStart")(function* (ctrl) {
+                const target = ctrl.attachedInput().resumeSessionId ?? "fresh";
+                for (const chunk of chunks) {
+                  yield* ctrl.emitSessionUpdate(u.user(chunk, "user-1"), target, {
+                    isReplay: true,
+                  });
+                }
+                return acpStartResult(target);
+              }),
+              onResumeSession: (id) => Effect.succeed(acpStartResult(id)),
+            },
+          });
+          const loaded = yield* acp.harness.session.readThreadSnapshot({
+            providerThread: acp.thread.currentProviderThread(),
+          });
+          return loaded.messages.map((m) => m.text);
+        });
+
+      // The cut only removes trailing runtime instructions: the whole request stays.
+      const tailSplit = envelope.length - 65_000;
+      assert.deepEqual(
+        yield* replayed([
+          envelope.slice(0, tailSplit),
+          `${envelope.slice(tailSplit)}${runtimeBlock}`,
+        ]),
+        [prompt],
+      );
+      // The cut removes the closing tag: the uncut text recovers the request.
+      assert.deepEqual(yield* replayed([envelope.slice(0, 10), envelope.slice(10)]), [
+        prompt.slice(0, 65_536),
+      ]);
+
+      const live = yield* openAcpHarness({
+        runtime: {
+          onPrompt: Effect.fn("longEcho.onPrompt")(function* (_p, _o, ctrl) {
+            yield* emit(ctrl, {
+              sessionUpdate: "user_message",
+              messageId: "user-1",
+              content: [{ type: "text", text: `${envelope}${runtimeBlock}` }],
+            });
+            return END_TURN;
+          }),
+        },
+      });
+      yield* live.thread.turn("go");
+      const echoed = live.items().filter((i) => i.type === "user_message");
+      assert.isAbove(echoed.length, 0);
+      assert.isTrue(echoed.every((i) => i.text === prompt.slice(0, 65_536)));
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -3510,6 +3906,38 @@ describe("AcpAdapter", () => {
           "failed",
         );
       }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("cancels an unanswered approval when its agent process exits", () =>
+    Effect.gen(function* () {
+      let asking: Fiber.Fiber<unknown, unknown> | undefined;
+      const acp = yield* openAcpHarness({
+        runtimeMode: "approval-required",
+        runtime: {
+          onPrompt: Effect.fn("approvalExit.onPrompt")(function* (_p, _o, ctrl) {
+            yield* ctrl.emitSessionUpdate(u.tc("tool-call-1", "Run cmd", "execute", "in_progress"));
+            asking = yield* Effect.forkDetach(
+              ctrl.requestPermission({
+                sessionId: SESSION_ID,
+                toolCall: { toolCallId: "tool-call-1", title: "Run cmd", kind: "execute" },
+                options: [{ optionId: "allow-once", name: "Allow", kind: "allow_once" }],
+              }),
+            );
+            return yield* Effect.never;
+          }),
+        },
+      });
+      const turn = yield* acp.thread.startTurn("Deploy it.");
+      const request = yield* turn.awaitRequest();
+      // A dying agent's transport interrupts its open requests before the exit is reported.
+      yield* Fiber.interrupt(asking!);
+      yield* acp.controller().terminate(acpTransportError("exited"));
+      assert.equal((yield* turn.awaitTerminal()).status, "failed");
+      assert.equal(
+        acp.harness.requests().find((candidate) => candidate.id === request.id)?.status,
+        "cancelled",
+      );
+    }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("negotiates and executes optional native session forks through the ACP runtime", () =>
@@ -4463,52 +4891,55 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("keeps a buffered continuation current when a user turn starts before dispatch", () =>
-    Effect.gen(function* () {
-      const userPromptStarted = yield* Deferred.make<void>();
-      const releaseUserPrompt = yield* Deferred.make<void>();
-      const bufferedText = "BUFFERED_WAKE_QUEUED_AFTER_USER";
-      let promptOrdinal = 0;
-      const acp = yield* openAcpHarness({
-        continuation: true,
-        flavor: { deferFinalizeForBackgroundWork: true, enablePostSettleContinuation: true },
-        runtime: {
-          onPrompt: Effect.fn("bufferedCont.onPrompt")(function* () {
-            if (++promptOrdinal === 2) {
-              yield* Deferred.succeed(userPromptStarted, undefined);
-              yield* Deferred.await(releaseUserPrompt);
-            }
-            return END_TURN;
-          }),
-        },
-      });
-      const pendingWork = acp.harness.session.hasPendingBackgroundWork!;
-      assert.equal((yield* acp.thread.turn("turn 1")).terminal.status, "completed");
-      yield* acp.controller().emitSessionUpdate(u.msg(bufferedText));
-      assert.lengthOf(acp.offers, 1);
+  it.effect.each(["completed", "failed"] as const)(
+    "keeps a buffered continuation current when a user turn starts before dispatch and ends %s",
+    (userOutcome) =>
+      Effect.gen(function* () {
+        const userPromptStarted = yield* Deferred.make<void>();
+        const releaseUserPrompt = yield* Deferred.make<void>();
+        const bufferedText = "BUFFERED_WAKE_QUEUED_AFTER_USER";
+        let promptOrdinal = 0;
+        const acp = yield* openAcpHarness({
+          continuation: true,
+          flavor: { deferFinalizeForBackgroundWork: true, enablePostSettleContinuation: true },
+          runtime: {
+            onPrompt: Effect.fn("bufferedCont.onPrompt")(function* () {
+              if (++promptOrdinal === 2) {
+                yield* Deferred.succeed(userPromptStarted, undefined);
+                yield* Deferred.await(releaseUserPrompt);
+                if (userOutcome === "failed") return { stopReason: "error" as const };
+              }
+              return END_TURN;
+            }),
+          },
+        });
+        const pendingWork = acp.harness.session.hasPendingBackgroundWork!;
+        assert.equal((yield* acp.thread.turn("turn 1")).terminal.status, "completed");
+        yield* acp.controller().emitSessionUpdate(u.msg(bufferedText));
+        assert.lengthOf(acp.offers, 1);
 
-      const t2 = yield* acp.thread.startTurn("User turn won the continuation dispatch race.");
-      yield* Deferred.await(userPromptStarted);
-      let dispatched = false;
-      const outcome = yield* acp.offers[0]!.dispatchIfCurrent!(
-        Effect.sync(() => void (dispatched = true)),
-      );
-      assert.isTrue(Option.isSome(outcome));
-      assert.isTrue(dispatched);
-      yield* Deferred.succeed(releaseUserPrompt, undefined);
-      assert.equal((yield* t2.awaitTerminal()).status, "completed");
-      assert.isTrue(yield* pendingWork);
+        const t2 = yield* acp.thread.startTurn("User turn won the continuation dispatch race.");
+        yield* Deferred.await(userPromptStarted);
+        let dispatched = false;
+        const outcome = yield* acp.offers[0]!.dispatchIfCurrent!(
+          Effect.sync(() => void (dispatched = true)),
+        );
+        assert.isTrue(Option.isSome(outcome));
+        assert.isTrue(dispatched);
+        yield* Deferred.succeed(releaseUserPrompt, undefined);
+        assert.equal((yield* t2.awaitTerminal()).status, userOutcome);
+        assert.isTrue(yield* pendingWork);
 
-      const t3 = yield* acp.thread.startTurn("Background task completed.", acp.continuation);
-      yield* TestClock.adjust("3 seconds");
-      assert.equal((yield* t3.awaitTerminal()).status, "completed");
-      assert.isTrue(
-        acp
-          .eventsOf("message.updated")
-          .some((e) => e.message.role === "assistant" && e.message.text.includes(bufferedText)),
-      );
-      assert.isFalse(yield* pendingWork);
-    }).pipe(Effect.provide(layerTest)),
+        const t3 = yield* acp.thread.startTurn("Background task completed.", acp.continuation);
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* t3.awaitTerminal()).status, "completed");
+        assert.isTrue(
+          acp
+            .eventsOf("message.updated")
+            .some((e) => e.message.role === "assistant" && e.message.text.includes(bufferedText)),
+        );
+        assert.isFalse(yield* pendingWork);
+      }).pipe(Effect.provide(layerTest)),
   );
 
   const monitorMutation = (ids: ReadonlyArray<string>) => (text: string) =>

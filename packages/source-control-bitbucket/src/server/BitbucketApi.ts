@@ -157,6 +157,7 @@ export class BitbucketResponseError extends Schema.TaggedError<BitbucketResponse
     responseBodyLength: NonNegativeInt,
     retryAt: Schema.optional(Schema.Number),
     userFacingDetail: Schema.optional(Schema.String),
+    credentialed: Schema.optional(Schema.Boolean),
   },
 ) {
   get detail(): string {
@@ -438,6 +439,9 @@ function nonEmpty(value: string | undefined): Option.Option<string> {
 
 function normalizeChangeRequestId(reference: string): string {
   const trimmed = reference.trim().replace(/^#/, "");
+  const url = URL.parse(trimmed);
+  const link = url ? definition.parseChangeRequestUrl(url) : null;
+  if (link) return String(link.number);
   const urlMatch = /(?:pull-requests|pullrequests|pull-request|pull|pr)\/(\d+)(?:\D.*)?$/i.exec(
     trimmed,
   );
@@ -690,6 +694,7 @@ const responseError = Effect.fn("BitbucketApi.responseError")(function* (
     status: response.status,
     responseBodyLength: collected.text.length,
     retryAt,
+    credentialed,
   });
 });
 
@@ -1117,7 +1122,19 @@ export const make = Effect.gen(function* () {
                 host: Option.some("bitbucket.org"),
                 detail: Option.none<string>(),
               })),
-              Effect.catch(() => currentCredential.pipe(Effect.map(authFromCredential))),
+              // 403 means Bitbucket accepted the credential but it cannot read the account, as
+              // with repository, project, or workspace access tokens.
+              Effect.catch((error) =>
+                (error._tag === "BitbucketResponseError" ||
+                  error._tag === "BitbucketResponseBodyReadError") &&
+                error.status === 403
+                  ? Effect.succeed<SourceControlProviderAuth>({
+                      ...authFromCredential(credential),
+                      status: "authenticated",
+                      detail: Option.none(),
+                    })
+                  : currentCredential.pipe(Effect.map(authFromCredential)),
+              ),
             ),
       ),
       Effect.catchTags({

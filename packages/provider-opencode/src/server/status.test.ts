@@ -25,6 +25,7 @@ import {
   checkOpenCodeProviderStatus,
   makeOpenCode2CatalogWatch,
   makeOpenCode2ModelLoader,
+  openCode2ProviderModels,
   type OpenCode2Model,
 } from "./status.ts";
 import { readOpenCodeGoUsageLimits } from "./usageLimits.ts";
@@ -96,6 +97,45 @@ it.effect("reads Go limits with the instance's XDG credentials and preserves res
         { kind: "monthly", usedPercent: 100, reset: resetsAt },
       ],
     );
+    for (const [monthlyResetsAt, days] of [
+      ["2026-12-26T15:51:00.000Z", 30],
+      ["2027-01-26T15:51:00.000Z", 31],
+      ["2027-03-26T15:51:00.000Z", 28],
+      ["2028-03-26T15:51:00.000Z", 29],
+      ["2026-12-01T00:00:00.000Z", 30],
+      ["2026-11-30T19:00:00.000-05:00", 30],
+      ["2026-12-26T16:51:00.000+01:00", 30],
+      ["2027-03-31T12:00:00.000Z", 31],
+    ] as const) {
+      const paced = yield* readOpenCodeGoUsageLimits({
+        enabled: true,
+        serverUrl: "",
+        environment: { OPENCODE_AUTH_CONTENT: '{"opencode-go":{"type":"api","key":"go-key"}}' },
+      }).pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  usage: {
+                    rolling: { percent: 0, resetsAt: monthlyResetsAt },
+                    weekly: { percent: 10, resetsAt: monthlyResetsAt },
+                    monthly: { percent: 125, resetsAt: monthlyResetsAt },
+                  },
+                }),
+              ),
+            ),
+          ),
+        ),
+        Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      );
+      NodeAssert.equal(
+        paced.windows.find((window) => window.id === "go_monthly")?.windowDurationMins,
+        days * 24 * 60,
+      );
+    }
   }),
 );
 
@@ -717,6 +757,33 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
       NodeAssert.deepEqual(legacySlugs(openCode2.models), expected);
     }),
   );
+
+  it("keeps a model current when a later variant of another kind shares its family and price", () => {
+    const models = openCode2ProviderModels(
+      makeOpenCodeSettings(),
+      (
+        [
+          ["gpt-6.2-astra", "gpt-astra", "2026-11-17", "8/40"],
+          ["gpt-6.2-astra-pro", "gpt-astra", "2026-11-17", "8/40"],
+          ["gpt-6.2-astra-healthcare", "gpt-astra", "2026-11-24", "8/40"],
+          ["gpt-6.2-sol", "gpt-sol", "2026-11-17", "2/10"],
+          ["gpt-6.1-sol-healthcare", "gpt-sol", "2026-11-24", "2/10"],
+        ] as const
+      ).map(([id, family, released, price]) => ({
+        providerID: "openai",
+        id,
+        name: id,
+        variants: [],
+        family,
+        released: Date.parse(released),
+        price,
+      })),
+    );
+    NodeAssert.deepEqual(
+      models.filter((model) => model.isLegacy).map((model) => model.slug),
+      [],
+    );
+  });
 });
 
 it.layer(layerTest)("checkOpenCodeProviderStatus with configured server URL", (it) => {
@@ -761,6 +828,23 @@ it.layer(layerTest)("checkOpenCodeProviderStatus with configured server URL", (i
         "full-access",
       ]);
       NodeAssert.equal(runtimeMock.state.sdkClientInputs.length, 0);
+    }),
+  );
+
+  it.effect("points a 1.x user to OpenCode 2 when its database looks converted by 2.x", () =>
+    Effect.gen(function* () {
+      for (const error of [
+        // 1.19.6 against a database 2.5.1 converted.
+        "OpenCode server exited before startup completed (code: 1).\nstderr:\nError: Unexpected error\n\nDatabase is not empty and has no session table",
+        // 1.14.19 against the same database.
+        "DrizzleError: Failed to run the query 'CREATE TABLE `project` ( `id` text PRIMARY KEY );'",
+      ]) {
+        runtimeMock.state.inventoryError = new Error(error);
+        const snapshot = yield* checkProvider(makeOpenCodeSettings());
+        NodeAssert.equal(snapshot.status, "error");
+        NodeAssert.match(snapshot.message ?? "", /install OpenCode 2/);
+        NodeAssert.ok(snapshot.message?.endsWith(error.split("\n").at(-1)!));
+      }
     }),
   );
 

@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import { resolveEventKeys } from "@t3tools/shared/keybindingMatching";
 import { observeResize } from "~/lib/observeResize";
 import { useMessages, msg, useGT, plural, part } from "gt-react";
 import { useEffectEvent, useEffect, useRef, useState, type RefObject } from "react";
@@ -241,7 +242,7 @@ export default function Spreadsheet(props: {
             tabIndex={tab.index === opened.layout.info.activeSheet ? 0 : -1}
             onClick={() => show(tab.index)}
             dir={textDirection(tab.name)}
-            className="h-7 shrink-0 rounded-md px-2.5 text-xs text-muted-foreground hover:bg-accent aria-selected:bg-accent aria-selected:text-foreground forced-colors:aria-selected:outline-2 forced-colors:aria-selected:outline-solid forced-colors:aria-selected:-outline-offset-2 forced-colors:aria-selected:focus-visible:outline-4 forced-colors:aria-selected:focus-visible:-outline-offset-4"
+            className="h-7 shrink-0 rounded-md px-2.5 text-xs text-muted-foreground hover:bg-accent aria-selected:bg-accent forced-colors:aria-selected:outline-2 forced-colors:aria-selected:outline-solid forced-colors:aria-selected:-outline-offset-2 forced-colors:aria-selected:focus-visible:outline-4 forced-colors:aria-selected:focus-visible:-outline-offset-4 aria-selected:text-accent-foreground hover:text-accent-foreground"
           >
             {tab.name}
           </button>
@@ -652,7 +653,7 @@ function SpreadsheetGrid(props: {
         return;
       }
       const hovered = resizeHit(event);
-      root.style.cursor = hovered ? (hovered.axis === "column" ? "col-resize" : "row-resize") : "";
+      root.style.cursor = hovered ? (hovered.axis === "column" ? "ew-resize" : "ns-resize") : "";
       if (!drag) return;
       const found = hit(event);
       if (found && header !== "all")
@@ -784,16 +785,17 @@ function SpreadsheetGrid(props: {
         event.preventDefault();
         return;
       }
-      if (command && !event.shiftKey && event.key.toLowerCase() === "c") {
+      if (command && !event.shiftKey && resolveEventKeys(event).has("c")) {
         event.preventDefault();
         copy();
         return;
       }
-      const action = selectionKeyReducer(selection, event, {
+      const limits = {
         rows: Math.max((layout.used?.bottom ?? 0) + 1, selection.focus.row + 1),
         cols: Math.max((layout.used?.right ?? 0) + 1, selection.focus.col + 1),
         rowsPerPage: Math.max(1, Math.floor((root.clientHeight - headerHeight) / 20)),
-      });
+      };
+      const action = selectionKeyReducer(selection, event, limits);
       if (action.type !== "move") return;
       event.preventDefault();
       select(
@@ -802,6 +804,7 @@ function SpreadsheetGrid(props: {
           settleMerges(selection, action.selection, layout.merges, layout.hidden, !command),
           layout.hidden,
           layout.merges,
+          command ? { row: limits.rows - 1, col: limits.cols - 1 } : undefined,
         ),
       );
       reveal();

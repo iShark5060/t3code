@@ -781,6 +781,39 @@ describe("Antigravity tool results", () => {
     expect(normalizeAntigravityToolCall(nonExecuteNonZero.toolCall).status).toBe("completed");
   });
 
+  it("keeps a clipped tool title well-formed through both normalization passes", () => {
+    const tail = "z".repeat(7_999);
+    const expected = `[Earlier output truncated]\n\n${tail}`;
+    const { toolCall } = parseToolUpdate({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "tool-1",
+        kind: "other",
+        status: "pending",
+        title: `😀${tail}`,
+      },
+    });
+
+    expect(toolCall.title?.isWellFormed()).toBe(true);
+    expect(toolCall.title).toBe(expected);
+    const normalized = normalizeAntigravityToolCall(toolCall);
+    expect(normalized.title?.isWellFormed()).toBe(true);
+    expect(normalized.title).toBe(expected);
+    expect(normalized.data.title).toBe(expected);
+  });
+
+  it("does not split an emoji when clipping the retained web search title", () => {
+    const tail = "z".repeat(7_999);
+    const toolCall = normalizeAntigravityToolCall({
+      toolCallId: "search-1",
+      kind: "search",
+      data: { title: `😀${tail}`, rawInput: { variant: "web_search" } },
+    });
+
+    expect(toolCall.data.title).toBe(`[Earlier output truncated]\n\n${tail}`);
+  });
+
   it.each([{ name: "ASCII", boundary: "x", kept: "x", field: "combinedOutput" }])(
     "bounds both canonical and retained raw output at $name",
     ({ boundary, kept, field }) => {
@@ -828,6 +861,19 @@ describe("Antigravity tool results", () => {
         kind: "other",
         title: "Run schedule",
         rawInput: { DurationSeconds: 30, Prompt: "Reply only with the word DONE." },
+      },
+      outlives: true,
+    },
+    // agy 1.5.13 keeps this call in progress until the workflow ends.
+    {
+      name: "a workflow",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call_12246049103503212761",
+        status: "in_progress",
+        kind: "other",
+        title: "Run run_workflow",
+        rawInput: { Description: "Research in two phases", ScriptPath: "/workspace/research.py" },
       },
       outlives: true,
     },

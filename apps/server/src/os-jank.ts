@@ -48,7 +48,9 @@ const LOGIN_SHELL_ENV_NAMES = [
   "__MISE_DIFF",
   "FNM_MULTISHELL_PATH",
   "JAVA_HOME",
+  "SSH_AUTH_SOCK",
   "T3CODE_FEATURE_FLAGS",
+  "DBUS_SESSION_BUS_ADDRESS",
 ] as const;
 const LOGIN_SHELL_TIMEOUT = Duration.seconds(5);
 const SLOW_LOGIN_SHELL_TIMEOUT_MS = 20_000;
@@ -110,6 +112,13 @@ function applyLoginShellEnvironment(
   // is only reachable through the JAVA_HOME the shell profile sets.
   if (!env.JAVA_HOME && shellEnvironment.JAVA_HOME) {
     env.JAVA_HOME = shellEnvironment.JAVA_HOME;
+  }
+  if (!env.SSH_AUTH_SOCK && shellEnvironment.SSH_AUTH_SOCK) {
+    env.SSH_AUTH_SOCK = shellEnvironment.SSH_AUTH_SOCK;
+  }
+  // Keyring-backed git credential helpers live on the login session's bus, not the launcher's.
+  if (shellEnvironment.DBUS_SESSION_BUS_ADDRESS) {
+    env.DBUS_SESSION_BUS_ADDRESS = shellEnvironment.DBUS_SESSION_BUS_ADDRESS;
   }
   // A headless server (systemd, launchd) reads no profile, yet flags belong where users export them.
   if (env.T3CODE_FEATURE_FLAGS === undefined && shellEnvironment.T3CODE_FEATURE_FLAGS) {

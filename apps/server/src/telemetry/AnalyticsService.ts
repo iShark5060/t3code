@@ -405,9 +405,12 @@ export const make = Effect.gen(function* () {
     ),
   );
 
-  yield* Effect.forever(Effect.sleep(FLUSH_INTERVAL_MS).pipe(Effect.andThen(flushWhenDue)), {
-    disableYield: true,
-  }).pipe(Effect.forkScoped);
+  // Consent can still arrive after desktop shell discovery; a worker that cannot send never starts.
+  if (distinctId && policyAllows && (enabledAtStartup || awaitingShellConsent)) {
+    yield* Effect.forever(Effect.sleep(FLUSH_INTERVAL_MS).pipe(Effect.andThen(flushWhenDue)), {
+      disableYield: true,
+    }).pipe(Effect.forkScoped);
+  }
 
   yield* Effect.addFinalizer(() =>
     flush.pipe(Effect.timeout(SHUTDOWN_FLUSH_TIMEOUT), Effect.ignore),

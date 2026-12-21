@@ -68,6 +68,7 @@ export type ClientRequest__InitializeCapabilities = {
   readonly mcpServerOpenaiFormElicitation?: boolean;
   readonly optOutNotificationMethods?: ReadonlyArray<string> | null;
   readonly requestAttestation?: boolean;
+  readonly requiredHumanApproval?: boolean;
 };
 export const ClientRequest__InitializeCapabilities = Schema.suspend(() =>
   Schema.Struct({
@@ -110,6 +111,12 @@ export const ClientRequest__InitializeCapabilities = Schema.suspend(() =>
       Schema.Boolean.annotate({
         description: "Opt into `attestation/generate` requests for upstream `x-oai-attestation`.",
         default: false,
+      }),
+    ),
+    requiredHumanApproval: Schema.optionalKey(
+      Schema.Boolean.annotate({
+        description:
+          "Present `humanCommand` approvals to a person and return only a one-time decision. Requires `experimentalApi`. Pending requests can be replayed to compatible clients.",
       }),
     ),
   }).annotate({
@@ -1950,10 +1957,20 @@ export const CommandExecutionRequestApprovalParams__LegacyAppPathString = Schema
 
 export type CommandExecutionRequestApprovalParams__CommandExecutionApprovalKind =
   | "command"
-  | "writeStdin";
+  | "writeStdin"
+  | "humanCommand";
 export const CommandExecutionRequestApprovalParams__CommandExecutionApprovalKind = Schema.suspend(
   () =>
-    Schema.Literals(["command", "writeStdin"]).annotate({
+    Schema.Union(
+      [
+        Schema.Literals(["command", "writeStdin"]),
+        Schema.Literal("humanCommand").annotate({
+          description:
+            "A managed checkpoint requiring a fresh human decision. Only `accept`, `decline`, and `cancel` are valid. Requires the `requiredHumanApproval` initialize capability. This prompt does not itself start a command execution item.",
+        }),
+      ],
+      { mode: "oneOf" },
+    ).annotate({
       description: "Distinguishes a command approval from input sent to an existing terminal.",
       identifier: "CommandExecutionRequestApprovalParams__CommandExecutionApprovalKind",
     }),
@@ -4233,9 +4250,18 @@ export const ServerRequest__LegacyAppPathString = Schema.suspend(() =>
   }),
 );
 
-export type ServerRequest__CommandExecutionApprovalKind = "command" | "writeStdin";
+export type ServerRequest__CommandExecutionApprovalKind = "command" | "writeStdin" | "humanCommand";
 export const ServerRequest__CommandExecutionApprovalKind = Schema.suspend(() =>
-  Schema.Literals(["command", "writeStdin"]).annotate({
+  Schema.Union(
+    [
+      Schema.Literals(["command", "writeStdin"]),
+      Schema.Literal("humanCommand").annotate({
+        description:
+          "A managed checkpoint requiring a fresh human decision. Only `accept`, `decline`, and `cancel` are valid. Requires the `requiredHumanApproval` initialize capability. This prompt does not itself start a command execution item.",
+      }),
+    ],
+    { mode: "oneOf" },
+  ).annotate({
     description: "Distinguishes a command approval from input sent to an existing terminal.",
     identifier: "ServerRequest__CommandExecutionApprovalKind",
   }),
@@ -4518,6 +4544,7 @@ export type V1InitializeParams__InitializeCapabilities = {
   readonly mcpServerOpenaiFormElicitation?: boolean;
   readonly optOutNotificationMethods?: ReadonlyArray<string> | null;
   readonly requestAttestation?: boolean;
+  readonly requiredHumanApproval?: boolean;
 };
 export const V1InitializeParams__InitializeCapabilities = Schema.suspend(() =>
   Schema.Struct({
@@ -4560,6 +4587,12 @@ export const V1InitializeParams__InitializeCapabilities = Schema.suspend(() =>
       Schema.Boolean.annotate({
         description: "Opt into `attestation/generate` requests for upstream `x-oai-attestation`.",
         default: false,
+      }),
+    ),
+    requiredHumanApproval: Schema.optionalKey(
+      Schema.Boolean.annotate({
+        description:
+          "Present `humanCommand` approvals to a person and return only a one-time decision. Requires `experimentalApi`. Pending requests can be replayed to compatible clients.",
       }),
     ),
   }).annotate({
@@ -56325,11 +56358,18 @@ export const V2GetAccountRateLimitsResponse = Schema.suspend(() =>
 export type V2GetAccountResponse = {
   readonly account?: V2GetAccountResponse__Account | null;
   readonly requiresOpenaiAuth: boolean;
+  readonly workspaceRouting?: { readonly chatgptAccountId?: string } | null;
 };
 export const V2GetAccountResponse = Schema.suspend(() =>
   Schema.Struct({
     account: Schema.optionalKey(Schema.Union([V2GetAccountResponse__Account, Schema.Null])),
     requiresOpenaiAuth: Schema.Boolean,
+    workspaceRouting: Schema.optionalKey(
+      Schema.Union([
+        Schema.Struct({ chatgptAccountId: Schema.optionalKey(Schema.String) }),
+        Schema.Null,
+      ]),
+    ),
   }).annotate({ title: "GetAccountResponse" }),
 );
 

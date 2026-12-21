@@ -145,6 +145,10 @@ export const makeFakeMuse = Effect.fn("FakeMuse.make")(function* (options: FakeM
         return {};
       case "session/compact":
         return { status: "accepted" };
+      case "task/list":
+        return { tasks: [] };
+      case "task/stop":
+        return {};
       default:
         return {};
     }

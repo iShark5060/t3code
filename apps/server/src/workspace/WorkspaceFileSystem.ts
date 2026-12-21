@@ -19,12 +19,14 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
+import * as CloudOnlyFile from "./cloudOnlyFile.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
@@ -189,6 +191,7 @@ export const make = Effect.gen(function* () {
   const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
   const isServerInternalPath = yield* makeIsServerInternalPath;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const ensureLocalFile = yield* CloudOnlyFile.makeEnsureLocalFile;
 
   const toHostPath = (requestedPath: string) =>
     toHostDrivePath(requestedPath).pipe(
@@ -220,7 +223,13 @@ export const make = Effect.gen(function* () {
     if (stat.value.type === "Directory") return { kind: "directory" } as const;
     if (stat.value.type !== "File") return { kind: "other" } as const;
     let mimeType: string | undefined;
-    if (path.extname(expandedPath) === "" && stat.value.size > 0) {
+    // A chip is not worth downloading a cloud placeholder for.
+    const isPlaceholder = CloudOnlyFile.isCloudPlaceholder(
+      yield* HostProcess.Platform,
+      stat.value.size,
+      Option.getOrUndefined(stat.value.blocks),
+    );
+    if (path.extname(expandedPath) === "" && stat.value.size > 0 && !isPlaceholder) {
       mimeType = yield* inReadLane(
         Effect.tryPromise({
           try: async () => {
@@ -509,6 +518,14 @@ export const make = Effect.gen(function* () {
           }
           const fileBytes = buffer.subarray(0, offset);
           const truncated = stat.size > PROJECT_READ_FILE_MAX_BYTES;
+          if (input.encoding === "base64") {
+            return {
+              relativePath: target.relativePath,
+              contents: fileBytes.toString("base64"),
+              byteLength: stat.size,
+              truncated,
+            };
+          }
           const binaryFileError = () =>
             new WorkspaceBinaryFileError({
               workspaceRoot: input.cwd,
@@ -547,6 +564,16 @@ export const make = Effect.gen(function* () {
                 }),
             }),
     );
+    if (!(yield* ensureLocalFile(realTargetPath))) {
+      return yield* new WorkspaceFileSystemOperationError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedPath: realTargetPath,
+        operationPath: realTargetPath,
+        operation: "read",
+        cause: new Error("The file is stored in the cloud and did not download in time."),
+      });
+    }
     return yield* inReadLane(read).pipe(
       Effect.catchTags({
         TimeoutError: (cause) =>
@@ -656,11 +683,35 @@ export const make = Effect.gen(function* () {
       .exists(realTargetPath)
       .pipe(Effect.orElseSucceed(() => false));
     // readFile decodes the BOM away, so an editor save would otherwise drop it from the file.
+    const decoded =
+      input.encoding === "base64"
+        ? yield* Effect.try({
+            try: () => {
+              if (
+                !/^[A-Za-z0-9+/]*={0,2}$/.test(input.contents) ||
+                input.contents.length % 4 !== 0
+              ) {
+                throw new Error("Malformed base64.");
+              }
+              return Buffer.from(input.contents, "base64");
+            },
+            catch: (cause) =>
+              new WorkspaceFileSystemOperationError({
+                workspaceRoot: input.cwd,
+                relativePath: input.relativePath,
+                resolvedPath: realTargetPath,
+                operationPath: realTargetPath,
+                operation: "write-file",
+                cause,
+              }),
+          })
+        : input.contents;
     const keepsBom =
+      typeof decoded === "string" &&
       replacesFile &&
-      !input.contents.startsWith(UTF8_BOM) &&
+      !decoded.startsWith(UTF8_BOM) &&
       (yield* Effect.promise(() => startsWithUtf8Bom(realTargetPath)));
-    const contents = keepsBom ? UTF8_BOM + input.contents : input.contents;
+    const contents = keepsBom && typeof decoded === "string" ? UTF8_BOM + decoded : decoded;
 
     yield* fileSystem.makeDirectory(path.dirname(realTargetPath), { recursive: true }).pipe(
       Effect.mapError(

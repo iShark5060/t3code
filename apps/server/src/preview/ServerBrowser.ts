@@ -16,6 +16,7 @@ import {
   type PreviewReportProfilesInput,
   type PreviewReportStatusInput,
   PREVIEW_AUTOMATION_SERVER_OPERATIONS,
+  PREVIEW_URL_MAX_LENGTH,
   PreviewViewportSetting as PreviewViewportSettingSchema,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   type PreviewAutomationActionEvent,
@@ -533,6 +534,8 @@ interface ServerTab {
   readonly actionTimeline: Array<PreviewAutomationActionEvent>;
   readonly control: SessionControl;
   agentOperating: boolean;
+  /** A human released this tab; attaching a viewer leaves it to the agent until they take it back. */
+  humanReleased: boolean;
   fileChooserIntercepted: boolean;
   readonly onFileChooser: (chooser: FileChooser) => void;
 
@@ -854,7 +857,7 @@ const make = Effect.gen(function* () {
     const key = tabKey(tab.threadId, tab.tabId);
     if (tabs.get(key) !== tab) return;
     const crash = {
-      url: ServerBrowserPage.withoutDataPayload(tab.page.url()).slice(0, 2048),
+      url: ServerBrowserPage.withoutDataPayload(tab.page.url()).slice(0, PREVIEW_URL_MAX_LENGTH),
       code: -2,
       description: "Page crashed",
     };
@@ -891,6 +894,46 @@ const make = Effect.gen(function* () {
     // Reserved before the dead page leaves, so a lookup in between waits for its replacement.
     pendingTabs.set(key, { agentId: tab.control.agentId, promise: reopening });
     await reopening.catch(constVoid);
+  };
+
+  // A window that stops painting never answers a capture: Wayland sends a window on a hidden
+  // workspace no frame callbacks, and Electron's own capture cannot wake it. Such a tab moves
+  // to a headless page, as a tab the desktop never attached to does.
+  const moveToHeadless = async (tab: ServerTab) => {
+    const key = tabKey(tab.threadId, tab.tabId);
+    if (!tab.desktop || tabs.get(key) !== tab || pendingTabs.has(key)) return;
+    const url = tab.page.url();
+    // Dropped before the desktop hears of the move, so its webview closing cannot close the session.
+    dropTab(tab, false, true);
+    const moving = (async () => {
+      await runPromise(
+        manager.markHeadless({ threadId: tab.threadId, tabId: tab.tabId }).pipe(Effect.ignore),
+      );
+      const { sessions } = await runPromise(manager.list({ threadId: tab.threadId }));
+      const snapshot = sessions.find(
+        (session) => session.tabId === tab.tabId && session.runtime === "server",
+      );
+      if (!snapshot) {
+        throw new ServerBrowserTabNotFoundError({ threadId: tab.threadId, tabId: tab.tabId });
+      }
+      const moved = await createTab(snapshot);
+      // A new headless page only loads a session that is still loading.
+      if (moved.initialNavigation === null && moved.crash === undefined && url !== "about:blank") {
+        moved.initialNavigation = moved.page
+          .goto(url, { waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS })
+          .then(constVoid, (cause: unknown) => {
+            throw ServerBrowserPage.toOperationError(cause, NAVIGATION_TIMEOUT_MS);
+          });
+        if (moved.control.agentId !== null) moved.control.track(moved.initialNavigation);
+        else void moved.initialNavigation.catch(constVoid);
+      }
+      return moved;
+    })().finally(() => {
+      pendingTabs.delete(key);
+      closedPendingTabs.delete(key);
+    });
+    pendingTabs.set(key, { agentId: tab.control.agentId, promise: moving });
+    await moving.catch(constVoid);
   };
 
   const dialogStatus = (tab: ServerTab) =>
@@ -959,39 +1002,75 @@ const make = Effect.gen(function* () {
     }
   };
 
-  /** Credentials go straight to Chromium; they are never stored or reported in status. */
+  /** Credentials go straight to the browser; they are never stored or reported in status. */
+  const holdAuth = (
+    tab: ServerTab,
+    authChallengeId: string,
+    message: string,
+    respond: (
+      credentials: { readonly username: string; readonly password: string } | null,
+    ) => Promise<void>,
+  ) => {
+    tab.dialog = {
+      dialogId: NodeCrypto.randomUUID(),
+      type: "auth",
+      authChallengeId,
+      message,
+      defaultValue: "",
+      accept: (input) =>
+        respond({ username: input.username ?? "", password: input.password ?? "" }),
+      dismiss: () => respond(null),
+    };
+    broadcastControl(tab);
+    for (const release of tab.authWaiters) release();
+  };
+
   const requestAuth = (
     tab: ServerTab,
     requestId: string,
     challenge: { readonly source?: string; readonly origin: string; readonly realm: string },
   ) => {
     const respond = (
-      authChallengeResponse:
-        | { response: "CancelAuth" }
-        | { response: "ProvideCredentials"; username: string; password: string },
+      credentials: { readonly username: string; readonly password: string } | null,
     ) =>
-      tab.cdp.send("Fetch.continueWithAuth", { requestId, authChallengeResponse }).then(constVoid);
+      tab.cdp
+        .send("Fetch.continueWithAuth", {
+          requestId,
+          authChallengeResponse: credentials
+            ? { response: "ProvideCredentials", ...credentials }
+            : { response: "CancelAuth" },
+        })
+        .then(constVoid);
     // Only one dialog can be answered at a time.
     if (tab.closing || tab.dialog) {
-      void respond({ response: "CancelAuth" }).catch(constVoid);
+      void respond(null).catch(constVoid);
       return;
     }
-    tab.dialog = {
-      dialogId: NodeCrypto.randomUUID(),
-      type: "auth",
-      authChallengeId: NodeCrypto.randomUUID(),
-      message: `${challenge.source === "Proxy" ? "The proxy " : ""}${challenge.origin} asks you to sign in.${challenge.realm ? ` It says: ${challenge.realm}` : ""}`,
-      defaultValue: "",
-      accept: (input) =>
-        respond({
-          response: "ProvideCredentials",
-          username: input.username ?? "",
-          password: input.password ?? "",
-        }),
-      dismiss: () => respond({ response: "CancelAuth" }),
-    };
-    broadcastControl(tab);
-    for (const release of tab.authWaiters) release();
+    holdAuth(
+      tab,
+      NodeCrypto.randomUUID(),
+      `${challenge.source === "Proxy" ? "The proxy " : ""}${challenge.origin} asks you to sign in.${challenge.realm ? ` It says: ${challenge.realm}` : ""}`,
+      respond,
+    );
+  };
+
+  /** The desktop owns a desktop tab's sign-in; this mirrors it for agents and streamed viewers. */
+  const mirrorDesktopAuth = (
+    tab: ServerTab,
+    challenge: DesktopBrowserChannel.DesktopAuthChallenge | null,
+  ) => {
+    if (challenge === null) {
+      if (tab.dialog?.type !== "auth") return;
+      tab.dialog = null;
+      broadcastControl(tab);
+      return;
+    }
+    // A page dialog already pending keeps the status; the desktop card still answers the sign-in.
+    if (tab.closing || tab.dialog) return;
+    const key = { threadId: tab.threadId, tabId: tab.tabId };
+    holdAuth(tab, challenge.id, challenge.message, (credentials) =>
+      runPromise(desktopChannel.respondToAuth(key, challenge.id, credentials)),
+    );
   };
 
   /** A sign-in prompt holds its navigation, so waiting for one ends when the prompt shows. */
@@ -1062,7 +1141,7 @@ const make = Effect.gen(function* () {
       return;
     report(tab, {
       _tag: "Success",
-      url: ServerBrowserPage.withoutDataPayload(url).slice(0, 2048),
+      url: ServerBrowserPage.withoutDataPayload(url).slice(0, PREVIEW_URL_MAX_LENGTH),
       title,
     });
     void watchTitle(tab, title);
@@ -1475,6 +1554,7 @@ const make = Effect.gen(function* () {
       actionTimeline: [],
       control,
       agentOperating: false,
+      humanReleased: false,
       fileChooserIntercepted: false,
       onFileChooser: (chooser) => {
         pendingFileChooserOffer = pendingFileChooserOffer
@@ -1531,7 +1611,7 @@ const make = Effect.gen(function* () {
       cdp.on("Fetch.authRequired", (event) =>
         requestAuth(tab, event.requestId, event.authChallenge),
       );
-    // Desktop tabs keep the desktop shell's own handling of HTTP auth.
+    // Desktop tabs keep the desktop shell's own handling of HTTP auth; it reports sign-ins itself.
     await installPdfDocumentNavigation(cdp, { handleAuthRequests: !desktop });
     // The desktop's page is already a normal browser. A popup's first request
     // precedes this override, so its Sec-CH-UA brands still name HeadlessChrome.
@@ -1623,7 +1703,7 @@ const make = Effect.gen(function* () {
       }
       report(tab, {
         _tag: "Loading",
-        url: ServerBrowserPage.withoutDataPayload(request.url()).slice(0, 2048),
+        url: ServerBrowserPage.withoutDataPayload(request.url()).slice(0, PREVIEW_URL_MAX_LENGTH),
         title: "",
       });
     });
@@ -1652,7 +1732,7 @@ const make = Effect.gen(function* () {
     page.on("requestfailed", (request) => {
       const errorText = request.failure()?.errorText ?? "";
       pushBounded(tab.networkEntries, {
-        url: ServerBrowserPage.withoutDataPayload(request.url()),
+        url: ServerBrowserPage.networkEntryUrl(request.url()),
         method: request.method(),
         status: null,
         failed: true,
@@ -1685,13 +1765,16 @@ const make = Effect.gen(function* () {
       }
       tab.loading = false;
       const { code, description } = ServerBrowserPage.parseNetError(errorText);
-      const url = ServerBrowserPage.withoutDataPayload(request.url()).slice(0, 2048);
+      const url = ServerBrowserPage.withoutDataPayload(request.url()).slice(
+        0,
+        PREVIEW_URL_MAX_LENGTH,
+      );
       tab.loadError = { url, code, description };
       report(tab, { _tag: "LoadFailed", url, title: "", code, description });
     });
     page.on("response", (response) => {
       pushBounded(tab.networkEntries, {
-        url: ServerBrowserPage.withoutDataPayload(response.url()),
+        url: ServerBrowserPage.networkEntryUrl(response.url()),
         method: response.request().method(),
         status: response.status(),
         failed: false,
@@ -1739,6 +1822,10 @@ const make = Effect.gen(function* () {
     page.on("crash", () => reopenCrashedTab(tab));
     tabs.set(key, tab);
     reportLiveTabs();
+    if (desktop) {
+      const challenge = desktopChannel.authChallenge({ threadId: tab.threadId, tabId: tab.tabId });
+      if (challenge) mirrorDesktopAuth(tab, challenge);
+    }
     // Desktop pages and popups navigate on their own and can finish loading before these listeners attach.
     if (desktop || adopted)
       void page.waitForLoadState("load").then(() => reportLoaded(tab), constVoid);
@@ -1812,7 +1899,7 @@ const make = Effect.gen(function* () {
     }
     report(tab, {
       _tag: "LoadFailed",
-      url: ServerBrowserPage.withoutDataPayload(url).slice(0, 2048),
+      url: ServerBrowserPage.withoutDataPayload(url).slice(0, PREVIEW_URL_MAX_LENGTH),
       title: "",
       code: -3,
       description: "ERR_ABORTED",
@@ -1845,7 +1932,7 @@ const make = Effect.gen(function* () {
         fileName: download.suggestedFilename().slice(0, 255) || "download",
         path,
         sizeBytes: size,
-        url: ServerBrowserPage.withoutDataPayload(download.url()).slice(0, 2048),
+        url: ServerBrowserPage.withoutDataPayload(download.url()).slice(0, PREVIEW_URL_MAX_LENGTH),
         completedAt: new Date().toISOString(),
       };
       tab.downloads.push(saved);
@@ -2079,27 +2166,41 @@ const make = Effect.gen(function* () {
     const controller = [...opener.viewers].find(
       (viewer) => viewer.id === opener.control.controller,
     );
+    const openerShown =
+      opener.control.agentId !== null &&
+      (await runPromise(manager.list({ threadId: opener.threadId }))).sessions.some(
+        (session) => session.tabId === opener.tabId && session.reveal === true,
+      );
     await runPromise(
-      openTab({
-        threadId: opener.threadId,
-        ...(/^https?:/i.test(url) ? { url } : {}),
-        runtime: "server",
-        ...(opener.profileId === undefined ? {} : { profileId: opener.profileId }),
-        colorScheme: opener.colorScheme,
-        openerTabId: opener.tabId,
-        ...(opener.control.agentId === null
-          ? {}
-          : { automationOwner: opener.control.agentId, reveal: false }),
-        beforePublish: (snapshot) =>
-          adoptedPages.set(tabKey(snapshot.threadId, snapshot.tabId), {
-            page: popup,
-            openerTabId: opener.tabId,
-            desktopMissed: opener.desktopMissed,
-          }),
-      }),
+      openTab(
+        {
+          threadId: opener.threadId,
+          ...(/^https?:/i.test(url) ? { url } : {}),
+          runtime: "server",
+          ...(opener.profileId === undefined ? {} : { profileId: opener.profileId }),
+          colorScheme: opener.colorScheme,
+          openerTabId: opener.tabId,
+          ...(opener.control.agentId === null
+            ? {}
+            : { automationOwner: opener.control.agentId, reveal: false }),
+          beforePublish: (snapshot) =>
+            adoptedPages.set(tabKey(snapshot.threadId, snapshot.tabId), {
+              page: popup,
+              openerTabId: opener.tabId,
+              desktopMissed: opener.desktopMissed,
+            }),
+        },
+        { reclaimIdleSlot: true, popup: true },
+      ),
     ).then(
-      (tab) => {
+      async (tab) => {
         if (opener.control.agentId === null) controller?.push({ _tag: "popup", tabId: tab.tabId });
+        // An agent's popup from a tab the panel shows comes forward there, as a browser brings a
+        // popup forward, so a person can finish a sign-in it opens. Background tabs' popups stay hidden.
+        else if (openerShown)
+          await runPromise(
+            manager.requestReveal({ threadId: tab.threadId, tabId: tab.tabId, force: true }),
+          ).catch(constVoid);
       },
       async () => {
         await popup.close().catch(constVoid);
@@ -2152,11 +2253,8 @@ const make = Effect.gen(function* () {
     [...tabs.values()].filter((tab) => tab.control.agentId === agentSessionId).length +
       openingReservations().filter((pending) => pending.agentId === agentSessionId).length >=
     AGENT_TAB_LIMIT;
-  const atTabLimit = (agentSessionId: string) =>
-    serverAtTabLimit() || agentAtTabLimit(agentSessionId);
-
-  const assertTabCapacity = (agentSessionId: string) => {
-    if (atTabLimit(agentSessionId))
+  const assertTabCapacity = (agentSessionId: string | null) => {
+    if (serverAtTabLimit() || (agentSessionId !== null && agentAtTabLimit(agentSessionId)))
       throw new BrowserControlInterrupted({
         message: `Too many server browser tabs are open (${AGENT_TAB_LIMIT} per agent session, ${SERVER_TAB_LIMIT} per server). Close one with t3_preview_close or reuse one from preview_status tabs.`,
         reason: "tabLimit",
@@ -2201,7 +2299,7 @@ const make = Effect.gen(function* () {
   // A Playwright launch must settle before its capacity can be released.
   const openTab = Effect.fn("ServerBrowser.openTab")(function* (
     input: Parameters<typeof manager.open>[0],
-    options: { readonly reclaimIdleSlot?: boolean } = {},
+    options: { readonly reclaimIdleSlot?: boolean; readonly popup?: boolean } = {},
   ) {
     let key: string = NodeCrypto.randomUUID();
     const reservation = { agentId: input.automationOwner ?? null };
@@ -2217,7 +2315,7 @@ const make = Effect.gen(function* () {
             ) {
               await freeIdleAgentSlot(input.automationOwner);
             }
-            assertTabCapacity(input.automationOwner);
+            assertTabCapacity(options.popup === true ? null : input.automationOwner);
           }
           pendingTabs.set(key, reservation);
         },
@@ -3383,7 +3481,15 @@ const make = Effect.gen(function* () {
           snapshotInput?.pixelsRequired === false
             ? ServerBrowserPage.snapshotMetadata(rendering)
             : ServerBrowserPage.snapshot(rendering),
-        );
+        ).catch((cause: unknown) => {
+          if (!tab.desktop || !ServerBrowserPage.isNotPainting(cause)) throw cause;
+          void moveToHeadless(tab);
+          throw new ServerBrowserPage.ServerBrowserOperationError({
+            tag: "PreviewAutomationExecutionError",
+            message:
+              "The T3 Code window is not drawing this tab, so it reopened in the server's own browser. Take the snapshot again.",
+          });
+        });
         const loadError = loadErrorOf(tab);
         return loadError ? { ...snapshot, url: loadError.url, loadError } : snapshot;
       }
@@ -3916,12 +4022,17 @@ const make = Effect.gen(function* () {
           return Promise.resolve(null);
         }
         captureGeneration = liveFrameGeneration;
-        return ServerBrowserPage.captureViewport(session, {
+        const capture = ServerBrowserPage.captureViewport(session, {
           format: "jpeg",
           quality,
           timeoutMs: VIEWER_STILL_TIMEOUT_MS,
           ...(tab.dialog === null ? { maxWidth, maxHeight } : {}),
         });
+        // Outlives the race below: the viewer would otherwise wait on a window that never paints.
+        capture.catch((cause: unknown) => {
+          if (tab.desktop && ServerBrowserPage.isNotPainting(cause)) void moveToHeadless(tab);
+        });
+        return capture;
       }).catch(() => null);
       if (viewerClosed || streamPaused || streamGeneration !== requestedStreamGeneration || !data) {
         return;
@@ -4028,7 +4139,12 @@ const make = Effect.gen(function* () {
           reportLiveTabs();
         }),
     );
-    if (input.canOperate && tab.control.agentId === null && tab.control.controller === null) {
+    if (
+      input.canOperate &&
+      tab.control.agentId === null &&
+      tab.control.controller === null &&
+      !tab.humanReleased
+    ) {
       yield* Effect.promise(() => tab.control.take(viewer.id));
     }
     broadcastControl(tab);
@@ -4173,6 +4289,7 @@ const make = Effect.gen(function* () {
               const taking = tab.control.take(viewer.id);
               broadcastControl(tab);
               await taking;
+              tab.humanReleased = false;
               pushFileChooser(tab);
             } else if (message.type === "releaseControl") {
               const releasing = tab.control.release(viewer.id, async () => {
@@ -4181,6 +4298,7 @@ const make = Effect.gen(function* () {
                 // The released viewer's size no longer applies to a hidden desktop tab.
                 if (tab.desktop && !tab.closing) await applySetting(tab, tab.setting);
               });
+              if (tab.control.controller === null) tab.humanReleased = true;
               broadcastControl(tab);
               await releasing;
             } else if (
@@ -4263,6 +4381,15 @@ const make = Effect.gen(function* () {
       Effect.sync(() => {
         const tab = tabs.get(tabKey(key.threadId, key.tabId));
         if (tab?.desktop) dropTab(tab, false);
+      }),
+    ),
+    Effect.forkScoped,
+  );
+  yield* desktopChannel.authChallenges.pipe(
+    Stream.runForEach(({ key, challenge }) =>
+      Effect.sync(() => {
+        const tab = tabs.get(tabKey(key.threadId, key.tabId));
+        if (tab?.desktop) mirrorDesktopAuth(tab, challenge);
       }),
     ),
     Effect.forkScoped,

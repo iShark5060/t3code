@@ -9,6 +9,7 @@ import { KnownWorkflowRuns, makeChecksRevalidator } from "./gitHubConditionalChe
 import { runGitHubStackAction, type GitHubStackActionError } from "./githubStackActions.ts";
 import {
   linkGitHubPullRequestStack,
+  type GitHubStackAmbiguousParentError,
   type GitHubStackBranchedError,
   type GitHubStackTooTallError,
 } from "./githubStackLink.ts";
@@ -88,7 +89,7 @@ import {
   decodeCommitFilesJson,
   pullRequestChecksFromContexts,
   decodeWorkflowRunsJson,
-  decodeUnfinishedWorkflowRunsJson,
+  decodeWorkflowRunChecksJson,
   type GitHubPullRequestCore,
   type GitHubPullRequestFileStat,
   type GitHubPullRequestWatchFingerprint,
@@ -136,6 +137,7 @@ import {
   type GitHubPullRequestActivity,
   type GitHubPullRequestActivityPage,
   type GitHubWorkflowRunPage,
+  type GitHubWorkflowRunCheck,
   type GitHubPullRequestListItem,
   type GitHubPullRequestSearchItem,
   type GitHubPullRequestStack,
@@ -353,6 +355,7 @@ export type GitHubPullRequestApiError =
   | GitHubBranchDeletionRefusedError
   | GitHubMergeMethodUnavailableError
   | GitHubStackActionError
+  | GitHubStackAmbiguousParentError
   | GitHubStackBranchedError
   | GitHubStackTooTallError
   | GitHubRequestPolicy.GitHubApiError
@@ -522,7 +525,8 @@ const PULL_REQUEST_FALLBACK_MAX_ROWS = 1_000;
 
 // Larger pages make GitHub drop patches and report those files as 0/0.
 const DIFF_FILES_PAGE_SIZE = 30;
-const FILES_VIEWED_MAX_PAGES = 5;
+// GitHub PRs support up to 3,000 changed files (30 pages of 100).
+const FILES_VIEWED_MAX_PAGES = 30;
 const FILES_VIEWED_PER_REQUEST = 100;
 
 const NODE_ID_CACHE_CAPACITY = 128;
@@ -710,13 +714,14 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly isCrossRepository: boolean;
     }) => Effect.Effect<ReadonlyArray<GitHubWorkflowRunApproval>, GitHubPullRequestApiError>;
 
-    /** The head's workflow runs that have not finished, the latest 100. */
-    readonly listUnfinishedWorkflowRuns: (input: {
+    /** Supplement the head rollup from the latest 100 workflow runs. */
+    readonly listWorkflowRunChecks: (input: {
       readonly cwd: string;
       readonly repository: string;
       readonly host: string;
       readonly headSha: string;
-    }) => Effect.Effect<ReadonlyArray<GitHubWorkflowRunApproval>, GitHubPullRequestApiError>;
+      readonly localHeadBranch: string | null;
+    }) => Effect.Effect<ReadonlyArray<GitHubWorkflowRunCheck>, GitHubPullRequestApiError>;
 
     readonly getPullRequestStack: (input: {
       readonly cwd: string;
@@ -2505,16 +2510,16 @@ export const make = Effect.gen(function* () {
       },
     ),
     listWorkflowRunsRequiringApproval,
-    listUnfinishedWorkflowRuns: Effect.fn("GitHubPullRequestApi.listUnfinishedWorkflowRuns")(
+    listWorkflowRunChecks: Effect.fn("GitHubPullRequestApi.listWorkflowRunChecks")(
       function (input) {
         const { owner, name } = parseRepositorySelector(input.repository);
         // Read with every pull request detail, so revalidate it.
         return revalidatedRestRead({
           cwd: input.cwd,
           host: input.host,
-          operation: "listUnfinishedWorkflowRuns",
+          operation: "listWorkflowRunChecks",
           path: `repos/${owner}/${name}/actions/runs?head_sha=${encodeURIComponent(input.headSha)}&per_page=100`,
-          decode: decodeUnfinishedWorkflowRunsJson,
+          decode: (raw) => decodeWorkflowRunChecksJson(raw, input.localHeadBranch),
         });
       },
     ),
@@ -2813,14 +2818,20 @@ export const make = Effect.gen(function* () {
       if (input.commit !== undefined) {
         return readableFirstPage();
       }
+      // Above 300 changed files (or about 20,000 lines), GitHub returns 406, and on a private
+      // repository it returns 404 to write (non-admin) access; use the paged files API. That
+      // refusal also covers a single file's read, so none is offered.
       return fullDiff(DIFF_MAX_OUTPUT_BYTES).pipe(
-        Effect.flatMap((response) =>
-          response.truncated
-            ? readableFirstPage()
-            : Effect.succeed({ patch: response.body, truncated: false, nextCursor: null }),
+        Effect.catchTags({
+          GitHubApiNotFoundError: (error) => filesPage(1).pipe(Effect.mapError(() => error)),
+        }),
+        Effect.flatMap((read) =>
+          "patch" in read
+            ? Effect.succeed(read)
+            : read.truncated
+              ? readableFirstPage()
+              : Effect.succeed({ patch: read.body, truncated: false, nextCursor: null }),
         ),
-        // Above 300 changed files (or about 20,000 lines), GitHub returns 406; use the paged
-        // files API. That refusal also covers a single file's read, so none is offered.
         Effect.catchTags({
           GitHubApiResponseError: (error) => filesPage(1).pipe(Effect.mapError(() => error)),
         }),
@@ -2870,7 +2881,7 @@ export const make = Effect.gen(function* () {
           (requestedReviewers) =>
             client.ReviewThreads({ owner, name, number: input.number, requestedReviewers }),
         ).pipe(graphql(target), Effect.map(toReviewThreadPage), Effect.flatMap(found(target)));
-        const entries: GitHubReviewThreadEntry[] = [...first.threads];
+        let entries: GitHubReviewThreadEntry[] = [...first.threads];
         const avatarsByLogin = new Map(first.avatarsByLogin);
         const botLogins = new Set(first.botLogins);
         const { reviewers, reactions, reactionsById, editedAtById, commits, viewer } = first;
@@ -2897,6 +2908,34 @@ export const make = Effect.gen(function* () {
           cursor = later.nextCursor;
           page += 1;
         }
+        let replyReads = 0;
+        const optional = (error: { readonly _tag: string }) => !error._tag.includes("RateLimit");
+        for (let [i, { thread, commentCount, nextCommentCursor: after }] of entries.entries()) {
+          let { id: threadId, comments } = thread;
+          const seen = new Set<string>();
+          while (
+            after !== null &&
+            !comments.length &&
+            !seen.has(after) &&
+            replyReads++ < REVIEW_THREAD_PAGES
+          ) {
+            seen.add(after);
+            const result = yield* client
+              .ReviewThreadComments({ owner, name, number: input.number, threadId, after })
+              .pipe(
+                graphql(target),
+                Effect.catchIf(optional, () => Effect.void),
+              );
+            const read = result && toReviewThreadCommentsPage(result);
+            if (!read?.belongsToPullRequest) break;
+            ({ comments, nextCursor: after } = read);
+            commentCount -= read.hiddenCount;
+          }
+          // Leaving out a thread with unread replies leaves the thread list incomplete.
+          if (!comments.length) cursor ??= after;
+          entries[i] = { thread: { ...thread, comments }, commentCount, nextCommentCursor: after };
+        }
+        entries = entries.filter((entry) => entry.thread.comments.length > 0);
 
         if (dismissalCursor !== null) {
           let after: string | null = dismissalCursor;

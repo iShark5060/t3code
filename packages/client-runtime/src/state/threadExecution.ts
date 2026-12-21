@@ -3,6 +3,7 @@ import {
   latestRootProviderFailure,
   latestRootProviderFailureItem,
   latestUnheldRun,
+  orchestrationV2WorktreePending,
   threadErrorSummary,
   usageLimitRunPresentedAsLatest,
 } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -382,15 +383,20 @@ export function formatSubagentEffort(input: {
   readonly modelSlug: string | null;
   readonly modelSelection: ModelSelection | undefined;
   readonly provider: Pick<ServerProvider, "driver" | "models"> | undefined;
+  readonly reportedSelection?: ModelSelection | null;
 }): string | null {
-  const { modelSlug, modelSelection: selection, provider } = input;
+  const { modelSlug, modelSelection: selection, provider, reportedSelection } = input;
   if (!provider || !selection || !modelSlug) return null;
   const selectionSlug =
     resolveSelectableModel(provider.driver, selection.model, provider.models) ??
     selection.model.trim();
   if (selectionSlug !== modelSlug) return null;
   if (provider.models.some((model) => model.slug === modelSlug)) {
-    return formatModelSelectionEffort({ ...selection, model: modelSlug }, provider.models);
+    return formatModelSelectionEffort(
+      { ...selection, model: modelSlug },
+      provider.models,
+      reportedSelection,
+    );
   }
   return formatSelectedEffort(selection);
 }
@@ -454,20 +460,28 @@ export function formatProviderSubagentStatus(
     : resolve(msg`${{ label }} in ${{ elapsed }}`);
 }
 
-/** The run a manual continuation resumes; the server holds the queue until it does. */
+/**
+ * The stopped or failed run a manual continuation resumes. A failed worktree setup has nothing to
+ * continue: new work waits for the worktree instead.
+ */
 export function deriveResumableRunId(
   projection: Pick<
     ThreadStructure,
-    "runs" | "turnItems" | "attempts" | "providerTurns" | "providerThreads" | "providerSessions"
+    | "runs"
+    | "thread"
+    | "turnItems"
+    | "attempts"
+    | "providerTurns"
+    | "providerThreads"
+    | "providerSessions"
   >,
-  runtime: Pick<ThreadStructureRuntime, "lastErrorClass"> | null,
+  _runtime?: Pick<ThreadStructureRuntime, "lastErrorClass"> | null,
 ): RunId | null {
   const run = latestExecutedRun(projection.runs);
   const resumable =
     run?.status === "interrupted" ||
     (run?.status === "failed" &&
-      runtime?.lastErrorClass === "usage_limit" &&
-      latestRootProviderFailure(run, projection.turnItems)?.class === "usage_limit");
+      !orchestrationV2WorktreePending(projection.thread.worktreePath, projection.runs));
   if (!resumable) return null;
   // Without native resume the server can only resend a message the provider never received.
   if (
@@ -956,7 +970,8 @@ export function presentPendingBackgroundWork(
   resolve: M = mSource,
 ): PendingBackgroundWorkPresentation | null {
   if (tasks.length === 0) return null;
-  const waiting = backgroundWorkHoldsCompletion(tasks);
+  // A watch waits on its host even once it stops holding the thread; nothing of it runs.
+  const waiting = backgroundWorkHoldsCompletion(tasks) || tasks.every(isPullRequestWatchTask);
   const items = tasks
     .map((task): PendingBackgroundWorkItem => {
       const description = task.description?.trim();

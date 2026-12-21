@@ -8,6 +8,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 import { useClosedViewStore } from "./closedViewStore";
+import { useDiffPanelStore } from "./diffPanelStore";
 import { resolveStorage } from "./lib/storage";
 import type { LinkedThreadTarget } from "@t3tools/client-runtime/linked-thread";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
@@ -526,13 +527,24 @@ const upsertSurface = (
   activeSurfaceId: activate ? surface.id : current.activeSurfaceId,
 });
 
+const withoutMaximizedOnClose = (
+  current: ThreadRightPanelState,
+  next: ThreadRightPanelState,
+): ThreadRightPanelState => {
+  if (!current.isOpen || next.isOpen || next.maximized === undefined) return next;
+  const { maximized: _maximized, ...rest } = next;
+  return rest;
+};
+
 const updateThreadStateMap = (
   byThreadKey: Record<string, ThreadRightPanelState>,
   threadKey: string,
   updater: (current: ThreadRightPanelState) => ThreadRightPanelState,
 ): Record<string, ThreadRightPanelState> => {
   const current = byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
-  const next = updater(current);
+  const updated = updater(current);
+  // Maximized lasts while the panel stays open; however it closes, it reopens split.
+  const next = withoutMaximizedOnClose(current, updated);
   if (
     !next.isOpen &&
     next.activeSurfaceId === null &&
@@ -1116,6 +1128,9 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             proactivePullRequestsKey: offerKey,
           }));
         });
+        if (opened && request.kind === "diff") {
+          useDiffPanelStore.getState().selectTurn(ref, request.turnId);
+        }
         return opened;
       },
       open: (ref, kind) =>

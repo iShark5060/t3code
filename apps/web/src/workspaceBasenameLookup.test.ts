@@ -11,6 +11,7 @@ import {
   pickProjectLinkMatch,
   pickWorkspaceBasenameMatch,
   pickWorkspaceLinkMatch,
+  workspaceLinkLookupQuery,
 } from "@t3tools/client-runtime/workspace-basename-lookup";
 
 describe("pickWorkspaceBasenameMatch", () => {
@@ -45,8 +46,16 @@ describe("chat file links an agent shortened", () => {
     );
   });
 
+  it("finds a ../ path written from a subfolder by what follows the ../", () => {
+    expect(workspaceLinkLookupQuery("../cloud/http.ts", cwd)).toBe("cloud/http.ts");
+    expect(pickWorkspaceLinkMatch("../cloud/http.ts", cwd, entries)).toBe(
+      "packages/server/src/cloud/http.ts",
+    );
+  });
+
   it("opens nothing when the suffix names several files or splits a segment", () => {
     expect(pickWorkspaceLinkMatch("src/index.ts", cwd, entries)).toBeNull();
+    expect(pickWorkspaceLinkMatch("../index.ts", cwd, entries)).toBeNull();
     expect(pickWorkspaceLinkMatch("ud/http.ts", cwd, entries)).toBeNull();
   });
 });
@@ -80,6 +89,7 @@ describe("chat file links into another project", () => {
     expect(pickProjectLinkMatch(link, [chat, app])).toBe("C:\\app\\src\\components\\Button.tsx");
     expect(pickProjectLinkMatch(link, [chat])).toBeNull();
     expect(pickCaseInsensitiveLinkMatch(link, chat, [])).toBe("src/components/button.tsx");
+    expect(pickCaseInsensitiveLinkMatch(`../${link}`, chat, [])).toBe("src/components/button.tsx");
     expect(pickCaseInsensitiveLinkMatch("Components\\BUTTON.tsx", search("C:\\empty"), [app])).toBe(
       "C:\\app\\src\\components\\Button.tsx",
     );
@@ -142,6 +152,15 @@ describe("agentWorkingDirectories", () => {
     expect(directories("cd /work/repo && cd && pwd")).toEqual(["/home/user", "/work/repo"]);
     expect(directories("cd /tmp && cd --")).toEqual(["/home/user", "/tmp"]);
     expect(directories("cd -", "cd -- -")).toEqual([]);
+  });
+
+  it.each([
+    { command: String.raw`echo marker \; cd /other`, expected: [] },
+    { command: "echo ok; \\\ncd /other", expected: ["/other"] },
+    { command: String.raw`echo marker \\; cd /other`, expected: ["/other"] },
+    { command: String.raw`cd C:\ && dir`, expected: ["C:\\"] },
+  ])("reads backslashes like the shell in $command", ({ command, expected }) => {
+    expect(directories(command)).toEqual(expected);
   });
 
   it("reads cd ~ as the home folder, and cd ~\\folder only in a Windows workspace", () => {

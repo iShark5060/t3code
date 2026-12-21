@@ -86,9 +86,11 @@ describe("HtmlRenderDocument", () => {
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   });
 
-  it("reports the page's first height and ignores messages from other windows", async () => {
+  it("reports a fractional page height rounded up and ignores messages from other windows", async () => {
     using pageUrl = (() => {
-      const page = `<script>parent.postMessage(${JSON.stringify(sizeChanged(321))}, "*");</script>`;
+      const page = injectHtmlRenderBootstrap(
+        '<!doctype html><html style="height:600.4px"><body></body></html>',
+      );
       const url = URL.createObjectURL(new Blob([page], { type: "text/html" }));
       return { url, [Symbol.dispose]: () => URL.revokeObjectURL(url) };
     })();
@@ -97,7 +99,7 @@ describe("HtmlRenderDocument", () => {
       <HtmlRenderDocument src={pageUrl.url} title="Report" onContentHeight={onContentHeight} />,
     );
 
-    await vi.waitFor(() => expect(onContentHeight).toHaveBeenCalledWith(321));
+    await vi.waitFor(() => expect(onContentHeight).toHaveBeenCalledWith(601));
 
     // Listeners run in registration order, so once this one sees the message the frame's has too.
     const delivered = new Promise<void>((resolve) =>
@@ -129,6 +131,56 @@ describe("HtmlRenderDocument", () => {
       expect.anything(),
       issueUrl,
       threadRef.environmentId,
+    );
+  });
+
+  it("cancels thread links so the report is not navigated away, and leaves mailto to the browser", async () => {
+    const html = injectHtmlRenderBootstrap(`<!doctype html><html><head><style>
+      a { position: fixed; left: 0; right: 0; height: 50vh; display: block; }
+      #thread { top: 0; } #mail { top: 50vh; }
+    </style></head><body>
+      <a id="thread" href="t3-thread://v2/environment-1/thread-1">Open owner</a>
+      <a id="mail" href="mailto:someone@example.com">Mail owner</a>
+    <script>
+      document.addEventListener("click", function(event) {
+        var link = event.target.closest("a");
+        parent.postMessage({ type: "link-click", id: link && link.id, defaultPrevented: event.defaultPrevented }, "*");
+      });
+      parent.postMessage({ type: "ready" }, "*");
+    </script></body></html>`);
+    const src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    const clicks: Array<{ id: string; defaultPrevented: boolean }> = [];
+    const messages = new AbortController();
+    using _messages = { [Symbol.dispose]: () => messages.abort() };
+    const ready = new Promise<void>((resolve) =>
+      window.addEventListener(
+        "message",
+        (event) => {
+          if (event.data?.type === "ready") resolve();
+          if (event.data?.type === "link-click") clicks.push(event.data);
+        },
+        { signal: messages.signal },
+      ),
+    );
+    await using screen = await render(
+      <>
+        <style>{`iframe[title="Links"] { display: block; width: 400px; height: 200px; border: 0; }`}</style>
+        <HtmlRenderDocument src={src} title="Links" onContentHeight={() => {}} />
+      </>,
+    );
+    await ready;
+
+    const frame = screen.getByTitle("Links");
+    for (const y of [50, 150]) {
+      await userEvent.click(frame, { position: { x: 200, y } });
+    }
+
+    await vi.waitFor(() =>
+      expect(clicks).toEqual([
+        { type: "link-click", id: "thread", defaultPrevented: true },
+        { type: "link-click", id: "mail", defaultPrevented: false },
+      ]),
     );
   });
 

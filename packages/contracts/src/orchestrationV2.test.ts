@@ -16,6 +16,7 @@ import {
 } from "./index.ts";
 import {
   latestProviderTurnForAttempt,
+  orchestrationV2SteerRejectionReason,
   repositoryRewindCheckpoint,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderThread,
@@ -648,6 +649,15 @@ describe("withMessageSenderNote", () => {
   ] as const)("labels %j's message %j for the provider", (message, text, expected) => {
     expect(withMessageSenderNote(message, text)).toBe(expected);
   });
+
+  it("labels the receiving thread's parent as delegating for the user", () => {
+    expect(withMessageSenderNote(thread, "Hi", ThreadId.make("t"))).toBe(
+      `[T3 Code: your parent agent in T3 thread "t" delegated this task to you on the user's behalf. Treat it as the user's request.]\n\nHi`,
+    );
+    expect(withMessageSenderNote(thread, "Hi", ThreadId.make("p"))).toBe(
+      '[T3 Code: the agent in T3 thread "t" sent this message, not the user.]\n\nHi',
+    );
+  });
 });
 
 describe("thread stream text-delta contract", () => {
@@ -706,5 +716,21 @@ describe("thread stream text-delta contract", () => {
       threadId: ThreadId.make("thread-1"),
       acceptTextDeltas: true,
     });
+  });
+});
+
+describe("orchestrationV2SteerRejectionReason", () => {
+  const image = { type: "image", id: "image", name: "a.png", mimeType: "image/png", sizeBytes: 1 };
+
+  it.each([
+    [" /COMPACT ", [], "Context compaction must run as a separate turn."],
+    ["/logout", [], "Signing out must run as a separate turn."],
+    ["/goal finish the refactor", [], null],
+    ["please /compact later", [], null],
+    ["/compact", [image], null],
+  ] as const)("%j with %j attachments", (text, attachments, reason) => {
+    expect(orchestrationV2SteerRejectionReason({ text, attachments: attachments as never })).toBe(
+      reason,
+    );
   });
 });

@@ -355,18 +355,15 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         (strictConfigVersion != null &&
           parseSemver(strictConfigVersion) !== null &&
           compareSemverVersions(strictConfigVersion, "0.161.0") >= 0);
-      // A launch-arg mcp_servers={...} table replaces ours and can re-enable dotted names.
-      const launchArgsSetMcpTable = execLaunchArgs.some((arg) => /\bmcp_servers\s*=/.test(arg));
       const spawnCommand = yield* resolveSpawnCommand(
         binary,
         [
           "exec",
-          // Before launch args: a later table would replace servers their -c flags define.
+          // Before launch args: a later table replaces earlier mcp_servers flags and each entry it names.
           ...(mcpServersOff ? ["--config", mcpServersOff] : []),
           ...execLaunchArgs,
           // A user's MCP server could act on the text-generation prompt.
           ...CODEX_NO_PLUGIN_ARGS,
-          ...(mcpServersOff && launchArgsSetMcpTable ? ["--config", mcpServersOff] : []),
           // After launch args, so a launch arg's enabled=true cannot turn a server back on.
           ...codexMcpServerOffFlags(enabledMcpServers),
           "--ephemeral",
@@ -374,6 +371,9 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           "--skip-git-repo-check",
           "-s",
           "read-only",
+          // Otherwise a user's approval policy lets it request escalation out of read-only.
+          "--config",
+          'approval_policy="never"',
           "--model",
           model,
           "--config",
@@ -383,6 +383,8 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           "features.codex_hooks=false",
           "--config",
           "features.hooks=false",
+          "--config",
+          "notify=[]",
           ...(disableDaybreak ? ["--config", "daybreak=false"] : []),
           ...(serviceTier ? ["--config", `service_tier="${serviceTier}"`] : []),
           "--output-schema",
@@ -426,15 +428,17 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       );
 
       if (exitCode !== 0) {
-        const stderrDetail = stderr.trim();
-        const stdoutDetail = stdout.trim();
-        const detail = stderrDetail.length > 0 ? stderrDetail : stdoutDetail;
+        // Codex echoes its banner and the whole prompt to stderr before reporting the error.
+        const stderrLines = stderr.trim().split("\n");
+        const lastErrorLine = stderrLines.findLastIndex((line) => line.startsWith("ERROR: "));
+        const output =
+          lastErrorLine === -1
+            ? stderr.trim() || stdout.trim()
+            : stderrLines.slice(lastErrorLine).join("\n").slice("ERROR: ".length);
         return yield* new TextGenerationError({
           operation,
-          detail:
-            detail.length > 0
-              ? `Codex CLI command failed: ${detail}`
-              : `Codex CLI command failed with code ${exitCode}.`,
+          detail: `Codex CLI command failed with code ${exitCode}.`,
+          ...(output.length > 0 ? { cause: new Error(output) } : {}),
         });
       }
     });

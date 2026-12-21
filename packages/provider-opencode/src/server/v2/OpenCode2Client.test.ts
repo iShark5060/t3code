@@ -1,4 +1,5 @@
 import { assert, it } from "@effect/vitest";
+import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts";
 import { Session } from "@opencode/client/effect";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
@@ -118,6 +119,44 @@ describe("OpenCode2Client message history", () => {
 });
 
 describe("OpenCode2Client native image jobs", () => {
+  it.effect("stops reading an oversized native image at the preview limit", () =>
+    Effect.gen(function* () {
+      const chunk = new Uint8Array(1024 * 1024);
+      let pulled = 0;
+      let cancelled = false;
+      const transport = HttpClient.make((request) =>
+        Effect.sync(() =>
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(
+              new ReadableStream<Uint8Array>(
+                {
+                  pull(controller) {
+                    pulled += 1;
+                    controller.enqueue(chunk);
+                    if (pulled === 64) controller.close();
+                  },
+                  cancel() {
+                    cancelled = true;
+                  },
+                },
+                { highWaterMark: 0 },
+              ),
+            ),
+          ),
+        ),
+      );
+      const service = yield* OpenCode2Client.make.pipe(
+        Effect.provideService(HttpClient.HttpClient, transport),
+      );
+      const api = yield* service.connect({ baseUrl: "http://remote.test", password: "secret" });
+      const error = yield* api.readImage("/work/image.png", "/work").pipe(Effect.flip);
+      assert.strictEqual(error._tag, "OpenCode2ImageError");
+      assert.isAtMost(pulled, PROVIDER_SEND_TURN_MAX_IMAGE_BYTES / chunk.byteLength + 1);
+      assert.isTrue(cancelled);
+    }),
+  );
+
   it.effect.each([{ path: "/work/image.png", location: "/work" }])(
     "reads remote image $path through its native filesystem location",
     ({ path, location }) =>
@@ -151,6 +190,7 @@ describe("OpenCode2Client usage limits", () => {
     Effect.gen(function* () {
       let workspace = "wrk_remote";
       let usageURL: string | undefined;
+      let monthlyResetsAt = 1793491200000;
       const transport = HttpClient.make((request) => {
         assert.strictEqual(request.headers.authorization, utf8Basic("remote-password"));
         assert.deepStrictEqual(Array.from(request.urlParams), [
@@ -189,7 +229,7 @@ describe("OpenCode2Client usage limits", () => {
                 go: {
                   rolling: { percent: 23, limited: false, resetsAt: 1793491200000 },
                   weekly: { percent: 99, limited: true, resetsAt: 1793491200000 },
-                  monthly: { percent: 12, limited: false, resetsAt: 1793491200000 },
+                  monthly: { percent: 12, limited: false, resetsAt: monthlyResetsAt },
                 },
                 budgets: [
                   {
@@ -267,6 +307,7 @@ describe("OpenCode2Client usage limits", () => {
       assert.isTrue(
         first?.windows.every((window) => window.resetsAt === "2026-11-01T00:00:00.000Z"),
       );
+      assert.strictEqual(first?.windows[2]?.windowDurationMins, 31 * 24 * 60);
       assert.deepStrictEqual(
         first?.windows.map((window) => window.label),
         [
@@ -314,6 +355,10 @@ describe("OpenCode2Client usage limits", () => {
       }
       usageURL = "http://console.example/workspace/usage";
       assert.strictEqual((yield* api.usageLimits("/remote/project"))?.externalUsage?.url, usageURL);
+      monthlyResetsAt = Date.parse("2026-12-26T15:51:00.000Z");
+      const midMonth = yield* api.usageLimits("/remote/project");
+      assert.strictEqual(midMonth?.windows[2]?.resetsAt, "2026-12-26T15:51:00.000Z");
+      assert.strictEqual(midMonth?.windows[2]?.windowDurationMins, 30 * 24 * 60);
     }),
   );
 });

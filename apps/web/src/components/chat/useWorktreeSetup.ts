@@ -8,7 +8,10 @@ import {
   type ThreadId,
   type WorktreeSetupSnapshot,
 } from "@t3tools/contracts";
-import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
+import {
+  workspacePreparationCanWorkLocally,
+  workspacePreparationRetryRunIds,
+} from "@t3tools/client-runtime/state/turn-item-presentation";
 import { useState } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useEnvironmentQuery } from "../../state/query";
@@ -77,6 +80,14 @@ export function useWorktreeSetup(input: {
       serverProjection?.turnItems ?? [],
     ),
   ].join("\n");
+  const retryableRunIdList =
+    retryableRunIdsKey === "" ? [] : (retryableRunIdsKey.split("\n") as RunId[]);
+  const localRetryRunId =
+    serverProjection?.runs.findLast(
+      (run) =>
+        retryableRunIdList.includes(run.id) &&
+        workspacePreparationCanWorkLocally(run, activeThread?.worktreePath ?? null),
+    )?.id ?? null;
   // Stop settles the run before checkout cleanup publishes the final setup snapshot.
   const snapshotQuery = useEnvironmentQuery(
     started ||
@@ -188,12 +199,12 @@ export function useWorktreeSetup(input: {
     });
     return result._tag === "Success" && result.value.cancelled;
   });
-  const retryPreparation = useStableCallback((runId: RunId) => {
+  const retryPreparation = useStableCallback((runId: RunId, workLocally = false) => {
     if (!threadRef || retryingWorkspacePreparationRunIds.has(runId)) return;
     retryingWorkspacePreparationRunIds.add(runId);
     void retryWorkspacePreparation({
       environmentId: threadRef.environmentId,
-      input: { threadId: threadRef.threadId, runId },
+      input: { threadId: threadRef.threadId, runId, ...(workLocally ? { workLocally: true } : {}) },
     }).finally(() => retryingWorkspacePreparationRunIds.delete(runId));
   });
   // Failed bootstrap deletes threads and terminals; expose terminals only for active threads.
@@ -211,6 +222,7 @@ export function useWorktreeSetup(input: {
     isPreparingWorktree,
     blocksSend,
     retryableRunIds: retryableRunIds.ids,
+    localRetryRunId,
     begin,
     cancel,
     retryPreparation,

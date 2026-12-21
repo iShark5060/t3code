@@ -4412,12 +4412,12 @@
     ["organization"],
     "의 정책상 프로젝트의 워크트리 레이아웃 명령을 사용할 수 없습니다."
   ],
-  "b13dfb8a465528df": [
+  "055f9995311fcf86": [
     "에이전트가 ",
     ["providers"],
     " 사용 중에 컨텍스트를 준비합니다. ",
     ["openCode"],
-    "에서는 다음에 T3 Code가 서버를 시작할 때 변경 사항이 적용됩니다. Codex 테스트에서 대기 시간이 7~8초에서 약 20ms으로 줄었습니다. Codex는 원격 압축 v2가 필요하며 다음 턴에 변경 사항을 적용합니다."
+    "에서는 다음에 T3 Code가 서버를 시작할 때 변경 사항이 적용됩니다. Codex 테스트에서 대기 시간이 7~8초에서 약 20ms으로 줄었습니다. Codex는 CLI 0.163 이상이 필요합니다."
   ],
   "5d32a2f2dc3fa825": "기본값 사용",
   "9166fb07e13f1ba7": "돌아왔을 때",
@@ -4709,6 +4709,7 @@
       }
     ]
   ],
+  "aff588f544649c09": [["instances"], ": ", ["notice"]],
   "59f4536684883ae6": [
     "이 환경에는 ",
     ["host"],
@@ -6924,6 +6925,11 @@
   "1519e7e4a83d00bb": "연결하지 못했습니다. 다시 연결하는 중...",
   "279a88b41264b2ee": "이 클라이언트에서는 풀 리퀘스트 라우팅 기본 설정을 사용할 수 없습니다.",
   "6321741d2a855181": "이 환경에는 저장된 연결 엔드포인트가 없습니다.",
+  "d6aa71d561ac0bcd": [
+    "That machine reports the same environment ID as ",
+    ["host"],
+    ", so it can't be added. This happens when one machine's T3 data was copied to another."
+  ],
   "d1e6755c9ba29266": [
     "이 주소는 이미 저장된 ",
     ["host"],
@@ -7791,6 +7797,8 @@
       }
     ]
   ],
+  "bf01549bbbaa9ae7": "Goal commands must run as a separate turn.",
+  "ae885314e551dcba": "Queued message is still loading.",
   "45fefda8ed839d5d": "스레드를 동기화할 수 없습니다.",
   "da591440b6b0d949": "이전 활동을 불러올 수 없습니다.",
   "716d2957c562c136": "작업 기록이 변경되었습니다. 다시 불러오세요.",
@@ -7877,6 +7885,7 @@
   "f1a5c9265c6696b0": "명령 거부됨",
   "0e2fac3a29f00795": "명령 중지됨",
   "88a050751d858e0e": "명령 실행함",
+  "0cfbaaa7b9cc0a58": "Changed files",
   "07376fb60aafbb40": ["거부됨 · ", ["path"]],
   "fab434b13ad60559": ["중지됨 · ", ["path"]],
   "ab679a5ba95bf9b2": [["label"], " 생성 실패"],
@@ -7932,6 +7941,13 @@
     ]
   ],
   "87c10abe82b4aaef": "파일 검색함",
+  "bb83060b761c8f25": "Always allow",
+  "53ba69bbc26f9ad6": "Allow for this thread",
+  "bf587ec07350b1ba": "Always allow this session",
+  "a33947f17a81a235": "Approve",
+  "b4707ca271ed6492": "Decline",
+  "9b21cb7d12ee73d7": "Deny",
+  "c4a614427d045f96": "Cancel",
   "7701f3e9568afec7": [
     [
       "count",
@@ -9945,6 +9961,7 @@
   "b8b564f4038a8c82": [["days"], "일 ", ["hours"], "시간"],
   "f721d8b0131c9d36": [["label"], " · ", ["count"], "개 남음 · ", ["expires"], " 후 만료"],
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], "개 남음"],
+  "67c807957d43f2a9": "can't be used yet",
   "f9caec72d5132aad": "사용",
   "ba8e8fdf3b1af88d": [["label"], ": ", ["description"], " 이 작업은 되돌릴 수 없습니다."],
   "749971a0806cfceb": "적립된 초기화 크레딧 없음",

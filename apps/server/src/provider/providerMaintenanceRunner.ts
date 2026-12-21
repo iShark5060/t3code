@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -18,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -50,6 +52,9 @@ const UPDATE_PROGRESS_INTERVAL = Duration.seconds(1);
 const UPDATE_PROGRESS_MAX_LENGTH = 200;
 // An installer may write for minutes without a line ending; only its tail matters.
 const UPDATE_PARTIAL_LINE_MAX_LENGTH = 4_096;
+const UPDATE_DRAIN_TIMEOUT = Duration.seconds(5);
+const UPDATE_BUSY_MESSAGE =
+  "Active turns or a running server are using this provider. Finish or stop them, then try updating again.";
 
 export interface ProviderMaintenanceCommandResult {
   readonly stdout: string;
@@ -74,6 +79,7 @@ export interface ProviderMaintenanceRunnerShape {
           readonly canStart?:
             | ((candidateVersion: string | null) => Effect.Effect<boolean>)
             | undefined;
+          readonly dropIfBusy?: boolean | undefined;
         },
   ) => Effect.Effect<ServerProviderUpdatedPayload, ServerProviderUpdateError>;
 }
@@ -170,6 +176,27 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
                   cause,
                 }),
             ),
+            // Node throws some spawn errors synchronously, such as `spawn UNKNOWN`
+            // when policy blocks the executable; `mapError` cannot catch those.
+            Effect.catchDefect((cause) =>
+              Effect.gen(function* () {
+                const platform = yield* HostProcess.Platform;
+                const code =
+                  Predicate.hasProperty(cause, "code") && typeof cause.code === "string"
+                    ? cause.code
+                    : null;
+                const reason =
+                  platform === "win32" && code === "UNKNOWN"
+                    ? "Windows could not start it (spawn UNKNOWN). Smart App Control or an application control policy may be blocking this executable."
+                    : code
+                      ? `spawn ${code}`
+                      : "the process could not be started";
+                return yield* new ProviderMaintenanceCommandError({
+                  message: `Failed to run update command ${input.command}: ${reason}`,
+                  cause,
+                });
+              }),
+            ),
           );
         yield* Effect.addFinalizer(() => child.kill().pipe(Effect.ignore));
 
@@ -245,7 +272,12 @@ function splitOutputLines(
   text: string,
 ): { readonly lines: ReadonlyArray<string>; readonly partialLine: string } {
   const parts = (partialLine + text).replace(/\x1b\[(?:0*1?G|999D)/g, "\r").split(/\r\n|\r|\n/);
-  return { partialLine: (parts.pop() ?? "").slice(-UPDATE_PARTIAL_LINE_MAX_LENGTH), lines: parts };
+  const tail = parts.pop() ?? "";
+  const start = Math.max(0, tail.length - UPDATE_PARTIAL_LINE_MAX_LENGTH);
+  return {
+    partialLine: tail.slice(splitsSurrogatePair(tail, start) ? start + 1 : start),
+    lines: parts,
+  };
 }
 
 function toProgressLine(line: string): string | null {
@@ -256,9 +288,11 @@ function toProgressLine(line: string): string | null {
   if (text.length === 0) {
     return null;
   }
-  return text.length <= UPDATE_PROGRESS_MAX_LENGTH
-    ? text
-    : `${text.slice(0, UPDATE_PROGRESS_MAX_LENGTH - 1)}…`;
+  if (text.length <= UPDATE_PROGRESS_MAX_LENGTH) {
+    return text;
+  }
+  const end = UPDATE_PROGRESS_MAX_LENGTH - 1;
+  return `${text.slice(0, splitsSurrogatePair(text, end) ? end - 1 : end)}…`;
 }
 
 function updateLockKey(capabilities: ProviderMaintenanceCapabilities): string | null {
@@ -512,6 +546,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
         : (target.instanceId ?? defaultInstanceIdForDriver(provider));
     const targetVersion = typeof target === "string" ? undefined : target.targetVersion;
     const canStart = typeof target === "string" ? undefined : target.canStart;
+    const dropIfBusy = typeof target === "string" ? false : target.dropIfBusy === true;
     const capabilities = yield* providerRegistry.getProviderMaintenanceCapabilitiesForInstance(
       instanceId,
       provider,
@@ -775,6 +810,14 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                         return yield* runMaintenanceCommand(command, setRunningMessage);
                       }),
                       ProviderInstallationGate.installingIdentity(fresh),
+                      {
+                        drainTimeout: UPDATE_DRAIN_TIMEOUT,
+                        onTimeout: Effect.sync(() => {
+                          if (dropIfBusy) drainedOut = true;
+                          else postDrainFailure = UPDATE_BUSY_MESSAGE;
+                          return MANAGED_UPDATE_SUCCEEDED;
+                        }),
+                      },
                     ),
                   ),
                 )

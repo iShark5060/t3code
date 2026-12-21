@@ -14,6 +14,7 @@ import {
   type HtmlRenderShortcut,
   htmlRenderShortcutsMessage,
   HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
+  HTML_RENDER_PREVENT_DOWNLOAD_DRAG_PARAM,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
   htmlRenderHeightFollower,
@@ -53,7 +54,7 @@ import { useOpenIssueLink } from "~/lib/openIssueLink";
 import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { readLocalApi } from "~/localApi";
-import { cn } from "~/lib/utils";
+import { cn, isWindowsPlatform } from "~/lib/utils";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server";
 
 /**
@@ -362,10 +363,18 @@ export function HtmlRenderDocument(props: {
   const theme = useHtmlRenderTheme();
   const internalFrameRef = useRef<HTMLIFrameElement>(null);
   const frameRef = props.frameRef ?? internalFrameRef;
-  const [src] = useState(
-    () =>
-      `${props.src.split("#", 1)[0]}${htmlRenderThemeFragment(theme)}${props.containScroll ? HTML_RENDER_CONTAIN_SCROLL_FRAGMENT : ""}`,
-  );
+  const [src] = useState(() => {
+    let base = props.src.split("#", 1)[0];
+    if (isElectron && isWindowsPlatform(navigator.platform)) {
+      const url = new URL(props.src, window.location.href);
+      if (url.protocol === "http:" || url.protocol === "https:") {
+        url.hash = "";
+        url.searchParams.set(HTML_RENDER_PREVENT_DOWNLOAD_DRAG_PARAM, "");
+        base = url.href;
+      }
+    }
+    return `${base}${htmlRenderThemeFragment(theme)}${props.containScroll ? HTML_RENDER_CONTAIN_SCROLL_FRAGMENT : ""}`;
+  });
   const [loaded, setLoaded] = useState(false);
   const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
   const [followHeight] = useState(htmlRenderHeightFollower);
@@ -426,6 +435,7 @@ export function HtmlRenderDocument(props: {
         !blocked.some(matches) &&
         (key.key.length === 1 ||
           key.key === "Dead" ||
+          (key.key === "Unidentified" && key.code === "Space") ||
           allowed.some((shortcut) => shortcut.key === normalizeEventKey(key.key)))
       );
     },
@@ -519,8 +529,8 @@ export function HtmlRenderDocument(props: {
         title={props.title}
         // Never allow-same-origin: the opaque origin keeps the page out of the app's session.
         sandbox="allow-scripts allow-forms"
-        // Lets a page's video or image viewer take the screen.
-        allow="fullscreen"
+        // Lets a page's video or image viewer take the screen, and its copy buttons write to the clipboard.
+        allow="fullscreen; clipboard-write"
         loading={props.onUnhandledEscape === undefined ? "lazy" : "eager"}
         onLoad={(event) => {
           setLoaded(true);

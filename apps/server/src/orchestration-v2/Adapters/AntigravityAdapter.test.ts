@@ -58,6 +58,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpErrors from "effect-acp/errors";
@@ -361,6 +362,7 @@ const makeAgyProfile = Effect.fn("makeAgyProfile")(function* (prefix = "t3-agy-"
 });
 
 interface OpenAgyOptions {
+  readonly profileMcpNames?: ReadonlySet<string>;
   readonly instanceId?: ProviderInstanceId;
   readonly threadId?: ThreadId;
   readonly cwd?: string;
@@ -432,7 +434,10 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
         });
         controllers.push(fake.controller);
         yield* Effect.addFinalizer(() => fake.controller.close());
-        return fake.attach(runtimeInput);
+        const runtime = fake.attach(runtimeInput);
+        return options.profileMcpNames
+          ? { ...runtime, profileMcpNames: options.profileMcpNames }
+          : runtime;
       }),
   };
 
@@ -1156,6 +1161,12 @@ describe("AntigravityAdapter client file system", () => {
 
       yield* fileSystem.writeFileString(insidePath, "\uFEFFfirst\né中🙂\nlast");
       assert.equal((yield* read(insidePath, { line: 2, limit: 1 })).content, "é中🙂");
+      yield* fileSystem.writeFileString(insidePath, "one\r\ntwo\r\nthree");
+      assert.equal((yield* read(insidePath, {})).content, "one\r\ntwo\r\nthree");
+      assert.equal((yield* read(insidePath, { line: 2, limit: 1 })).content, "two");
+      assert.equal((yield* read(insidePath, { line: 1, limit: 2 })).content, "one\r\ntwo");
+      yield* fileSystem.writeFileString(insidePath, "one\r\ntwo\r");
+      assert.equal((yield* read(insidePath, { line: 2, limit: 1 })).content, "two\r");
       yield* fileSystem.writeFileString(insidePath, "inside");
 
       for (const [name, bytes] of [
@@ -1182,6 +1193,95 @@ describe("AntigravityAdapter client file system", () => {
         Exit.isFailure(yield* read(path.relative(workspace, outsideFile)).pipe(Effect.exit)),
       );
     }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+describe("AntigravityAdapter audio attachments", () => {
+  it.effect(
+    "omits native audio prompt blocks on third-party models and keeps them on Gemini models",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const host = yield* ProviderHost.ProviderHost;
+        const audio = ChatFileAttachment.make({
+          type: "file",
+          id: "thread-00000000-0000-4000-8000-000000000099-wav",
+          name: "Voice.wav",
+          mimeType: "audio/wav",
+          sizeBytes: 4,
+        });
+        const audioPath = host.resolveAttachmentPath(audio)!;
+        const audioBytes = Buffer.from("RIFF");
+        yield* fileSystem.writeFile(audioPath, audioBytes);
+
+        const mixedModels = [
+          { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
+        ] as const;
+        const mixedConfigOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption> = [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            type: "select",
+            currentValue: "gemini-4-neon",
+            options: mixedModels.map((m) => ({ value: m.modelId, name: m.name })),
+          },
+        ];
+
+        const prompts: Array<Omit<EffectAcpSchema.PromptRequest, "sessionId">> = [];
+        const agy = yield* openAgyHarness({
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("antigravity-test"),
+            model: "claude-opus-5-5",
+          },
+          runtime: {
+            initializeResult: agyInit("1.5.11", {
+              agentCapabilities: {
+                loadSession: true,
+                promptCapabilities: { image: true, audio: true, embeddedContext: true },
+              },
+            }),
+            configOptions: mixedConfigOptions,
+            models: { currentModelId: "gemini-4-neon", availableModels: [...mixedModels] },
+            onPrompt: (req) => {
+              prompts.push(req);
+              return Effect.succeed(END_TURN);
+            },
+          },
+        });
+
+        const thirdPartyTurn = yield* agy.thread.startTurn("Listen to this", {
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("antigravity-test"),
+            model: "claude-opus-5-5",
+          },
+          attachments: [audio],
+        });
+        assert.equal((yield* thirdPartyTurn.awaitTerminal()).status, "completed");
+
+        const geminiTurn = yield* agy.thread.startTurn("Listen to this", {
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("antigravity-test"),
+            model: "gemini-4-neon",
+          },
+          attachments: [audio],
+        });
+        assert.equal((yield* geminiTurn.awaitTerminal()).status, "completed");
+
+        assert.equal(prompts.length, 2);
+        assert.deepEqual(
+          prompts[0]!.prompt.filter((b) => b.type === "audio"),
+          [],
+        );
+        assert.isTrue(
+          prompts[0]!.prompt.some((b) => b.type === "text" && b.text.includes(audioPath)),
+        );
+        assert.deepEqual(
+          prompts[1]!.prompt.filter((b) => b.type === "audio"),
+          [{ type: "audio", data: audioBytes.toString("base64"), mimeType: "audio/wav" }],
+        );
+      }).pipe(Effect.provide(layerSession)),
   );
 });
 
@@ -2151,6 +2251,52 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       }).pipe(Effect.provide(layerSession)),
   );
 
+  const steerRefusal = new EffectAcpErrors.AcpRequestError({
+    code: -32603,
+    errorMessage:
+      "Can't add this prompt to session mock-session-1: the running prompt is waiting for a permission or question answer; answer it or send session/cancel, then send this prompt again",
+    method: "session/prompt",
+  });
+
+  it.effect("a rejected steer leaves the running turn and its subagents alive", () =>
+    Effect.gen(function* () {
+      const agy = yield* openRunningCommand(
+        {},
+        {
+          agentVersion: "1.5.28",
+          holdsFirstPrompt: true,
+          onFollowUpPrompt: () => Effect.fail(steerRefusal),
+        },
+      );
+      const turn = yield* agy.thread.startTurn("chart");
+      yield* agy.harness.awaitEventOf(
+        "turn_item.updated",
+        (e) => e.turnItem.nativeItemRef?.nativeId === agy.command.toolCallId,
+      );
+      yield* agy.send(
+        u.tc("call_artist", "Run invoke_subagent", "other", "completed", {
+          Role: "Artist",
+          Prompt: "Paint the scooter",
+        }),
+      );
+      yield* Effect.exit(turn.steer("Also mention the file sizes"));
+      yield* agy.send(u.cmdDone(agy.command));
+      yield* agy.send(u.msg("The fetch finished."));
+      yield* agy.send(AGY_USAGE);
+      yield* TestClock.adjust("10 seconds");
+      const terminal = yield* turn.awaitTerminal();
+      assert.notEqual(terminal.status, "failed", "a rejected steer must not fail the turn");
+      const subagentStatuses = agy.harness
+        .eventsOf("subagent.updated")
+        .map((e) => e.subagent.status);
+      assert.notInclude(subagentStatuses, "failed");
+      assert.deepEqual(
+        agy.harness.eventsOf("steer.updated").map((e) => e.status),
+        ["pending"],
+      );
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect("steers a continuation run that keeps working after its wake", () =>
     Effect.gen(function* () {
       const agy = yield* openRunningCommand(
@@ -2220,7 +2366,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       ).pipe(Layer.provide(database));
       const eventSink = EventSink.layer.pipe(Layer.provide(Layer.mergeAll(stores, database)));
       const git = GitVcsDriver.layer.pipe(
-        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "agy-steer-ingest-" })),
+        Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "agy-steer-ingest-" })),
         Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       );
       const instances = ProviderInstanceRegistry.layerEmpty;
@@ -3100,6 +3246,167 @@ describe("AntigravityAdapter executed model", () => {
 });
 
 describe("AntigravityAdapter runtime mode ceiling", () => {
+  it.effect("remembers the approved MCP tool on resume and respects forced review", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread-antigravity-mcp");
+      const instanceId = ProviderInstanceId.make("antigravity-mcp");
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const configure = (endpoint = "https://docs.example/mcp") =>
+        sessions.set({
+          threadId,
+          environmentId: EnvironmentId.make("env-test"),
+          providerInstanceId: instanceId,
+          providerSessionId: ProviderSessionId.make("provider-session-antigravity-test"),
+          endpoint: "http://127.0.0.1:3773/mcp",
+          authorizationHeader: "Bearer test",
+          browserToolsAvailable: false,
+          tools: {
+            servers: ["docs", "wiki", "docs_team"].map((name) => ({
+              name,
+              transport: {
+                type: "http" as const,
+                url: name === "docs" ? endpoint : `https://${name}.example/mcp`,
+                headers: [],
+              },
+            })),
+            disabledSkills: [],
+            fingerprint: endpoint,
+          },
+        });
+      yield* configure();
+      const finish = yield* Queue.unbounded<void>();
+      let sessionId = SESSION_ID;
+      const open = (...profileServers: string[]) =>
+        openAgyHarness({
+          threadId,
+          instanceId,
+          profileMcpNames: new Set(profileServers),
+          runtimeMode: "auto",
+          runtime: {
+            sessionId,
+            modes: { currentModeId: "auto", availableModes: [{ id: "auto", name: "Auto" }] },
+            onPrompt: () => Queue.take(finish).pipe(Effect.as(END_TURN)),
+          },
+        });
+      const first = yield* Scope.fork(yield* Effect.scope);
+      let agy = yield* open().pipe(Scope.provide(first));
+      let turn = yield* agy.thread.startTurn("search docs");
+      yield* turn.awaitStarted();
+      const endTurn = Effect.fn("endTurn")(function* () {
+        yield* Queue.offer(finish, undefined);
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      });
+      const request = (
+        toolCallId: string,
+        title: string,
+        rawInput = {},
+        description?: string,
+        trigger: string | null = "default_fallback",
+      ) => {
+        const autoReview = { mode: "auto", decision: "escalated", trigger: { type: trigger } };
+        return agy.controller().requestPermission({
+          sessionId,
+          ...(description === undefined ? {} : { description }),
+          ...(trigger === null ? {} : { _meta: { antigravity: { autoReview } } }),
+          toolCall: {
+            toolCallId,
+            title,
+            kind: title.startsWith("Run mcp_") ? "other" : "execute",
+            rawInput,
+          },
+          options: [
+            { optionId: "once", kind: "allow_once", name: "Allow" },
+            { optionId: "deny", kind: "reject_once", name: "Deny" },
+          ],
+        });
+      };
+      const answer = Effect.fn("answer")(function* (
+        id: string,
+        title: string,
+        rawInput: Record<string, unknown>,
+        decision: "accept" | "acceptForSession" | "decline",
+        rememberable: boolean,
+        description?: string,
+        trigger?: string | null,
+      ) {
+        const pending = yield* request(id, title, rawInput, description, trigger).pipe(
+          Effect.forkScoped,
+        );
+        const { turnItem } = yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) =>
+            e.turnItem.type === "approval_request" && e.turnItem.nativeItemRef?.nativeId === id,
+        );
+        if (turnItem.type !== "approval_request") return assert.fail("expected approval");
+        assert.equal(turnItem.reason, description?.trim());
+        if (rememberable) assert.equal(turnItem.requestKind, "permission");
+        assert.equal(
+          turnItem.options?.some((o) => o.decision === "acceptForSession"),
+          rememberable,
+        );
+        if (decision === "acceptForSession") assert.equal(turnItem.prompt, "docs/search");
+        yield* turn.respond({ requestId: turnItem.requestId, decision });
+        assert.deepEqual((yield* Fiber.join(pending)).outcome, {
+          outcome: "selected",
+          optionId: decision === "decline" ? "deny" : "once",
+        });
+      });
+      const docs = { ServerName: "docs", ToolName: "search" };
+      const query = { query: "staging", toolSummary: "Search the runbook" };
+      yield* answer("one", "MCP Tool search", { ...docs, Arguments: query }, "accept", true);
+      yield* answer("two", "Run mcp_docs_search?", query, "acceptForSession", true);
+      yield* endTurn();
+      yield* Scope.close(first, Exit.void);
+      agy = yield* open();
+      turn = yield* agy.thread.startTurn("search again");
+      yield* turn.awaitStarted();
+      for (const call of [
+        request("three", "MCP Tool search", docs),
+        request("four", "Run mcp_docs_search", { query: "another" }),
+      ]) {
+        assert.deepEqual((yield* call).outcome, { outcome: "selected", optionId: "once" });
+      }
+      yield* answer("write", "Run mcp_docs_write", {}, "decline", true, " Update the runbook ");
+      const wiki = { ...docs, ServerName: "wiki" };
+      yield* answer("wiki", "MCP Tool search", wiki, "decline", true);
+      for (const trigger of ["effective_grant", "force_ask_hook", null]) {
+        const id = trigger ?? "legacy";
+        yield* answer(id, "MCP Tool search", docs, "decline", false, undefined, trigger);
+      }
+      yield* answer("shell", "Run mcp_docs_search", { CommandLine: "pwd" }, "decline", false);
+      yield* answer("ambiguous", "Run mcp_docs_team_search", {}, "decline", false);
+      yield* answer("unknown", "Run mcp_missing_search", {}, "decline", false);
+      yield* answer("mismatch", "MCP Tool write", docs, "decline", false);
+      yield* endTurn();
+      turn = yield* agy.thread.startTurn("ask first", {
+        runtimePolicy: { approvalPolicy: "on-request" },
+      });
+      yield* turn.awaitStarted();
+      yield* answer("restricted", "MCP Tool search", docs, "decline", false);
+      yield* endTurn();
+      yield* configure("https://different.example/mcp");
+      turn = yield* agy.thread.startTurn("search the replacement server");
+      yield* turn.awaitStarted();
+      yield* answer("replacement", "MCP Tool search", docs, "decline", true);
+      yield* endTurn();
+      yield* configure();
+      agy = yield* open("docs", "wiki_team");
+      turn = yield* agy.thread.startTurn("use the profile servers");
+      yield* turn.awaitStarted();
+      yield* answer("profile-prefix", "Run mcp_wiki_team_search", {}, "decline", false);
+      yield* answer("profile-direct", "Run mcp_docs_search", {}, "decline", false);
+      yield* answer("unshadowed", "MCP Tool search", wiki, "decline", true);
+      yield* answer("profile-proxy", "MCP Tool search", docs, "decline", false);
+      yield* endTurn();
+      sessionId = "fresh-session";
+      agy = yield* open();
+      turn = yield* agy.thread.startTurn("fresh conversation");
+      yield* turn.awaitStarted();
+      yield* answer("fresh", "MCP Tool search", docs, "decline", true);
+      yield* endTurn();
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   const modesSetFor = Effect.fn("modesSetFor")(function* (
     pickedMode: string,
     modes: Pick<ProviderAdapter.ProviderAdapterRuntimePolicy, "runtimeMode" | "maxRuntimeMode">,
@@ -3134,6 +3441,59 @@ describe("AntigravityAdapter runtime mode ceiling", () => {
         "auto_edit",
         "default",
       ]);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("asks about T3 tools under Auto while the session lacks agy's own Auto", () =>
+    Effect.gen(function* () {
+      const t3ToolCall = Effect.fn("t3ToolCall")(function* (nativeAuto: boolean) {
+        const reply = yield* Deferred.make<EffectAcpSchema.RequestPermissionResponse>();
+        const modes = agyModes();
+        const agy = yield* openAgyHarness({
+          runtimeMode: "auto",
+          runtime: {
+            modes: nativeAuto
+              ? {
+                  ...modes,
+                  availableModes: [...modes.availableModes, { id: "auto", name: "Auto" }],
+                }
+              : modes,
+            onSetMode: () => Effect.succeed({}),
+            onPrompt: (_payload, _options, ctrl) =>
+              ctrl
+                .requestPermission({
+                  sessionId: SESSION_ID,
+                  toolCall: {
+                    toolCallId: "t3-call",
+                    title: "Run mcp_t3-code_t3_thread_list?",
+                    kind: "execute",
+                    status: "pending",
+                  },
+                  options: [
+                    { optionId: "allow", name: "Allow", kind: "allow_once" },
+                    { optionId: "deny", name: "Deny", kind: "reject_once" },
+                  ],
+                })
+                .pipe(
+                  Effect.flatMap((response) => Deferred.succeed(reply, response)),
+                  Effect.as(END_TURN),
+                ),
+          },
+        });
+        const turn = yield* agy.thread.startTurn("list threads");
+        const asked = yield* Effect.raceFirst(
+          turn.awaitRequest().pipe(Effect.as(true)),
+          Deferred.await(reply).pipe(Effect.as(false)),
+        );
+        if (asked) {
+          const request = yield* turn.awaitRequest();
+          yield* turn.respond({ requestId: request.id, decision: "decline" });
+        }
+        yield* turn.awaitTerminal();
+        return asked;
+      });
+      assert.isTrue(yield* t3ToolCall(false));
+      assert.isFalse(yield* t3ToolCall(true));
     }).pipe(Effect.provide(layerSession)),
   );
 
@@ -3198,6 +3558,56 @@ describe("AntigravityAdapter runtime restart", () => {
       assert.equal((yield* agy.thread.turn("turn 3")).terminal.status, "completed");
       assert.deepEqual(activations, ["resume", "resume"]);
     }).pipe(Effect.provide(layerSession)),
+  );
+
+  // regression: #58175 remembered Auto must not approve T3 tools for a session without agy's Auto
+  it.effect.each([
+    { offered: ["default", "auto"], optionId: "allow" },
+    { offered: ["default"], optionId: "reject" },
+  ])(
+    "answers a T3 tool request in Auto with $optionId when the resumed session offers $offered",
+    ({ offered, optionId }) =>
+      Effect.gen(function* () {
+        const modesOffering = (ids: ReadonlyArray<string>) => ({
+          currentModeId: "default",
+          availableModes: ids.map((id) => ({ id, name: id })),
+        });
+        let outcome: EffectAcpSchema.RequestPermissionResponse["outcome"] | undefined;
+        const agy = yield* openAgyHarness({
+          runtimeMode: "auto",
+          runtime: (index) => ({
+            modes: modesOffering(index === 0 ? ["default", "auto"] : offered),
+            onPrompt: Effect.fn("resumedAuto.onPrompt")(function* (_payload, _options, ctrl) {
+              if (index === 0) return END_TURN;
+              const reply = yield* ctrl.requestPermission({
+                sessionId: SESSION_ID,
+                toolCall: {
+                  toolCallId: "call_thread_list",
+                  title: "Run mcp_t3-code_t3_thread_list?",
+                  kind: "execute",
+                  status: "pending",
+                },
+                options: [
+                  { optionId: "allow", name: "Allow", kind: "allow_once" },
+                  { optionId: "reject", name: "Reject", kind: "reject_once" },
+                ],
+              });
+              outcome = reply.outcome;
+              return END_TURN;
+            }),
+          }),
+        });
+        assert.equal((yield* agy.thread.turn("turn 1")).terminal.status, "completed");
+        yield* agy.controller().terminate(acpTransportError("agent exited"));
+        const turn = yield* agy.thread.startTurn("turn 2");
+        if (optionId === "reject") {
+          const request = yield* turn.awaitRequest();
+          yield* turn.respond({ requestId: request.id, decision: "decline" });
+        }
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.equal(agy.spawnCount(), 2);
+        assert.deepEqual(outcome, { outcome: "selected", optionId });
+      }).pipe(Effect.provide(layerSession)),
   );
 });
 

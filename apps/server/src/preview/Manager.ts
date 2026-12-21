@@ -66,6 +66,7 @@ export class PreviewManager extends Context.Service<
       handler: (snapshots: ReadonlyArray<PreviewSessionSnapshot>) => Effect.Effect<void>,
     ) => Effect.Effect<void, never, Scope.Scope>;
     readonly list: (input: PreviewListInput) => Effect.Effect<PreviewListResult>;
+    readonly showsAssetPath: (relativePath: string) => Effect.Effect<boolean>;
     readonly events: Stream.Stream<PreviewEvent>;
     readonly subscribeEvents: Effect.Effect<PubSub.Subscription<PreviewEvent>, never, Scope.Scope>;
   }
@@ -467,6 +468,18 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     },
   );
 
+  const showsAssetPath: PreviewManager["Service"]["showsAssetPath"] = Effect.fn(
+    "PreviewManager.showsAssetPath",
+  )(function* (relativePath) {
+    const state = yield* SynchronizedRef.get(stateRef);
+    for (const session of state.sessions.values()) {
+      const status = session.snapshot.navStatus;
+      if (status._tag === "Idle") continue;
+      if (status.url.includes(relativePath)) return true;
+    }
+    return false;
+  });
+
   const requestReveal: PreviewManager["Service"]["requestReveal"] = Effect.fn(
     "PreviewManager.requestReveal",
   )(function* (input) {
@@ -509,6 +522,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     close,
     registerBeforeClose,
     list,
+    showsAssetPath,
     events,
     subscribeEvents: PubSub.subscribe(eventsPubSub),
   });

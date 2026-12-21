@@ -111,6 +111,7 @@ export interface AgentCommandStopWatcher {
 const PORT_DISCOVERY_ENV = "T3CODE_PORT_DISCOVERY";
 
 const POLL_INTERVAL = Duration.seconds(3);
+const LISTENER_MIN_AGE_MS = Duration.toMillis(POLL_INTERVAL);
 const LSOF_TIMEOUT_MS = 5_000;
 // Node raises RLIMIT_NOFILE to the hard limit and children inherit it; macOS lsof closes every fd
 // up to that limit, so each run would make up to ~2M failed close() calls that auditd logs.
@@ -174,6 +175,10 @@ const UNOWNED: ServerOwner = { terminal: null, agent: null };
 
 const isOwned = (server: DiscoveredLocalServer): boolean =>
   server.terminal !== null || (server.agent ?? null) !== null;
+
+/** Keyed by thread, not pid, so a server that restarts on its port stays settled. */
+const settleKey = (server: DiscoveredLocalServer): string =>
+  `${server.terminal?.threadId ?? server.agent?.threadId}:${server.port}`;
 
 interface ProcessTableRow {
   readonly pid: number;
@@ -468,7 +473,10 @@ interface PsEnvironmentRow {
   readonly group: number;
   readonly threadId: ThreadId | null;
   readonly mcpServer: boolean;
+  readonly environmentHidden: boolean;
 }
+
+const ENVIRONMENT_ASSIGNMENT = /\s[A-Za-z_][A-Za-z0-9_]*=/;
 
 /**
  * Reads macOS `ps -E -o pid=,ppid=,pgid=,command=`, which appends each process's launch
@@ -480,15 +488,22 @@ const parsePsEnvironmentRows = (raw: string): ReadonlyMap<number, PsEnvironmentR
     const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s(.*)$/.exec(line);
     if (!match) continue;
     const value = AGENT_THREAD_ASSIGNMENT.exec(match[4]!)?.[1];
+    const isDevTools = DEVTOOLS_PORT_ARGUMENT.test(match[4]!);
     rows.set(Number(match[1]), {
       parent: Number(match[2]),
       group: Number(match[3]),
-      threadId: value && !DEVTOOLS_PORT_ARGUMENT.test(match[4]!) ? ThreadId.make(value) : null,
+      threadId: value && !isDevTools ? ThreadId.make(value) : null,
       mcpServer: AGENT_MCP_SERVER_ASSIGNMENT.test(match[4]!),
+      environmentHidden: !isDevTools && !ENVIRONMENT_ASSIGNMENT.test(match[4]!),
     });
   }
   return rows;
 };
+
+// A title rewrite (Next.js sets `next-server`) overwrites the memory `ps -E` reads, and the
+// environment goes with it; the nearest ancestor that still shows one has the same launch env.
+// An agent CLI or MCP server ancestor is skipped: its hidden child may be the agent's own tool.
+const HIDDEN_ENVIRONMENT_ANCESTORS = 3;
 
 const parsePsParents = (raw: string): ReadonlyMap<number, number> => {
   const parents = new Map<number, number>();
@@ -658,6 +673,8 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     retainCount: 0,
   });
   const webProbeCacheRef = yield* Ref.make<ReadonlyMap<string, WebProbeCacheEntry>>(new Map());
+  // The first successful read after idle shows existing listeners immediately.
+  const listenerFirstSeenRef = yield* Ref.make<ReadonlyMap<string, number> | null>(null);
   const scanSemaphore = yield* Semaphore.make(1);
   const lsofMissingRef = yield* Ref.make(false);
   const windowsProcessNamesRef = yield* Ref.make<
@@ -677,6 +694,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
   // only requests made before its socket snapshot. An exit during a scan needs another.
   let requestedAgentScan = 1;
   let completedAgentScan = 0;
+  let ancestorRetryScan = 0;
 
   const readAgentThreads = Effect.fn("PortDiscovery.readAgentThreads")(function* (
     pids: ReadonlyArray<number>,
@@ -725,10 +743,45 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
           timeout: Duration.millis(PS_TIMEOUT_MS),
           maxOutputBytes: PS_MAX_OUTPUT_BYTES,
         });
-      const rows = parsePsEnvironmentRows(
-        (yield* ps(["-E", "-ww", "-o", "pid=,ppid=,pgid=,command=", "-p", unread.join(",")]))
-          .stdout,
+      const readEnvironmentRows = (pids: ReadonlyArray<number>) =>
+        ps(["-E", "-ww", "-o", "pid=,ppid=,pgid=,command=", "-p", pids.join(",")]).pipe(
+          Effect.map((result) => parsePsEnvironmentRows(result.stdout)),
+        );
+      const rows = new Map(yield* readEnvironmentRows(unread));
+      const listenerCount = rows.size;
+      const helperGroups = new Map<number, number>();
+      let hidden = new Map(
+        [...rows].flatMap(([pid, row]) =>
+          row.environmentHidden && row.parent > 1 ? [[pid, row.parent] as const] : [],
+        ),
       );
+      for (let depth = 0; depth < HIDDEN_ENVIRONMENT_ANCESTORS && hidden.size > 0; depth += 1) {
+        const ancestors = yield* readEnvironmentRows([...new Set(hidden.values())]).pipe(
+          Effect.orElseSucceed(() => new Map<number, PsEnvironmentRow>()),
+        );
+        const next = new Map<number, number>();
+        for (const [pid, ancestorPid] of hidden) {
+          const ancestor = ancestors.get(ancestorPid);
+          if (ancestor === undefined) {
+            // Omit unresolved listeners so the next scan retries instead of caching a miss.
+            rows.delete(pid);
+            continue;
+          }
+          if (!ancestor.environmentHidden) {
+            if (
+              ancestor.threadId !== null &&
+              !ancestor.mcpServer &&
+              !isServerSpawnedChild(ancestor.parent, process.pid, launcherPid)
+            ) {
+              rows.set(pid, { ...rows.get(pid)!, threadId: ancestor.threadId });
+              if (ancestor.group !== ancestorPid) helperGroups.set(pid, ancestor.group);
+            }
+          } else if (ancestor.parent > 1) {
+            next.set(pid, ancestor.parent);
+          }
+        }
+        hidden = next;
+      }
       const readParents = (pids: ReadonlyArray<number>) =>
         pids.length === 0
           ? Effect.succeed(new Map<number, number>())
@@ -737,14 +790,25 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
               Effect.orElseSucceed(() => new Map<number, number>()),
             );
       const leaderParents = yield* readParents([
-        ...new Set(
-          [...rows.values()].flatMap(({ group, threadId }) =>
+        ...new Set([
+          ...[...rows.values()].flatMap(({ group, threadId }) =>
             threadId === null || rows.has(group) ? [] : [group],
           ),
-        ),
+          ...helperGroups.values(),
+        ]),
       ]);
       const leaderParent = (group: number) =>
         rows.get(group)?.parent ?? leaderParents.get(group) ?? null;
+      for (const [pid, group] of helperGroups) {
+        if (isServerSpawnedChild(leaderParent(group), process.pid, launcherPid)) {
+          rows.set(pid, { ...rows.get(pid)!, threadId: null });
+        }
+      }
+      // Retry once per scan request even after agent exit, without polling a missing parent forever.
+      if (rows.size < listenerCount && requestedAgentScan !== ancestorRetryScan) {
+        requestedAgentScan += 1;
+        ancestorRetryScan = requestedAgentScan;
+      }
       const starterPids = [
         ...new Set(
           [...rows].flatMap(([pid, { parent, group, threadId, mcpServer }]) =>
@@ -1051,12 +1115,12 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
   // binary ones such as Unity's test runner or Steam's IPC.
   // Idle polls omit this span; requested scans and uncached probes retain their own spans.
   const probeWebServers = Effect.fnUntraced(function* (
-    servers: ReadonlyArray<DiscoveredLocalServer>,
+    servers: ReadonlyArray<DiscoveredLocalServer> | null,
     configuredUrls: ReadonlyArray<string>,
   ) {
     const nowMillis = yield* Clock.currentTimeMillis;
     const cached = yield* Ref.get(webProbeCacheRef);
-    const groups = makeWebProbeGroups(servers, configuredUrls);
+    const groups = makeWebProbeGroups(servers ?? [], configuredUrls);
     const probed = yield* Effect.forEach(
       groups,
       (group) => {
@@ -1087,7 +1151,27 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
       if (probe.isWeb) configured.set(group.configuredKey, { ...group.server, url: group.url });
     }
     yield* Ref.set(webProbeCacheRef, nextCache);
-    return { discovered: servers.filter(isOwned), configured } satisfies WebProbeSnapshot;
+    let discovered = servers?.filter(isOwned) ?? [];
+    // A failed listener read cannot establish when listeners first appeared.
+    if (servers !== null) {
+      const known = yield* Ref.get(listenerFirstSeenRef);
+      const firstSeen = new Map(
+        discovered.map((server) => {
+          const key = settleKey(server);
+          return [
+            key,
+            known === null ? Number.NEGATIVE_INFINITY : (known.get(key) ?? completedAtMillis),
+          ] as const;
+        }),
+      );
+      yield* Ref.set(listenerFirstSeenRef, firstSeen);
+      discovered = discovered.filter(
+        (server) =>
+          completedAtMillis - (firstSeen.get(settleKey(server)) ?? completedAtMillis) >=
+          LISTENER_MIN_AGE_MS,
+      );
+    }
+    return { discovered, configured } satisfies WebProbeSnapshot;
   });
 
   // Query visible server process names via FFI, falling back to tasklist for inaccessible PIDs.
@@ -1172,7 +1256,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     const fromProc = yield* scanProcListeners(resolveOwners);
     if (fromProc !== null) return fromProc;
     const recoverLsofProbeFailure = recoverProcessProbeFailure("lsof");
-    if (yield* Ref.get(lsofMissingRef)) return emptyUnixScanResult();
+    if (yield* Ref.get(lsofMissingRef)) return null;
     const lsofResult = yield* processRunner
       .run({
         ...LSOF_PROBE,
@@ -1207,7 +1291,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     const withoutLsof = (yield* Ref.get(lsofMissingRef))
       ? yield* scanProcListeners(resolveOwners)
       : null;
-    return withoutLsof ?? emptyUnixScanResult();
+    return withoutLsof;
   });
 
   // Routine polling helpers share operation/probe spans instead of tracing every tick.
@@ -1247,12 +1331,10 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
           ProcessTimeoutError: recoverWindowsProbeFailure,
         }),
       );
-      return yield* withWindowsProcessNames(
-        yield* probeWebServers(listeners ?? [], configuredUrls),
-      );
+      return yield* withWindowsProcessNames(yield* probeWebServers(listeners, configuredUrls));
     }
-    const { listeners } = yield* scanUnixListeners(resolveOwners);
-    return yield* probeWebServers(listeners, configuredUrls);
+    const unix = yield* scanUnixListeners(resolveOwners);
+    return yield* probeWebServers(unix === null ? null : unix.listeners, configuredUrls);
   });
 
   const clearOwnerCaches = Effect.gen(function* () {
@@ -1292,7 +1374,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
                       ]),
                 ),
               )
-            : (yield* scanUnixListeners(resolveOwners)).owners;
+            : ((yield* scanUnixListeners(resolveOwners)) ?? emptyUnixScanResult()).owners;
         return [...owners.values()].some(
           (owner) =>
             owner.terminal === null && owner.agent != null && threadIds.has(owner.agent.threadId),
@@ -1366,6 +1448,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
       return [state.retainCount === 0, { ...state, retainCount: state.retainCount + 1 }];
     });
     if (wasIdle) {
+      yield* scanSemaphore.withPermits(1)(Ref.set(listenerFirstSeenRef, null));
       yield* pollTick();
     }
   });
@@ -1377,7 +1460,12 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
       return [retainCount === 0, { ...state, retainCount }];
     });
     if (!idle) return;
-    yield* scanSemaphore.withPermits(1)(clearOwnerCaches);
+    yield* scanSemaphore.withPermits(1)(
+      Effect.gen(function* () {
+        yield* Ref.set(listenerFirstSeenRef, null);
+        yield* clearOwnerCaches;
+      }),
+    );
   });
 
   const retain: PortDiscovery["Service"]["retain"] = Effect.acquireRelease(

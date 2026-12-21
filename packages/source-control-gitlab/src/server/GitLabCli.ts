@@ -21,6 +21,7 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { parseGitRemoteHost } from "@t3tools/source-control-core/shared/definition";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
+import { makeKeyringCliProcess } from "@t3tools/source-control-core/server/keyringCliProcess";
 import {
   decodeGitLabMergeRequestJson,
   decodeGitLabMergeRequestListJson,
@@ -133,6 +134,13 @@ export class GitLabCliCommandError extends Schema.TaggedError<GitLabCliCommandEr
   { ...gitLabCliExecutionErrorContext, userFacingDetail: Schema.optional(Schema.String) },
 ) {
   get detail(): string {
+    const cause = this.cause;
+    if (isVcsProcessExitError(cause) && cause.failureKind === "not-found") {
+      return cause.detail;
+    }
+    if (isVcsProcessExitError(cause) && cause.detail.startsWith(GITLAB_API_DETAIL_PREFIX)) {
+      return `GitLab CLI command failed: ${cause.detail}`;
+    }
     return "GitLab CLI command failed.";
   }
 
@@ -314,6 +322,7 @@ export class GitLabCli extends Context.Service<
       /** Keeps sensitive payloads out of argv. */
       readonly stdin?: string;
       readonly maxOutputBytes?: number;
+      readonly onStdoutChunk?: (chunk: Uint8Array) => void;
     }) => Effect.Effect<SourceControlHost.SourceControlProcessOutput, GitLabCliError>;
 
     readonly listMergeRequests: (input: {
@@ -463,35 +472,77 @@ function parseRepositoryPath(repository: string): {
   return { namespacePath, projectPath };
 }
 
-function parseRepositoryLookup(repository: string): {
+interface RepositoryLookup {
   readonly host: string | null;
   readonly projectPath: string;
-} {
-  const trimmed = repository.trim();
-  if (!/^https?:\/\//i.test(trimmed)) return { host: null, projectPath: repository };
-  try {
-    const url = new URL(trimmed);
-    const projectPath = decodeURIComponent(url.pathname)
-      .replace(/\/-(?:\/.*)?$/, "")
-      .replace(/^\/+|\/+$/g, "")
-      .replace(/\.git$/, "");
-    return projectPath.length === 0
-      ? { host: null, projectPath: repository }
-      : { host: url.host, projectPath };
-  } catch {
-    return { host: null, projectPath: repository };
-  }
 }
 
-// glab prints a missing project or merge request as a bare 404, and an expired
+function cleanProjectPath(path: string): string {
+  return path
+    .replace(/\/-(?:\/.*)?$/, "")
+    .replace(/^\/+|\/+$/g, "")
+    .replace(/\.git$/, "");
+}
+
+/**
+ * The project a lookup names, and for scheme-less `host/namespace/project` also the reading with
+ * the first segment as a host. A group can share a host's name, so that reading is only a fallback.
+ */
+function parseRepositoryLookup(
+  repository: string,
+  defaultGitLabHost: string,
+): RepositoryLookup & { readonly onHost: RepositoryLookup | null } {
+  const trimmed = repository.trim();
+  const asTyped = { host: null, projectPath: repository, onHost: null };
+  if (/^(?:https?|ssh):\/\//i.test(trimmed)) {
+    try {
+      const url = new URL(trimmed);
+      const projectPath = cleanProjectPath(decodeURIComponent(url.pathname));
+      // An ssh:// port is the SSH server's, not the API's.
+      const host = url.protocol === "ssh:" ? url.hostname : url.host;
+      return projectPath.length === 0 ? asTyped : { host, projectPath, onHost: null };
+    } catch {
+      return asTyped;
+    }
+  }
+  const scp = /^(?:[^@/\s]+@)?(\[[^\]@/\s]+\]|[^:/\s[\]]+):(?!\/\/)(.+)$/.exec(trimmed);
+  if (scp) {
+    const projectPath = cleanProjectPath(scp[2]!);
+    return projectPath.length === 0
+      ? asTyped
+      : { host: scp[1]!.toLowerCase(), projectPath, onHost: null };
+  }
+  const projectPath = cleanProjectPath(trimmed);
+  if (projectPath.length === 0) return asTyped;
+  const [first = "", ...rest] = projectPath.split("/");
+  const host = first.toLowerCase();
+  const looksLikeHost = host.includes(".") || host === defaultGitLabHost;
+  return {
+    host: null,
+    projectPath,
+    onHost: rest.length > 1 && looksLikeHost ? { host, projectPath: rest.join("/") } : null,
+  };
+}
+
+// glab prints a missing project or merge request as `404 ... Not Found (HTTP 404)`, and an expired
 // OAuth login as an `invalid_grant` refresh failure without suggesting `glab auth login`.
+// A bare "404" is not enough: connection errors echo the request URL, which can contain those digits.
+const GITLAB_API_DETAIL_PREFIX = "GitLab returned ";
+// glab ends an API failure with `<status> {message: <GitLab's reply>}`, after the request URL.
+const GITLAB_API_MESSAGE = /\b([45]\d\d) \{message: (.{1,300}?)\}(?=\.?(?: |$))/;
+
+const glabFailureDetail = (stderr: string): string | null => {
+  const match = GITLAB_API_MESSAGE.exec(stderr.replace(/\s+/g, " ").trim());
+  return match === null ? null : `${GITLAB_API_DETAIL_PREFIX}${match[1]}: ${match[2]}`;
+};
+
 const classifyGlabFailure = (stderr: string): VcsProcessExitFailureKind | null => {
   const normalized = stderr.toLowerCase();
   if (normalized.includes("glab auth login") || normalized.includes("invalid_grant")) {
     return "authentication";
   }
 
-  if (normalized.includes("not found") || normalized.includes("404")) {
+  if (normalized.includes("not found") || normalized.includes("(http 404)")) {
     return "not-found";
   }
 
@@ -523,7 +574,7 @@ export const hostOf = (value: string) =>
 
 /** @public */
 export const make = Effect.gen(function* () {
-  const { process } = yield* SourceControlHost.SourceControlHost;
+  const process = yield* makeKeyringCliProcess;
   const fileSystem = yield* FileSystem.FileSystem;
   const environment = yield* HostProcess.Environment;
   const defaultGitLabHost = defaultHost(environment);
@@ -571,10 +622,12 @@ export const make = Effect.gen(function* () {
           ...(withholdToken ? WITHOUT_ENVIRONMENT_TOKEN : {}),
         },
         classifyFailure: classifyGlabFailure,
+        failureDetail: glabFailureDetail,
         notFoundDetail: "Merge request not found.",
         timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         ...(input.stdin === undefined ? {} : { stdin: input.stdin }),
         ...(input.maxOutputBytes === undefined ? {} : { maxOutputBytes: input.maxOutputBytes }),
+        ...(input.onStdoutChunk ? { onStdoutChunk: input.onStdoutChunk, outputMode: "error" } : {}),
       })
       .pipe(Effect.mapError(mapError));
   });
@@ -744,23 +797,29 @@ export const make = Effect.gen(function* () {
       );
     }),
     getRepositoryCloneUrls: Effect.fn("GitLabCli.getRepositoryCloneUrls")(function (input) {
-      const { host, projectPath } = parseRepositoryLookup(input.repository);
-      return execute({
-        cwd: input.cwd,
-        ...(host === null ? {} : { callerNamedHost: host }),
-        args: [
-          "api",
-          ...(host === null ? [] : ["--hostname", host]),
-          `projects/${encodeURIComponent(projectPath)}`,
-        ],
-      }).pipe(
+      const lookup = parseRepositoryLookup(input.repository, defaultGitLabHost);
+      const getProject = ({ host, projectPath }: RepositoryLookup) =>
+        execute({
+          cwd: input.cwd,
+          ...(host === null ? {} : { callerNamedHost: host }),
+          args: [
+            "api",
+            ...(host === null ? [] : ["--hostname", host]),
+            `projects/${encodeURIComponent(projectPath)}`,
+          ],
+        });
+      const isNotFound = (error: GitLabCliError) =>
+        error._tag === "GitLabCliCommandError" &&
+        isVcsProcessExitError(error.cause) &&
+        error.cause.failureKind === "not-found";
+      const { onHost } = lookup;
+      const project =
+        onHost === null
+          ? getProject(lookup)
+          : getProject(lookup).pipe(Effect.catchIf(isNotFound, () => getProject(onHost)));
+      return project.pipe(
         Effect.mapError((error) => {
-          if (
-            error._tag !== "GitLabCliCommandError" ||
-            !isVcsProcessExitError(error.cause) ||
-            error.cause.failureKind !== "not-found"
-          )
-            return error;
+          if (error._tag !== "GitLabCliCommandError" || !isNotFound(error)) return error;
           return new GitLabCliCommandError({
             ...error,
             cause: error.cause,

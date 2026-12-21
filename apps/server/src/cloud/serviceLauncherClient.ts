@@ -8,11 +8,14 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import packageJson from "../../package.json" with { type: "json" };
+import * as DatabaseMigrationProgress from "../persistence/DatabaseMigrationProgress.ts";
 import { boundServiceLog, SERVICE_LOG_CHECK_INTERVAL_MS } from "../serviceLauncher.ts";
 import { bootServiceUnitPath } from "./bootService.ts";
 import {
@@ -27,14 +30,16 @@ import {
 import {
   decodeServiceLauncherContext,
   decodeServiceLauncherParentMessage,
+  parseServiceState,
   SERVICE_LAUNCHER_CONTEXT_ENV,
+  SERVICE_STATE_FILE,
   SERVICE_UNIT_ENV,
   serviceUnitLogPathOf,
   type ServiceLauncherChildMessage,
   type ServiceLauncherParentMessage,
   type SupportedLauncherProtocol,
 } from "./serviceProtocol.ts";
-import { RESTORE_OOMD_WATCH_SCRIPT } from "./userManagerOom.ts";
+import { CLEAR_STALE_OOM_AVOID_SCRIPT, RESTORE_OOMD_WATCH_SCRIPT } from "./userManagerOom.ts";
 
 export class ServiceLauncherClientError extends Schema.TaggedError<ServiceLauncherClientError>()(
   "ServiceLauncherClientError",
@@ -383,20 +388,22 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
   const platform = yield* HostProcess.Platform;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   if (context?.protocol === 3) yield* Effect.forkScoped(capLegacyLauncherLog());
-  // The launcher that commits a remote update is the old one; its reload after commit
-  // keeps oomd's watch only if the policy is mirrored before it.
-  const keepOomdWatch =
+  // The launcher that commits a remote update is the old one; its reload after commit keeps
+  // oomd's watch only if the policy is mirrored before it, and loads a stale `avoid` unless cleared.
+  const runShell = (script: string) =>
+    spawner
+      .exitCode(
+        ChildProcess.make("/bin/sh", ["-c", script], {
+          env: environment,
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+        }),
+      )
+      .pipe(Effect.timeout("30 seconds"), Effect.ignore);
+  const prepareForLauncherReload =
     platform === "linux"
-      ? spawner
-          .exitCode(
-            ChildProcess.make("/bin/sh", ["-c", RESTORE_OOMD_WATCH_SCRIPT], {
-              env: environment,
-              stdin: "ignore",
-              stdout: "ignore",
-              stderr: "ignore",
-            }),
-          )
-          .pipe(Effect.timeout("30 seconds"), Effect.ignore)
+      ? Effect.andThen(runShell(CLEAR_STALE_OOM_AVOID_SCRIPT), runShell(RESTORE_OOMD_WATCH_SCRIPT))
       : Effect.void;
 
   const exchange = (
@@ -478,29 +485,41 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
   const prepareTrial = (input: { readonly baseDir: string }) =>
     pending !== undefined
       ? Effect.andThen(
-          keepOomdWatch,
+          prepareForLauncherReload,
           exchange(
             { type: "prepared", updateId: pending.id },
             (reply) => reply.type === "committed" && reply.updateId === pending.id,
           ).pipe(
-            Effect.flatMap((reply) =>
-              reply.type !== "committed"
-                ? Effect.die("service launcher returned an impossible prepared response")
-                : repointLaunchers({
-                    baseDir: input.baseDir,
-                    targetVersion: pending.targetVersion,
-                  }).pipe(
-                    Effect.provideService(FileSystem.FileSystem, fs),
-                    Effect.provideService(Path.Path, path),
-                    Effect.provideService(HostProcess.Environment, environment),
-                    Effect.provideService(HostProcess.Platform, platform),
-                    Effect.as({
-                      id: pending.id,
-                      fromVersion: pending.fromVersion,
-                      targetVersion: pending.targetVersion,
-                      status: "committed" as const,
-                    }),
+            // An older launcher may finish slow cleanup before it replies; its durable commit is the decision.
+            Effect.catchIf(
+              (error) => error.operation === "timeout",
+              (error) =>
+                fs.readFileString(path.join(input.baseDir, "runtime", SERVICE_STATE_FILE)).pipe(
+                  Effect.map(parseServiceState),
+                  Effect.orElseSucceed(() => undefined),
+                  Effect.flatMap((state) =>
+                    state?.update?.id === pending.id && state.update.status === "committed"
+                      ? Effect.void
+                      : Effect.fail(error),
                   ),
+                ),
+            ),
+            Effect.andThen(
+              repointLaunchers({
+                baseDir: input.baseDir,
+                targetVersion: pending.targetVersion,
+              }).pipe(
+                Effect.provideService(FileSystem.FileSystem, fs),
+                Effect.provideService(Path.Path, path),
+                Effect.provideService(HostProcess.Environment, environment),
+                Effect.provideService(HostProcess.Platform, platform),
+                Effect.as({
+                  id: pending.id,
+                  fromVersion: pending.fromVersion,
+                  targetVersion: pending.targetVersion,
+                  status: "committed" as const,
+                }),
+              ),
             ),
           ),
         )
@@ -513,5 +532,31 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
     prepareTrial,
   });
 });
+
+// Well inside the launcher's prepared deadline.
+const MIGRATING_REPORT_INTERVAL = "1 minute";
+
+/**
+ * The launcher restarts its prepared deadline on each report, so a long migration is not rolled
+ * back. Built before persistence, unlike the client, so it runs while migrations do.
+ */
+export const layerReportTrialMigrations = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const { host, context } = yield* resolveStartup();
+    const pending = context?.update?.status === "pending" ? context.update : undefined;
+    if (pending === undefined) return;
+    const migration = yield* DatabaseMigrationProgress.DatabaseMigrationProgress;
+    yield* Ref.get(migration.current).pipe(
+      Effect.flatMap((step) =>
+        step === null
+          ? Effect.void
+          : // A closed channel reaches the callback instead of throwing.
+            Effect.sync(() => host.send({ type: "migrating", updateId: pending.id }, () => {})),
+      ),
+      Effect.repeat(Schedule.spaced(MIGRATING_REPORT_INTERVAL)),
+      Effect.forkScoped,
+    );
+  }).pipe(Effect.ignore),
+);
 
 export const layer = Layer.effect(ServiceLauncherClient, make());

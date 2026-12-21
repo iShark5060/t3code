@@ -172,7 +172,13 @@ export const make = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;
 
   yield* fileSystem.makeDirectory(serverConfig.secretsDir, { recursive: true });
-  yield* fileSystem.chmod(serverConfig.secretsDir, 0o700).pipe(
+  // A read-only home (an agent sandbox) refuses chmod even when the mode is already private.
+  yield* fileSystem.stat(serverConfig.secretsDir).pipe(
+    Effect.flatMap((info) =>
+      (info.mode & 0o777) === 0o700
+        ? Effect.void
+        : fileSystem.chmod(serverConfig.secretsDir, 0o700),
+    ),
     Effect.mapError(
       (cause) =>
         new SecretStoreSecureError({
@@ -234,18 +240,13 @@ export const make = Effect.gen(function* () {
           yield* fileSystem.rename(tempPath, secretPath);
           yield* fileSystem.chmod(secretPath, 0o600);
         }).pipe(
-          Effect.catch((cause) =>
-            fileSystem.remove(tempPath).pipe(
-              Effect.ignore,
-              Effect.flatMap(() =>
-                Effect.fail(
-                  new SecretStorePersistError({
-                    resource: `secret ${name}`,
-                    cause,
-                  }),
-                ),
-              ),
-            ),
+          Effect.ensuring(fileSystem.remove(tempPath, { force: true }).pipe(Effect.ignore)),
+          Effect.mapError(
+            (cause) =>
+              new SecretStorePersistError({
+                resource: `secret ${name}`,
+                cause,
+              }),
           ),
         );
       }),

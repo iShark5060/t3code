@@ -580,7 +580,10 @@ interface ImageSourceNode {
 /**
  * Collect the fallback and every theme variant so images are available to all viewers.
  */
-export function chatMarkdownImageSources(markdown: string): Array<string> {
+export function chatMarkdownImageSources(
+  markdown: string,
+  { overIndentedListItemsAsCode = false } = {},
+): Array<string> {
   // Every image starts as `![` or raw HTML; no plugin in this pipeline synthesizes one.
   if (!markdown.includes("!") && !markdown.includes("<")) return [];
   const sources: Array<string> = [];
@@ -601,7 +604,9 @@ export function chatMarkdownImageSources(markdown: string): Array<string> {
     node.children?.forEach(visit);
   };
   const processor = (imageSourceProcessor ??= createImageSourceProcessor());
-  visit(processor.runSync(processor.parse(markdown)) as ImageSourceNode);
+  // The list indentation normalizer only runs when it is given the source text.
+  const file = overIndentedListItemsAsCode ? undefined : markdown;
+  visit(processor.runSync(processor.parse(markdown), file) as ImageSourceNode);
   return sources;
 }
 

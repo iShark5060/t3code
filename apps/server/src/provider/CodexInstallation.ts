@@ -443,6 +443,8 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
   // Native Codex needs its adjacent host; launchers resolve their own payloads.
   const localKind = Effect.fn("CodexInstallation.localKind")(
     function* (realExecutablePath: string) {
+      // cmd.exe re-parses a batch shim's %*, which breaks the quoted -c overrides managed launches pass.
+      if (platform === "win32" && /\.(?:cmd|bat)$/iu.test(realExecutablePath)) return null;
       if (yield* isLauncherExecutable({ realExecutablePath, platform, fs, path })) {
         return "launcher";
       }
@@ -765,10 +767,27 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
         }),
         { flag: "wx", mode: 0o600 },
       );
-      // Windows Defender or process rundown may retain codex.exe handles briefly after --version exits.
+      // Windows can hold codex.exe open for several seconds after --version exits.
       const renameRuntime = fs.rename(runtime, destination);
       yield* platform === "win32"
-        ? renameRuntime.pipe(Effect.retry({ times: 10, schedule: Schedule.spaced("100 millis") }))
+        ? renameRuntime.pipe(
+            Effect.retry({
+              times: 32,
+              schedule: Schedule.min([
+                Schedule.exponential("100 millis"),
+                Schedule.spaced("1 second"),
+              ]),
+              while: (error) =>
+                error.reason._tag === "PermissionDenied" || error.reason._tag === "Busy",
+            }),
+            Effect.mapError((error) =>
+              installationError(
+                "install",
+                `Windows could not move the verified Codex runtime into place (${error.reason._tag}). Check for locked files and directory permissions, then retry.`,
+                error,
+              ),
+            ),
+          )
         : renameRuntime;
       yield* activate();
     },

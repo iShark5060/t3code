@@ -84,13 +84,18 @@ import {
   mergeProviderInstanceEnvironment,
   withVendorCliInstallPath,
 } from "@t3tools/provider-core/server/instanceEnvironment";
-import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
+import {
+  resolveCodexHomeLayout,
+  withCodexSqliteHome,
+} from "../provider/Drivers/CodexHomeLayout.ts";
 import { makeClaudeEnvironment } from "../provider/Drivers/ClaudeHome.ts";
 import type { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { increment, terminalSessionsTotal } from "../observability/Metrics.ts";
 import { expandHomeVariable } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { readGraphicalSessionEnv } from "../process/externalLauncher.ts";
 import * as WindowsProcessTable from "../process/windowsProcessTable.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClient.ts";
@@ -264,13 +269,16 @@ export class TerminalManager extends Context.Service<
     readonly clear: (input: TerminalClearInput) => Effect.Effect<void, TerminalError>;
 
     /** Omit terminalId to close all sessions for the thread. */
-    readonly close: (input: TerminalCloseInput) => Effect.Effect<void, TerminalError>;
+    readonly close: (
+      input: TerminalCloseInput & { readonly expectedPid?: number },
+    ) => Effect.Effect<void, TerminalError>;
 
     readonly closeOnSettle: (input: { readonly threadId: string }) => Effect.Effect<void>;
 
     readonly closeIdle: (input: {
       readonly threadId: string;
       readonly terminalId?: string;
+      readonly expectedPid?: number;
     }) => Effect.Effect<void>;
 
     readonly hasActiveSubprocess: (input: { readonly threadId: string }) => Effect.Effect<boolean>;
@@ -1216,7 +1224,6 @@ export class BoundedTerminalHistory {
   private lastCodeUnit: number | undefined;
   // The terminal parser's state at the first retained code unit, which is where a replay starts.
   private sequenceState = TERMINAL_SEQUENCE_GROUND;
-  private cachedValue: string | null = "";
   private generation = 0;
   private appendedLength = 0;
 
@@ -1229,7 +1236,6 @@ export class BoundedTerminalHistory {
   append(text: string): void {
     if (text.length === 0) return;
     this.appendedLength += text.length;
-    this.cachedValue = null;
     if (this.maxBytes <= 0 || this.maxLines <= 0) {
       this.clear();
       if (this.maxBytes > 0 && text.endsWith("\n")) this.appendChunk("\n");
@@ -1292,7 +1298,6 @@ export class BoundedTerminalHistory {
     this.byteLength += byteLength;
     this.lineBreaks += lineBreaks;
     this.lastCodeUnit = data.charCodeAt(data.length - 1);
-    this.cachedValue = null;
   }
 
   private discardChunk(): void {
@@ -1382,7 +1387,6 @@ export class BoundedTerminalHistory {
     this.lineBreaks = 0;
     this.lastCodeUnit = undefined;
     this.sequenceState = TERMINAL_SEQUENCE_GROUND;
-    this.cachedValue = "";
   }
 
   persistenceUpdate(previous?: TerminalHistoryPersistenceCursor) {
@@ -1418,12 +1422,12 @@ export class BoundedTerminalHistory {
   }
 
   value(): string {
-    if (this.cachedValue !== null) return this.cachedValue;
-    this.cachedValue = this.chunks
-      .slice(this.start)
-      .map((chunk) => chunk!.data)
-      .join("");
-    return this.cachedValue;
+    if (this.start >= this.chunks.length) return "";
+    const parts: string[] = [];
+    for (let index = this.start; index < this.chunks.length; index += 1) {
+      parts.push(this.chunks[index]!.data);
+    }
+    return parts.join("");
   }
 }
 
@@ -1447,6 +1451,38 @@ function neutralizeInheritedHistory(history: string, maxLines: number, maxBytes:
     Math.max(0, maxBytes - resetBytes),
   ).value();
   if (!history.includes("\u001b")) return history;
+  // OSC 133 identifies prompt text. Keep the tail unless the final markers prove
+  // the shell is idle; substring matches can mistake a draft for an old command prefix.
+  const shellMarkers = Array.from(
+    history.matchAll(/\u001b\]133;([ABCDI])(?:;[^\u0007\u001b]*)?(?:\u0007|\u001b\\)/gu),
+    (match) => ({
+      kind: match[1],
+      start: match.index ?? 0,
+      end: (match.index ?? 0) + match[0].length,
+    }),
+  );
+  const promptEnd = shellMarkers.at(-1);
+  const promptStart = shellMarkers.at(-2);
+  if (
+    (promptEnd?.kind === "B" || promptEnd?.kind === "I") &&
+    promptStart?.kind === "A" &&
+    /^(?:\s|\u001b\[[0-?]*[ -/]*[@-~]|\u001b[@-Z\\-_])*$/u.test(history.slice(promptEnd.end))
+  ) {
+    history = history.slice(0, promptStart.start) + history.slice(promptEnd.end);
+  } else if (shellMarkers.length === 0) {
+    // Bash without shell integration has no prompt markers. Its common `$ ` prompt
+    // remains recognizable at the end of a repeated readline tail, unlike drafts.
+    const lineEditorStart = history.lastIndexOf("\u001b[?2004h");
+    const idleTail = history.slice(lineEditorStart);
+    if (
+      lineEditorStart >= 0 &&
+      /(?:\$|#) (?:\u001b\[[0-9;]*m)*$/u.test(idleTail) &&
+      !/\u001b\[\?2004l/u.test(idleTail) &&
+      history.indexOf(idleTail) < lineEditorStart
+    ) {
+      history = history.slice(0, lineEditorStart);
+    }
+  }
   // An unconditional 1049 reset restores a stale saved cursor on the main
   // screen. The exit must match the inherited screen's cursor-save behavior.
   let alternateScreen: number | undefined;
@@ -1998,8 +2034,18 @@ function createTerminalSpawnEnv(
   if (platform === "darwin" && !spawnEnv.LC_ALL && !spawnEnv.LC_CTYPE && !spawnEnv.LANG) {
     spawnEnv.LC_CTYPE = "en_US.UTF-8";
   }
-  if (!spawnEnv.COLORTERM && runtimeEnv?.COLORTERM === undefined) {
-    spawnEnv.COLORTERM = "truecolor";
+  const findEnvKey = (env: object, key: string) =>
+    platform === "win32"
+      ? Object.keys(env).find((candidate) => candidate.toUpperCase() === key)
+      : key in env
+        ? key
+        : undefined;
+  const colortermKey = findEnvKey(spawnEnv, "COLORTERM") ?? "COLORTERM";
+  if (
+    !spawnEnv[colortermKey] &&
+    (!runtimeEnv || findEnvKey(runtimeEnv, "COLORTERM") === undefined)
+  ) {
+    spawnEnv[colortermKey] = "truecolor";
   }
   // fish 4.1+ can wait 10s at startup for a DA1 reply before a renderer can answer.
   // Skip the query unless the user or provider already chose `query-term` or `no-query-term`.
@@ -2103,11 +2149,25 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
     const config = decodeCodexSettings(instance.config ?? {});
     if (Option.isSome(config)) {
       vendorCli = config.value.setupMode !== "managed";
-      const layout = yield* resolveCodexHomeLayout(config.value).pipe(
-        Effect.provideService(Path.Path, input.path),
-      );
+      // The terminal overlays `resolved` on the host env; decide as the driver does, on both.
+      const effective = yield* mergeProviderInstanceEnvironment(instance.environment, {
+        ...(yield* HostProcess.Environment),
+        ...input.env,
+      });
+      const environmentHome = effective.CODEX_HOME?.trim();
+      const layout = yield* resolveCodexHomeLayout(
+        // Only a shadow needs the shared home; a direct terminal keeps an inherited CODEX_HOME as is.
+        !config.value.homePath.trim() && config.value.shadowHomePath.trim() && environmentHome
+          ? { ...config.value, homePath: environmentHome }
+          : config.value,
+      ).pipe(Effect.provideService(Path.Path, input.path));
+      const sqliteHome = withCodexSqliteHome(layout, effective).CODEX_SQLITE_HOME;
       if (layout.effectiveHomePath)
-        resolved = { ...resolved, CODEX_HOME: layout.effectiveHomePath };
+        resolved = {
+          ...resolved,
+          ...(sqliteHome !== effective.CODEX_SQLITE_HOME ? { CODEX_SQLITE_HOME: sqliteHome } : {}),
+          CODEX_HOME: layout.effectiveHomePath,
+        };
     }
   } else if (instance.driver === "claudeAgent") {
     vendorCli = true;
@@ -2206,6 +2266,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const resolveExecutable = yield* SpawnExecutableResolution;
   // Inherit the full environment minus createTerminalSpawnEnv's blocklist; allowlists silently drop user tooling variables.
   const baseEnv = options.env ?? process.env;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const shellResolver = options.shellResolver ?? (() => defaultShellResolver(platform, baseEnv));
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const resolveLaunchInputEnvironment = Effect.fn("terminal.resolveLaunchInputEnvironment")(
@@ -2305,6 +2366,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             .run({
               command: "stty",
               args: [platform === "linux" ? "-F" : "-f", process.device, "-a"],
+              // A detached stty leads its own session, so opening the PTY before node-pty's spawn
+              // helper does makes it the PTY's controlling terminal, and its exit hangs up the shell.
+              detached: false,
               timeout: CLOSE_IDLE_QUERY_TIMEOUT.posix,
               timeoutBehavior: "timedOutResult",
             })
@@ -2367,7 +2431,15 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const registerTerminalProcesses = options.registerTerminalProcesses ?? (() => Effect.void);
   const unregisterTerminal = options.unregisterTerminal ?? (() => Effect.void);
 
-  yield* fileSystem.makeDirectory(logsDir, { recursive: true }).pipe(Effect.orDie);
+  yield* fileSystem.makeDirectory(logsDir, { recursive: true, mode: 0o700 }).pipe(Effect.orDie);
+  // Terminal output can hold secrets; also restrict a folder an older version created.
+  yield* fileSystem
+    .chmod(logsDir, 0o700)
+    .pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not restrict terminal history permissions.", { cause }),
+      ),
+    );
 
   const managerId = NodeCrypto.randomUUID();
   const deltaByteLimit = Math.min(historyByteLimit, DEFAULT_MAX_TERMINAL_BUFFER_BYTES);
@@ -2485,7 +2557,11 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   // A held line resolves `true` once written; input typed after a failed one is dropped with it.
   const heldLines = new WeakMap<
     PtyAdapter.PtyProcess,
-    { readonly written: Deferred.Deferred<boolean>; readonly cancel: Deferred.Deferred<void> }
+    {
+      readonly written: Deferred.Deferred<boolean>;
+      readonly cancel: Deferred.Deferred<void>;
+      cancelled?: boolean;
+    }
   >();
   // Output that keeps arriving would otherwise start a probe as soon as the last one ends.
   const rawInputProbeSpacing = "250 millis";
@@ -2910,6 +2986,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       yield* fileSystem
         .writeFileString(historyPath(threadId, terminalId), update.data, {
           flag: update.append ? "a" : "w",
+          mode: 0o600,
         })
         .pipe(
           historyWrites.withPermits(1),
@@ -3033,6 +3110,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             directory: logsDir,
             prefix: ".history-",
           });
+          yield* fileSystem.chmod(temporaryPath, 0o600);
           yield* fileSystem.writeFileString(temporaryPath, capped);
           yield* fileSystem.rename(temporaryPath, nextPath);
         }).pipe(
@@ -3530,8 +3608,14 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
               Effect.provideService(FileSystem.FileSystem, fileSystem),
               withShellPreparationTimeout,
             );
+            // Read per spawn: the desktop session can start after a boot-started server.
+            const sessionDisplayEnv = yield* readGraphicalSessionEnv().pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.provideService(HostProcess.Environment, baseEnv),
+              Effect.provideService(HostProcess.Platform, platform),
+            );
             const terminalEnv = createTerminalSpawnEnv(
-              baseEnv,
+              { ...sessionDisplayEnv, ...baseEnv },
               session.runtimeEnv,
               session.runtimeUnsetEnv,
               platform,
@@ -4683,11 +4767,21 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
     // A command can reach a new shell before its line editor reads raw. Only a line the kernel
     // would cut waits for that, so a startup prompt can still be answered.
+    let heldLine:
+      | {
+          readonly written: Deferred.Deferred<boolean>;
+          readonly cancel: Deferred.Deferred<void>;
+          cancelled?: boolean;
+        }
+      | undefined;
     if (!input.reply && canonicalLineBytes !== undefined) {
       // Input after a held line that has no Enter yet continues that line, so it keeps its place.
       let held = heldLines.get(process);
       // Ctrl+C or Ctrl+D cancels the held line and reaches the shell at once.
       if (held && /[\x03\x04]/.test(input.data)) {
+        if (heldLines.get(process) === held) heldLines.delete(process);
+        held.cancelled = true;
+        Deferred.doneUnsafe(held.written, Effect.succeed(false));
         Deferred.doneUnsafe(held.cancel, Effect.void);
         held = undefined;
       }
@@ -4709,6 +4803,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           /[\r\n]$/.test(input.data) && phase !== "start"
             ? undefined
             : { written: Deferred.makeUnsafe<boolean>(), cancel: Deferred.makeUnsafe<void>() };
+        heldLine = line;
         if (line) {
           heldLines.set(process, line);
           hold.release = (written) => {
@@ -4753,6 +4848,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         return yield* new TerminalProcessChangedError();
       }
       if (!activePastes.has(process)) break;
+    }
+    if (heldLine?.cancelled) {
+      return yield* writeError("Input cancelled before the shell was ready");
     }
     if (phase !== "start" || viewerId === undefined) {
       yield* writeData(input.data, input.binary);
@@ -4903,6 +5001,12 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       input.threadId,
       Effect.gen(function* () {
         if (input.terminalId) {
+          if (input.expectedPid !== undefined) {
+            const session = yield* getSession(input.threadId, input.terminalId);
+            if (Option.isNone(session) || session.value.pid !== input.expectedPid) {
+              return;
+            }
+          }
           yield* closeSession(input.threadId, input.terminalId, input.deleteHistory === true);
           return;
         }
@@ -4941,7 +5045,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           (session): session is TerminalSessionState & { pid: number } =>
             session.status === "running" &&
             Number.isInteger(session.pid) &&
-            (input.terminalId === undefined || session.terminalId === input.terminalId),
+            (input.terminalId === undefined || session.terminalId === input.terminalId) &&
+            (input.expectedPid === undefined || session.pid === input.expectedPid),
         );
         if (running.length === 0) return;
         const marks = new Map(

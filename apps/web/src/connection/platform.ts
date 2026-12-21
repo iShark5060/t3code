@@ -33,6 +33,7 @@ import {
   type EnvironmentId,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
 } from "@t3tools/contracts";
+import { isSshAuthFailure } from "@t3tools/shared/sshAuthFailure";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -207,10 +208,11 @@ function sshPreparationError(cause: unknown) {
       detail: message,
     });
   }
-  return new ConnectionTransientError({
-    reason: "remote-unavailable",
-    ...translatableDetail(msg`Could not prepare the SSH environment: ${{ message }}`),
-  });
+  const detail = translatableDetail(msg`Could not prepare the SSH environment: ${{ message }}`);
+  // A refused login cannot succeed without the user, and retrying it can lock the account.
+  return isSshAuthFailure(message)
+    ? new ConnectionBlockedError({ reason: "authentication", ...detail })
+    : new ConnectionTransientError({ reason: "remote-unavailable", ...detail });
 }
 
 // IPC keeps running after its waiter is interrupted. A retry can adopt only
@@ -226,17 +228,21 @@ const releaseSshTunnelClaim = (bridge: DesktopBridge, claim: string) =>
     catch: sshPreparationError,
   }).pipe(Effect.ignore({ log: "Warn" }));
 
-const sshSetupKey = (target: DesktopSshEnvironmentTarget, claimTunnel: boolean) =>
-  `${claimTunnel}:${sshTargetKey(target)}`;
+const sshSetupKey = (
+  target: DesktopSshEnvironmentTarget,
+  claimTunnel: boolean,
+  issuePairingToken: boolean,
+) => `${claimTunnel}:${issuePairingToken}:${sshTargetKey(target)}`;
 
 const ensureDesktopSshEnvironment = (
   bridge: DesktopBridge,
   target: DesktopSshEnvironmentTarget,
   claimTunnel: boolean,
+  issuePairingToken = true,
 ) =>
   Effect.tryPromise({
     try: (signal) => {
-      const key = sshSetupKey(target, claimTunnel);
+      const key = sshSetupKey(target, claimTunnel, issuePairingToken);
       const pending = pendingSshSetups.get(key);
       if (pending?.signal.aborted) {
         pending.signal = signal;
@@ -244,7 +250,7 @@ const ensureDesktopSshEnvironment = (
       }
       const setup = {
         promise: bridge.ensureSshEnvironment(target, {
-          issuePairingToken: true,
+          issuePairingToken,
           ...(claimTunnel ? { claimTunnel } : {}),
         }),
         signal,
@@ -364,10 +370,7 @@ export const prepareDesktopSshEnvironment = Effect.fn("web.connectionPlatform.ss
     const m = yield* Effect.promise(() => getMessages());
     const bearerToken = input.bearerToken;
     if (bearerToken !== undefined) {
-      const bootstrap = yield* Effect.tryPromise({
-        try: () => bridge.ensureSshEnvironment(input.target, { issuePairingToken: false }),
-        catch: sshPreparationError,
-      });
+      const bootstrap = yield* ensureDesktopSshEnvironment(bridge, input.target, false, false);
       // Check identity before sending saved credentials or pairing.
       const descriptor = yield* Effect.tryPromise({
         try: () => bridge.fetchSshEnvironmentDescriptor(bootstrap.httpBaseUrl),
@@ -500,8 +503,10 @@ const layerCapabilities = Layer.effectContext(
         if (bridge === undefined) {
           return;
         }
-        pendingSshSetups.delete(sshSetupKey(target, false));
-        pendingSshSetups.delete(sshSetupKey(target, true));
+        pendingSshSetups.delete(sshSetupKey(target, false, true));
+        pendingSshSetups.delete(sshSetupKey(target, true, true));
+        pendingSshSetups.delete(sshSetupKey(target, false, false));
+        pendingSshSetups.delete(sshSetupKey(target, true, false));
         yield* Effect.tryPromise({
           try: () => bridge.disconnectSshEnvironment(target),
           catch: (cause) =>

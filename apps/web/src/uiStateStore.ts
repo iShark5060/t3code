@@ -5,6 +5,7 @@ import { create } from "zustand";
 import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
 
 export const PERSISTED_STATE_KEY = "t3code:ui-state:v1";
+const SIDEBAR_PROJECT_SCOPE_KEY = "t3code:sidebar-project-scope";
 const isEnvironmentId = Schema.is(EnvironmentId);
 const LEGACY_PERSISTED_STATE_KEYS = [
   "t3code:renderer-state:v8",
@@ -71,6 +72,27 @@ let legacyKeysCleanedUp = false;
 
 export function legacyProjectCwdPreferenceKey(cwd: string): string {
   return `${LEGACY_PROJECT_CWD_PREFERENCE_PREFIX}${normalizeProjectPathForComparison(cwd)}`;
+}
+
+function readTabSidebarProjectScopeKeys(persisted: string[]): string[] {
+  if (typeof window === "undefined") return persisted;
+  try {
+    const raw = window.sessionStorage.getItem(SIDEBAR_PROJECT_SCOPE_KEY);
+    return raw === null ? persisted : sanitizeStringArray(JSON.parse(raw));
+  } catch {
+    return persisted;
+  }
+}
+
+function persistTabSidebarProjectScopeKeys(keys: readonly string[]): string[] {
+  if (typeof window !== "undefined") {
+    try {
+      window.sessionStorage.setItem(SIDEBAR_PROJECT_SCOPE_KEY, JSON.stringify(keys));
+    } catch {
+      // The tab still keeps the in-memory filter.
+    }
+  }
+  return [...keys];
 }
 
 function sanitizeStringArray(value: unknown): string[] {
@@ -148,8 +170,8 @@ export function parsePersistedState(parsed: PersistedUiState): UiState {
     sidebarExcludedEnvironmentIds: sanitizeStringArray(parsed.sidebarExcludedEnvironmentIds).filter(
       isEnvironmentId,
     ),
-    sidebarProjectScopeKeys: sanitizeStringArray(
-      parsed.sidebarProjectScopeKeys ?? [parsed.sidebarProjectScopeKey],
+    sidebarProjectScopeKeys: readTabSidebarProjectScopeKeys(
+      sanitizeStringArray(parsed.sidebarProjectScopeKeys ?? [parsed.sidebarProjectScopeKey]),
     ),
     pullRequestMergeMethod: isPullRequestMergeMethod(parsed.pullRequestMergeMethod)
       ? parsed.pullRequestMergeMethod
@@ -199,7 +221,7 @@ export function persistState(state: UiState): boolean {
         projectOrder: state.projectOrder,
         threadLastVisitedAtById: state.threadLastVisitedAtById,
         defaultAdvertisedEndpointKey: state.defaultAdvertisedEndpointKey,
-        sidebarProjectScopeKeys: state.sidebarProjectScopeKeys,
+        sidebarProjectScopeKeys: persistTabSidebarProjectScopeKeys(state.sidebarProjectScopeKeys),
         sidebarExcludedEnvironmentIds: state.sidebarExcludedEnvironmentIds,
         // Older clients read only this field.
         sidebarProjectScopeKey:

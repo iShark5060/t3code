@@ -238,9 +238,14 @@ function wrapPosixCommand(command: string, sentinel: string): string {
   return lines.join("\r ");
 }
 
+function quoteFish(value: string): string {
+  return `'${value.replace(/[\\']/g, "\\$&")}'`;
+}
+
 function wrapCommandForCompletion(
   command: string,
   shell: CompletionShell,
+  shellPath: string,
   sentinel: string,
 ): string {
   const body = command.replace(/\r?\n/g, "\r");
@@ -253,12 +258,21 @@ function wrapCommandForCompletion(
         // Parse the script at run time: a syntax error or a throw would otherwise drop the sentinel.
         // Only the script itself sees its `$?`: record it at the end of its last block, inside a named block's braces.
         // A native success leaves `$LASTEXITCODE` at 0 through a later cmdlet failure, so a zero code defers to `$?`.
-        "try { $__t3a = [scriptblock]::Create($__t3s).Ast; $__t3e = @($__t3a.EndBlock, $__t3a.ProcessBlock, $__t3a.BeginBlock) | Where-Object { $_ } | Select-Object -First 1; if ($__t3e) { $__t3s = $__t3s.Insert($__t3e.Extent.EndOffset - [int](-not $__t3e.Unnamed), [char]13 + '$global:__t3ok = $?' + [char]13) }; & ([scriptblock]::Create($__t3s)); $__t3c = if ($LASTEXITCODE) { $LASTEXITCODE } elseif ($false -eq $__t3ok) { 1 } else { 0 } } catch { $_ | Out-Host; $__t3c = 1 }",
+        // `exit` ends this shell, so a script with one that fits a Windows command line runs in a child.
+        "try { $__t3a = [scriptblock]::Create($__t3s).Ast; $__t3e = @($__t3a.EndBlock, $__t3a.ProcessBlock, $__t3a.BeginBlock) | Where-Object { $_ } | Select-Object -First 1; if ($__t3e) { $__t3s = $__t3s.Insert($__t3e.Extent.EndOffset - [int](-not $__t3e.Unnamed), [char]13 + '$global:__t3ok = $?' + [char]13) }; if ($__t3s.Length -lt 10000 -and $__t3a.Find({ $args[0] -is [System.Management.Automation.Language.ExitStatementAst] }, $true)) { & (Get-Process -Id $PID).Path -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('$global:LASTEXITCODE = $null; & ([scriptblock]::Create(''' + ($__t3s -replace '[''\\u2018-\\u201b]', '$0$0') + ''')); exit $(if ($LASTEXITCODE) { $LASTEXITCODE } elseif ($false -eq $global:__t3ok) { 1 } else { 0 })'))) } else { & ([scriptblock]::Create($__t3s)) }; $__t3c = if ($LASTEXITCODE) { $LASTEXITCODE } elseif ($false -eq $__t3ok) { 1 } else { 0 } } catch { $_ | Out-Host; $__t3c = 1 }",
         `Write-Host "${sentinel}$__t3c"`,
       ].join("; ");
     }
     case "fish":
-      return `begin\r${body}\rend; printf '\\n${sentinel}%s\\n' $status`;
+      // The closing line protects the sentinel from trailing comments, heredocs and scripts reading stdin.
+      // Interactive fish leaves a body that fails to parse in its editor, so it is parse-checked first (fish before
+      // 3.2 rejects unknown commands there). A failed check reads away the lines typed after it, so a retry finds an
+      // empty editor, then prints the error last so the setup output tail still shows it.
+      return [
+        "begin; if string match -qr '^(3\\.([2-9]|[1-9][0-9])|[4-9]|[1-9][0-9])\\.' -- $version",
+        `set -l e (printf '%s' ${quoteFish(body)} | ${quoteFish(shellPath)} --no-execute 2>&1); or begin; set -l s $status; for __t3i in (seq ${body.split("\r").length + 2}); read -l --prompt-str '' __t3l; end; printf '%s\\n' $e; printf '\\n${sentinel}%s\\n' $s; end`,
+        `end; end\rbegin\r${body}\rend; printf '\\n${sentinel}%s\\n' $status`,
+      ].join("; ");
     case "nushell": {
       const escaped = command.replace(/["\\\x00-\x1f]/g, (char) =>
         char === '"' || char === "\\" ? `\\${char}` : `\\u{${char.charCodeAt(0).toString(16)}}`,
@@ -629,6 +643,7 @@ export const make = Effect.gen(function* () {
         commandLine = wrapCommandForCompletion(
           script.command,
           completionShell,
+          shell,
           completionSentinel(completionToken),
         );
       }
@@ -693,26 +708,40 @@ export const make = Effect.gen(function* () {
       Effect.onInterrupt(() =>
         Fiber.interrupt(commandWriter).pipe(
           Effect.andThen(Effect.sync(() => readiness.unsubscribe())),
-          Effect.andThen(terminalManager.close({ threadId: input.threadId, terminalId })),
+          Effect.andThen(
+            shellPid === null
+              ? Effect.void
+              : terminalManager.close({
+                  threadId: input.threadId,
+                  terminalId,
+                  expectedPid: shellPid,
+                }),
+          ),
           Effect.ignore,
         ),
       ),
       Effect.tap(({ exitCode }) => {
-        if (exitCode !== 0) return Effect.void;
+        if (exitCode !== 0 || shellPid === null) return Effect.void;
         // Nothing closes a settle shell later, so a prompt hook still running (a git prompt)
         // must not fail an idle check and leave it holding the settled worktree.
         if (trigger === "settle") {
-          return terminalManager.close({ threadId: input.threadId, terminalId }).pipe(
-            Effect.catch((error) =>
-              Effect.logWarning("failed to close settle script terminal", {
-                ...errorContext,
-                terminalId,
-                error: error.message,
-              }),
-            ),
-          );
+          return terminalManager
+            .close({ threadId: input.threadId, terminalId, expectedPid: shellPid })
+            .pipe(
+              Effect.catch((error) =>
+                Effect.logWarning("failed to close settle script terminal", {
+                  ...errorContext,
+                  terminalId,
+                  error: error.message,
+                }),
+              ),
+            );
         }
-        return terminalManager.closeIdle({ threadId: input.threadId, terminalId });
+        return terminalManager.closeIdle({
+          threadId: input.threadId,
+          terminalId,
+          expectedPid: shellPid,
+        });
       }),
     );
 

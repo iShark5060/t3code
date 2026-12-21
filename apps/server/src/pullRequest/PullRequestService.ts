@@ -114,6 +114,7 @@ import * as PullRequestReadCache from "./PullRequestReadCache.ts";
 import * as PullRequestProviderRegistry from "./PullRequestProviderRegistry.ts";
 import * as ViewedFiles from "./pullRequestViewedFiles.ts";
 import { toChangeBreakdown } from "./pullRequestChangeBreakdown.ts";
+import type { AddressedProject } from "./pullRequestTarget.ts";
 
 export interface PullRequestMergeEvent extends PullRequestRef {
   readonly mergedAt: string;
@@ -292,7 +293,7 @@ export class PullRequestService extends Context.Service<
     /** The project as `servesProject` sees it: identity resolved, its forge refined. */
     readonly addressedProject: (
       projectId: ProjectId,
-    ) => Effect.Effect<OrchestrationProjectShell | undefined, PullRequestError>;
+    ) => Effect.Effect<AddressedProject | undefined, PullRequestError>;
     readonly threadComments: (
       input: PullRequestThreadCommentsInput,
       mode?: "conversation",
@@ -883,6 +884,32 @@ function httpRemoteHost(remoteUrl: string): string | null {
   }
 }
 
+/**
+ * Sends `host`'s provider calls to the port its checkout's HTTP remote names. The host stays
+ * portless, as saved links name it, but a CLI given it would call the default port.
+ */
+function servedAtRemotePort(
+  api: PullRequestProviderApi,
+  host: string,
+  remoteUrl: string,
+): PullRequestProviderApi {
+  const address = httpRemoteHost(remoteUrl);
+  if (address === null || !address.startsWith(`${host}:`)) return api;
+  const atAddress = (input: unknown) =>
+    typeof input === "object" && input !== null && "host" in input && input.host === host
+      ? { ...input, host: address }
+      : input;
+  return Object.fromEntries(
+    Object.entries(api).map(([name, value]) => [
+      name,
+      typeof value === "function"
+        ? (input: unknown, ...rest: ReadonlyArray<unknown>) =>
+            (value as (...args: ReadonlyArray<unknown>) => unknown)(atAddress(input), ...rest)
+        : value,
+    ]),
+  ) as unknown as PullRequestProviderApi;
+}
+
 /** Whether `expected` names `head`: the full SHA, or a hex prefix of at least 7 characters. */
 export const isHeadSha = (head: string, expected: string) => {
   const wanted = expected.toLowerCase();
@@ -1002,7 +1029,8 @@ const make = Effect.gen(function* () {
               : { ...recognized, kind: identity.provider },
           remoteName,
           remoteUrl,
-          ...(filter.host !== undefined && isSshRemoteUrl(remoteUrl)
+          ...(filter.host !== undefined &&
+          (isSshRemoteUrl(remoteUrl) || httpRemoteHost(remoteUrl) !== filter.host.toLowerCase())
             ? { requestedHost: filter.host }
             : {}),
         },
@@ -1076,12 +1104,32 @@ const make = Effect.gen(function* () {
     ).pipe(Effect.map((resolved) => new Map(resolved)));
   });
 
+  /** Which host kind serves `host`, as a remote on it would be refined; null when none claims it. */
+  const refineHostKind = (cwd: string, host: string, repository: string) => {
+    const remoteUrl = `https://${host}/${repository}`;
+    const recognized = sourceControlDefinitions.recognizeRemote(remoteUrl);
+    if (recognized === null) return Effect.succeed(null);
+    return sourceControlProviders
+      .resolveHandle({ cwd, context: { provider: recognized, remoteName: "origin", remoteUrl } })
+      .pipe(
+        Effect.map(({ context }) =>
+          context === null || context.provider.kind === "unknown" ? null : context.provider.kind,
+        ),
+        Effect.orElseSucceed(() => null),
+      );
+  };
+
   const listWorkspaceProjects = (
-    filter: Pick<PullRequestListInput, "projectId" | "projectIds" | "host">,
+    filter: Pick<PullRequestListInput, "projectId" | "projectIds" | "host" | "rootRepositoryOnly">,
   ): Effect.Effect<WorkspaceProjects, PullRequestError> =>
     Effect.flatMap(sharedProjectReads, (shared) => {
       if (shared === null || !shared.open) return readWorkspaceProjects(filter);
-      const key = JSON.stringify([filter.projectId, filter.projectIds, filter.host]);
+      const key = JSON.stringify([
+        filter.projectId,
+        filter.projectIds,
+        filter.host,
+        filter.rootRepositoryOnly === true,
+      ]);
       const existing = shared.reads.get(key);
       if (existing !== undefined) return existing;
       return Effect.cached(
@@ -1184,7 +1232,7 @@ const make = Effect.gen(function* () {
     ).pipe(Effect.map((credentialScope) => ({ ...project, credentialScope })));
 
   const readWorkspaceProjects = Effect.fn("PullRequestService.readWorkspaceProjects")(function* (
-    filter: Pick<PullRequestListInput, "projectId" | "projectIds" | "host">,
+    filter: Pick<PullRequestListInput, "projectId" | "projectIds" | "host" | "rootRepositoryOnly">,
   ): Effect.fn.Return<WorkspaceProjects, PullRequestError> {
     const topologyBefore = yield* projects.topologyRevision;
     syncTopologyRevision(topologyBefore);
@@ -1221,7 +1269,7 @@ const make = Effect.gen(function* () {
       withIdentities,
       (project) =>
         Effect.forEach(
-          project.trackedFolders ?? [],
+          filter.rootRepositoryOnly === true ? [] : (project.trackedFolders ?? []),
           (folder) =>
             repositoryIdentities.resolve(folder.path).pipe(
               Effect.orElseSucceed(() => null),
@@ -1303,7 +1351,11 @@ const make = Effect.gen(function* () {
       supported.push({
         cursorKey: key,
         project,
-        api: withRateLimitBackoff(api, host, rateLimits),
+        api: withRateLimitBackoff(
+          servedAtRemotePort(api, host, identity.locator.remoteUrl),
+          host,
+          rateLimits,
+        ),
         kind,
         repository,
         host,
@@ -1325,7 +1377,9 @@ const make = Effect.gen(function* () {
           : indexed.filter((repo) => repo.host.toLowerCase() === normalizedFilterHost);
       return sameIndexedRepos(expected, reposByProjectId.get(projectId) ?? []);
     };
-    if (filter.projectId === undefined && filter.projectIds === undefined) {
+    if (filter.rootRepositoryOnly === true) {
+      // A partial view of each project: it can neither fill the repository index nor contradict it.
+    } else if (filter.projectId === undefined && filter.projectIds === undefined) {
       if (filter.host === undefined) {
         if (topologyStable) {
           const observedAt = yield* Clock.currentTimeMillis;
@@ -1429,25 +1483,42 @@ const make = Effect.gen(function* () {
               onHost.find((candidate) => candidate.repositoryKey === null);
             if (route === undefined) {
               return Effect.gen(function* () {
-                const publicHost = sourceControlDefinitions.findByPublicHost(host);
-                const api = publicHost === undefined ? null : yield* registry.get(publicHost.kind);
-                if (publicHost !== undefined && api?.readsPublicHostWithoutCheckout) {
-                  const selected = yield* projects.getShell(ref.projectId).pipe(
-                    Effect.mapError(
-                      (cause) =>
-                        new PullRequestOperationError({
-                          operation: "resolveRepository",
-                          detail: "The selected project could not be read.",
-                          cause,
-                        }),
-                    ),
-                  );
+                const readSelected = projects.getShell(ref.projectId).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new PullRequestOperationError({
+                        operation: "resolveRepository",
+                        detail: "The selected project could not be read.",
+                        cause,
+                      }),
+                  ),
+                );
+                const definitionOwner =
+                  sourceControlDefinitions.findByPublicHost(host) ??
+                  sourceControlDefinitions.findByRepositoryKey(referenceKey);
+                let selected: Option.Option<OrchestrationProjectShell> | undefined;
+                let refinedKind: SourceControlProviderKind | null = null;
+                if (definitionOwner === undefined) {
+                  selected = yield* readSelected;
+                  if (Option.isSome(selected)) {
+                    refinedKind = yield* refineHostKind(
+                      selected.value.workspaceRoot,
+                      host,
+                      repository,
+                    );
+                  }
+                }
+                const publicKind =
+                  refinedKind ?? sourceControlDefinitions.findByPublicHost(host)?.kind;
+                const api = publicKind === undefined ? null : yield* registry.get(publicKind);
+                if (publicKind !== undefined && api?.readsPublicHostWithoutCheckout) {
+                  selected ??= yield* readSelected;
                   if (Option.isSome(selected)) {
                     return yield* withCredentialScope({
                       cursorKey: listCursorKey(host, repository),
                       project: selected.value,
                       api: withRateLimitBackoff(api, host, rateLimits),
-                      kind: publicHost.kind,
+                      kind: publicKind,
                       repository,
                       host,
                       remote: sourceControlDefinitions.repositoryKeyFromRemote(
@@ -1457,9 +1528,14 @@ const make = Effect.gen(function* () {
                     });
                   }
                 }
-                const owner =
-                  publicHost ?? sourceControlDefinitions.findByRepositoryKey(referenceKey);
-                const readable = owner === undefined ? null : yield* registry.get(owner.kind);
+                const ownerKind = refinedKind ?? definitionOwner?.kind;
+                if (ownerKind === undefined) {
+                  return yield* new PullRequestUnavailableError({
+                    reason: "repository-without-project",
+                    host,
+                  });
+                }
+                const readable = yield* registry.get(ownerKind);
                 if (
                   readable !== null &&
                   !readable.readsPublicHostWithoutCheckout &&
@@ -1519,13 +1595,27 @@ const make = Effect.gen(function* () {
     listWorkspaceProjects({ projectId }).pipe(
       Effect.map(({ projects, supported }) => {
         const root = projects.find((project) => project.id === projectId);
+        if (root === undefined) return undefined;
+        const refined = supported.flatMap(({ project, kind }) => {
+          const identity = project.repositoryIdentity;
+          if (identity == null) return [];
+          return [
+            {
+              project,
+              identity: identity.provider === kind ? identity : { ...identity, provider: kind },
+            },
+          ];
+        });
+        const trackedRepositories = refined
+          .filter((candidate) => candidate.project !== root)
+          .map((candidate) => candidate.identity);
         // One of several tracked repositories is no default for a pull request named by number.
-        const own = supported.find((candidate) => candidate.project === root);
-        if (own === undefined) return root;
-        const identity = own.project.repositoryIdentity;
-        return identity == null || identity.provider === own.kind
-          ? own.project
-          : { ...own.project, repositoryIdentity: { ...identity, provider: own.kind } };
+        const own = refined.find((candidate) => candidate.project === root);
+        return {
+          ...root,
+          ...(own === undefined ? {} : { repositoryIdentity: own.identity }),
+          ...(trackedRepositories.length === 0 ? {} : { trackedRepositories }),
+        };
       }),
     );
 
@@ -2427,6 +2517,7 @@ const make = Effect.gen(function* () {
             closedAt: changeRequest.closedAt,
             reviewers: changeRequest.reviewers,
             labels: changeRequest.labels,
+            ...(changeRequest.labelsIncomplete === true ? { labelsIncomplete: true } : {}),
             checks: changeRequest.checks.map(({ nativeId: _, ...check }) => check),
             mergeCapabilities: changeRequest.mergeCapabilities,
             viewerPermissions: changeRequest.viewerPermissions,
@@ -3858,6 +3949,7 @@ const make = Effect.gen(function* () {
         host,
         limit,
         query,
+        rootRepositoryOnly,
         cursorEntries,
       ] = JSON.parse(key) as [
         number,
@@ -3869,6 +3961,7 @@ const make = Effect.gen(function* () {
         string | null,
         number | null,
         string | null,
+        boolean,
         ReadonlyArray<[string, string]> | null,
       ];
       return listUncached({
@@ -3880,6 +3973,7 @@ const make = Effect.gen(function* () {
         ...(host === null ? {} : { host }),
         ...(limit === null ? {} : { limit }),
         ...(query === null ? {} : { query }),
+        ...(rootRepositoryOnly ? { rootRepositoryOnly } : {}),
         ...(cursorEntries === null ? {} : { cursors: Object.fromEntries(cursorEntries) }),
       } as PullRequestListInput);
     },
@@ -3915,6 +4009,7 @@ const make = Effect.gen(function* () {
       input.limit ?? null,
       // Hosts' search answers canonically equivalent text differently (GitHub: "café" vs NFD).
       input.query?.normalize("NFC") ?? null,
+      input.rootRepositoryOnly === true,
       input.cursors === undefined
         ? null
         : Object.entries(input.cursors).toSorted(([left], [right]) => left.localeCompare(right)),

@@ -306,7 +306,11 @@ export function AssistantCitationChip({
   }, [citation, commentOpen, sourceAnchor, unavailableSourceAnchor, view]);
   const popupAnchor = activeSourceAnchor
     ? {
-        contextElement: activeSourceAnchor.source,
+        // Cite can sit in the margin outside the clipped text column. Use the column itself
+        // so only its ancestors clip the click point and timeline scrolls still move the popup.
+        contextElement: activeSourceAnchor.clickedAt
+          ? (activeSourceAnchor.source.closest("[data-timeline-root]") ?? activeSourceAnchor.source)
+          : activeSourceAnchor.source,
         getBoundingClientRect: () => resolveCommentAnchorRect(activeSourceAnchor),
       }
     : undefined;
@@ -388,9 +392,9 @@ export function AssistantCitationChip({
               finalFocus={
                 commentEditor.onRestoreFocus
                   ? () => {
-                      const activeElement = document.activeElement;
+                      const activeElement = view.document.activeElement;
                       if (
-                        activeElement === document.body ||
+                        activeElement === view.document.body ||
                         (activeElement !== null && commentPopupRef.current?.contains(activeElement))
                       ) {
                         commentEditor.onRestoreFocus?.();

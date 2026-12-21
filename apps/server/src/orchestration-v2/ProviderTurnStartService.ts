@@ -1,8 +1,5 @@
 import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
-import {
-  classifyCodexManagedError,
-  isCodexRejectedAudioInput,
-} from "../provider/CodexManagedErrors.ts";
+import { isCodexRejectedHistory } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
@@ -103,7 +100,7 @@ import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2M
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import {
   ContextHandoffBackgroundWorkError,
-  knownProviderFailureMessage,
+  curatedProviderFailureMessage,
   makeProviderFailure,
 } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
@@ -296,6 +293,7 @@ function unsettledStoppedProviderTurn(
 }
 
 export const isProviderTurnStartError = Schema.is(ProviderTurnStartError);
+export const isThreadInUseError = Schema.is(ProviderAdapter.ProviderAdapterThreadInUseError);
 const isProviderAdapterProtocolError = Schema.is(ProviderAdapter.ProviderAdapterProtocolError);
 const isProviderAdapterTurnStartError = Schema.is(ProviderAdapter.ProviderAdapterTurnStartError);
 const isProviderAdapterOpenSessionError = Schema.is(
@@ -421,7 +419,7 @@ const START_GAVE_UP_MESSAGE =
 const startFailureMessage = (error: Error): string => {
   const nestedCause = "cause" in error ? error.cause : undefined;
   return (
-    knownProviderFailureMessage(error) ??
+    curatedProviderFailureMessage(error) ??
     (nestedCause instanceof Error
       ? nestedCause.message
       : typeof nestedCause === "string"
@@ -484,6 +482,7 @@ export const layer: Layer.Layer<
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const fileSystem = yield* FileSystem.FileSystem;
+    const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
     const path = yield* Path.Path;
     const projects = yield* ProjectStore.ProjectStoreV2;
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
@@ -671,6 +670,10 @@ export const layer: Layer.Layer<
         readonly itemProviderThreadId: OrchestrationV2ProviderThread["id"] | null;
         readonly item:
           | Pick<Extract<OrchestrationV2TurnItem, { type: "error" }>, "type" | "title" | "failure">
+          | Pick<
+              Extract<OrchestrationV2TurnItem, { type: "system_notice" }>,
+              "type" | "title" | "message"
+            >
           | Pick<
               Extract<OrchestrationV2TurnItem, { type: "compaction" }>,
               "type" | "title" | "driver" | "summary"
@@ -1160,6 +1163,9 @@ export const layer: Layer.Layer<
       }
       const manualResume =
         run.manualContinuationOfRunId !== undefined && attempt.reason !== "steering_restart";
+      // Keep the stored continuation prompt when the provider cannot resume after a limit.
+      const usageLimitContinuation =
+        run.usageLimitContinuationOfRunId !== undefined && attempt.reason !== "steering_restart";
       const resumeSource = manualResume
         ? unsentManualContinuationSource(run, projection)
         : undefined;
@@ -1562,11 +1568,15 @@ export const layer: Layer.Layer<
             .getThreadRecords(threadId, ["checkpoints"], { checkpointIds: [checkpointId] })
             .pipe(Effect.orElseSucceed(() => ({ checkpoints: [] }))),
       );
+      // The turn runs where the thread is now. The thread's scope follows its latest root run, which
+      // may be queued behind this one or predate a worktree switch; this run's checkpoints stay here.
+      const workspaceCwd = resolvedRuntimePolicy.cwd ?? checkpointScope.cwd;
+      const runCheckpointScope = { ...checkpointScope, cwd: workspaceCwd };
       // Opening a session does not prompt the provider, so the workspace is still unchanged.
       const baseline = yield* runExecution.forkBaseline({
         appThread: projection.thread,
         run,
-        checkpointScope,
+        checkpointScope: runCheckpointScope,
         sourceOrdinalWithinScope,
       });
       const brokenNativeThread = providerThread.status === "error";
@@ -1802,19 +1812,51 @@ export const layer: Layer.Layer<
       ) {
         const loaded = yield* Effect.result(load);
         if (loaded._tag === "Success") return loaded.success;
+        const inUse = loaded.failure._tag === "ProviderAdapterThreadInUseError";
         if (input.willRetry === true && !outcomeUnknown(loaded.failure)) {
+          if (inUse) {
+            const signal = "provider-thread-in-use";
+            const id = idAllocator.derive.runSignalTurnItem({ runId: run.id, signal });
+            if (!projection.turnItems.some((item) => item.id === id)) {
+              yield* writeBeforeStart({
+                run,
+                rootNode,
+                attempt,
+                turnItems: projection.turnItems,
+                signal,
+                status: "starting",
+                now: yield* DateTime.now,
+                providerInstanceId: run.providerInstanceId,
+                itemProviderThreadId: providerThread.id,
+                item: {
+                  type: "system_notice",
+                  title: "Waiting for the other client",
+                  message:
+                    "Close this conversation in the other app. T3 Code will retry automatically for about a minute. Choose Stop to cancel.",
+                },
+              });
+            }
+          }
           return yield* loaded.failure;
         }
         yield* settleStartFailure({
           signal: "provider-thread-load-failure",
-          title: "Provider turn failed to start",
+          title: inUse ? "Conversation still in use" : "Provider turn failed to start",
+          ...(inUse ? { code: "provider_thread_in_use" } : {}),
           error: loaded.failure,
         });
         return undefined;
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
-      const slashCommand = isSlashCommandMessage(providerMessage);
+      // Native controls (/compact, /goal, /logout) must lead the prompt even where skills need not.
+      const defersInlineContext = (candidate: typeof providerMessage) =>
+        isSlashCommandMessage(candidate) &&
+        (session.providerSession.capabilities.turns.runsSlashCommandsAnywhereInPrompt !== true ||
+          isProviderCommand(candidate));
+      const deferForCommand = defersInlineContext(providerMessage);
+      // If even the coverage note cannot fit, let the command run and keep history pending.
+      const deferIfOverBudget = !deferForCommand && isSlashCommandMessage(providerMessage);
       const goalDriver =
         session.driver === "codex" ||
         session.driver === "claudeAgent" ||
@@ -1847,7 +1889,7 @@ export const layer: Layer.Layer<
       const userText =
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
           ? promptText
-          : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
+          : `${promptText}\n\n${outputInstructions(run.outputSchema, run.ordinal)}`;
       // A scheduled side session can leave the last visible answer outside the conversation we resume.
       // An undelivered send stays in the retry handoff until a prompt reaches the provider.
       const earlierRuns = projection.runs.filter((source) => source.ordinal < followUp.ordinal);
@@ -2139,12 +2181,20 @@ export const layer: Layer.Layer<
       const prepareRetryHandoff = Effect.fn("ProviderTurnStartService.prepareRetryHandoff")(
         function* (context: ReturnType<typeof handoffContextForThread>) {
           const { missedRunIds, coveredItemIds, missedRuns, acceptedAttempts } = context;
-          const missedHistory =
+          const history =
             missedRunIds.size === 0
               ? []
               : (yield* projectionStore.getTurnStartHistory(input.threadId, [
                   ...missedRunIds,
                 ])).filter((item) => item.runId !== null && missedRunIds.has(item.runId));
+          const blocked = new Set(
+            history.flatMap((item) =>
+              item.type === "error" && item.failure.code === "provider_thread_in_use"
+                ? [item.runId]
+                : [],
+            ),
+          );
+          const missedHistory = history.filter((item) => !blocked.has(item.runId));
           const missedItems = missedHistory.filter(
             (item) => !coveredItemIds.has(item.id) && historicalMessage(item) !== null,
           );
@@ -2184,7 +2234,7 @@ export const layer: Layer.Layer<
             const source = runsById.get(attempt.runId);
             if (source === undefined) continue;
             const message = messagesById.get(source.userMessageId);
-            if (message !== undefined && isSlashCommandMessage(message)) continue;
+            if (message !== undefined && defersInlineContext(message)) continue;
             lastPromptOrdinal = Math.max(lastPromptOrdinal, source.ordinal);
           }
           const attachments = missedHistory.flatMap((item) =>
@@ -2429,6 +2479,7 @@ export const layer: Layer.Layer<
                   ? {}
                   : { providerTurnId: sourceProviderTurn.id }),
                 ...(sourceMessage === undefined ? {} : { message: sourceMessage }),
+                ...(projection.thread.lineage.sideChat === true ? { sideChat: true } : {}),
               }),
             );
             if (forked._tag === "Success") return forked.success;
@@ -2624,13 +2675,7 @@ export const layer: Layer.Layer<
             input.threadId,
             previous.id,
             previous.rootNodeId,
-          )).some(
-            (item) =>
-              item.failure.code === "invalid_encrypted_content" ||
-              classifyCodexManagedError(item.failure.message)?.code ===
-                "invalid_encrypted_content" ||
-              isCodexRejectedAudioInput(item.failure),
-          );
+          )).some((item) => isCodexRejectedHistory(item.failure));
         });
         const rejectedHistory = yield* readRejectedHistory;
         const failForPendingWork = loadFromProvider(
@@ -2741,7 +2786,8 @@ export const layer: Layer.Layer<
             handoffs: [...handoffs, ...resumedRetryHandoff.handoffs],
             providerThread: { ...resumed.success, id: providerThread.id },
             budget: context.budget,
-            deferInline: slashCommand,
+            deferInline: deferForCommand,
+            deferIfOverBudget,
             alreadyDeliveredItemIds: context.deliveredItemIds,
             persist: () => Effect.void,
           }).pipe(
@@ -2899,6 +2945,63 @@ export const layer: Layer.Layer<
         budget,
       } = handoffContext;
       const retryHandoff = resumedRetryHandoff ?? (yield* prepareRetryHandoff(handoffContext));
+      // A provider switch hands history over as text only, so files from a request another
+      // provider thread never answered (e.g. a voice note that hit a usage limit) ride on this
+      // prompt.
+      const unansweredRunIds = new Set(
+        effectiveHandoffs.flatMap((handoff) => {
+          if (
+            handoff.threadId !== projection.thread.id ||
+            handoff.toProviderThreadId !== providerThread.id
+          )
+            return [];
+          // Merge-back ranges number another thread's runs, so only this thread's provider
+          // threads count. The destination's own answers still end what is owed.
+          const covered = projection.runs.filter(
+            (source) =>
+              source.ordinal >= handoff.coveredRunOrdinals.from &&
+              source.ordinal <= handoff.coveredRunOrdinals.to &&
+              source.ordinal < run.ordinal &&
+              source.providerThreadId !== null &&
+              (source.providerThreadId === providerThread.id ||
+                handoff.fromProviderThreadIds.includes(source.providerThreadId)),
+          );
+          const lastAnswered = Math.max(
+            0,
+            ...covered
+              .filter(
+                (source) =>
+                  source.status === "completed" &&
+                  !slashCommandMessageIds.has(source.userMessageId),
+              )
+              .map((source) => source.ordinal),
+          );
+          return covered
+            .filter(
+              (source) =>
+                source.providerThreadId !== providerThread.id &&
+                (source.status === "failed" || source.status === "interrupted") &&
+                source.ordinal > lastAnswered,
+            )
+            .map((source) => source.id);
+        }),
+      );
+      const handedOffAttachments =
+        unansweredRunIds.size === 0
+          ? []
+          : (yield* projectionStore.getTurnStartHistory(input.threadId, [...unansweredRunIds]))
+              .filter(
+                (item) =>
+                  item.type === "user_message" &&
+                  item.runId !== null &&
+                  unansweredRunIds.has(item.runId),
+              )
+              .flatMap((item) => (item.type === "user_message" ? item.attachments : []));
+      const pendingAttachments = (retry: typeof retryHandoff) =>
+        [...retry.attachments, ...handedOffAttachments].filter(
+          (attachment, index, all) =>
+            all.findIndex((other) => other.id === attachment.id) === index,
+        );
       const sideChatHandoffForThread = (targetThread: OrchestrationV2ProviderThread) => {
         if (run.freshContext === true) return undefined;
         if (sideChatHandoff !== undefined) return sideChatHandoff;
@@ -2919,13 +3022,13 @@ export const layer: Layer.Layer<
       const carriesPendingContext =
         effectiveHandoffs.length > 0 ||
         retryHandoff.handoffs.length > 0 ||
-        retryHandoff.attachments.length > 0 ||
+        pendingAttachments(retryHandoff).length > 0 ||
         sideChatHandoffForThread(loadedProviderThread) !== undefined ||
         turnContext !== "" ||
         noteContinuation;
       // Pending context turns the resume into a prompted turn, which needs no native resume.
       if (
-        manualResume &&
+        (manualResume || usageLimitContinuation) &&
         unsentResumeMessage === undefined &&
         session.resumeTurn === undefined &&
         !carriesPendingContext
@@ -2965,6 +3068,7 @@ export const layer: Layer.Layer<
         ...(rewoundHandoff === undefined ? {} : { contextHandoffId: rewoundHandoff.id }),
         status: "running",
         startedAt: run.startedAt ?? now,
+        workspaceCwd,
       };
       const runningAttempt: OrchestrationV2RunAttempt = {
         ...attempt,
@@ -3171,9 +3275,11 @@ export const layer: Layer.Layer<
         function* (turnInput: Parameters<typeof session.startTurn>[0], compact = false) {
           const { providerThread: targetThread, retryHandoff } = deliveryTarget;
           const retryHandoffIds = new Set(retryHandoff.handoffs.map((handoff) => handoff.id));
+          const deferInline = compact || deferForCommand;
           const delivery = yield* deliverContextHandoffs({
             handoffs: [...effectiveHandoffs, ...retryHandoff.handoffs],
-            deferInline: compact || slashCommand,
+            deferInline,
+            deferIfOverBudget,
             providerThread: targetThread,
             runId: run.id,
             budget: deliveryTarget.budget,
@@ -3203,8 +3309,10 @@ export const layer: Layer.Layer<
           // A handoff an earlier session took goes back to pending until this session takes it.
           const redeliveredSideChatHandoff =
             activeSideChatHandoff?.delivery === undefined ? undefined : pendingSideChatHandoff;
+          // The parent digest keeps its slash commands unquoted, so it never rides with a command.
           const deferSideChatContext =
-            activeSideChatHandoff !== undefined && (compact || slashCommand);
+            activeSideChatHandoff !== undefined &&
+            (deferInline || isSlashCommandMessage(providerMessage));
           // Like history, the side chat context waits for a turn that sends a prompt.
           const sideChatContext =
             activeSideChatHandoff === undefined || deferSideChatContext
@@ -3226,19 +3334,18 @@ export const layer: Layer.Layer<
           const startInput = noteContinuation ? promptedInput : turnInput;
           const { resume: _resume, ...contextInput } = startInput;
           const { message: resumeMessage, resume: _resumeIntent, ...resumeInput } = startInput;
-          const missedAttachments =
-            compact || slashCommand
-              ? []
-              : retryHandoff.attachments.filter(
-                  (missed) =>
-                    !turnInput.message.attachments.some((current) => current.id === missed.id),
-                );
+          const missedAttachments = deferInline
+            ? []
+            : pendingAttachments(retryHandoff).filter(
+                (missed) =>
+                  !turnInput.message.attachments.some((current) => current.id === missed.id),
+              );
           // Like pending history, pending images need a prompt; native resume carries none.
           const prompted = context !== "" || missedAttachments.length > 0;
           // A resume that must be prompted still needs a request, or the agent has nothing to do.
           const requestText =
             turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
-          const text = slashCommand ? userText : withInlineContext(context, requestText);
+          const text = deferInline ? userText : withInlineContext(context, requestText);
           const operation =
             turnInput.resume && !prompted
               ? (session.resumeTurn?.({ ...resumeInput, messageId: resumeMessage.messageId }) ??
@@ -3460,7 +3567,7 @@ export const layer: Layer.Layer<
         session: deliverySession,
         run: runningRun,
         rootNode: runningRootNode,
-        checkpointScope,
+        checkpointScope: runCheckpointScope,
         providerThread: runningProviderThread,
         attempt: runningAttempt,
         attemptId: attempt.id,
@@ -3481,7 +3588,12 @@ export const layer: Layer.Layer<
           subagent.providerThreadId === null ? [] : [subagent.providerThreadId],
         ),
         providerTurnOrdinal: nextProviderTurnOrdinal(projection, providerThread.id, attempt.id),
-        resume: manualResume && unsentResumeMessage === undefined,
+        resume:
+          (manualResume ||
+            (usageLimitContinuation &&
+              session.resumeTurn !== undefined &&
+              session.canResumeTurnAfterUsageLimit?.(run.modelSelection) !== false)) &&
+          unsentResumeMessage === undefined,
         nativeThreadHasTurns:
           nativeInputRunIds.size > 0 ||
           (legacyInputRunIds.size > 0 &&
@@ -3580,16 +3692,25 @@ export const layer: Layer.Layer<
             ),
             Effect.map((started) => (started === CUT_TURN_SETTLED ? undefined : started)),
           );
+          const resolvedCwd = cwd === undefined ? undefined : path.resolve(cwd);
+          const sharedCheckoutRoot =
+            resolvedCwd !== undefined && thread.worktreePath === null
+              ? yield* gitWorkflow.repositoryRoot(resolvedCwd).pipe(
+                  Effect.orElseSucceed(() => null),
+                  Effect.flatMap((root) => {
+                    const target = root ?? resolvedCwd;
+                    return fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => target));
+                  }),
+                )
+              : undefined;
           const withLease =
-            cwd === undefined
+            resolvedCwd === undefined
               ? startSettled
               : withTurnStartReservation(
                   fileSystem,
                   path,
-                  path.resolve(cwd),
-                  thread.worktreePath === null
-                    ? startSettled
-                    : withTurnStartLease(path.resolve(thread.worktreePath), startSettled),
+                  resolvedCwd,
+                  withTurnStartLease(sharedCheckoutRoot ?? resolvedCwd, startSettled),
                 );
           // Keep the checkout's queue position across setup, without holding the git lease.
           let providerTurn = yield* withLease;

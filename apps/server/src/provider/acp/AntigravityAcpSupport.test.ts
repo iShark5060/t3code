@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ChildProcessSpawner } from "effect/process";
 import { describe, expect, it } from "@effect/vitest";
 import { ANTIGRAVITY_DEFAULT_MODEL, type ChatAttachment } from "@t3tools/contracts";
+import { encodeSpeechWav } from "@t3tools/shared/speech";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -149,15 +150,20 @@ describe("Antigravity Auto", () => {
     expect(antigravitySessionMode("auto", modeState)).toBe(expected);
   });
 
+  const sessionOffering = (...ids: ReadonlyArray<string>) => ({
+    modeState: { currentModeId: "default", availableModes: ids.map((id) => ({ id, name: id })) },
+  });
+  const autoSession = sessionOffering("default", "auto");
+
   it.each(["execute"] as const)("asks about the %s requests agy's Auto sends", (kind) => {
     const request = {
       sessionId: "session-1",
       toolCall: { toolCallId: "call-1", title: "Tool call", kind },
       options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
     } satisfies EffectAcpSchema.RequestPermissionRequest;
-    expect(antigravityPermissionDisposition({ runtimeMode: "auto", cwd: null }, request)).toBe(
-      "ask",
-    );
+    expect(
+      antigravityPermissionDisposition({ runtimeMode: "auto", cwd: null }, request, autoSession),
+    ).toBe("ask");
   });
 
   it.each([{ type: "readOnly" }, { type: "workspaceWrite", writableRoots: [] }])(
@@ -177,6 +183,7 @@ describe("Antigravity Auto", () => {
         antigravityPermissionDisposition(
           { runtimeMode: "auto", cwd: "/workspace", sandboxPolicy },
           request,
+          autoSession,
         ),
       ).toBe("deny");
     },
@@ -205,16 +212,27 @@ describe("Antigravity Auto", () => {
           Arguments: { name: "preview_status", arguments: {} },
         }),
       ]) {
-        expect(antigravityPermissionDisposition(policy, t3Call)).toBe("allow");
+        expect(antigravityPermissionDisposition(policy, t3Call, autoSession)).toBe("allow");
         expect(
-          antigravityPermissionDisposition({ ...policy, approvalPolicy: "on-request" }, t3Call),
+          antigravityPermissionDisposition(
+            { ...policy, approvalPolicy: "on-request" },
+            t3Call,
+            autoSession,
+          ),
         ).toBe("ask");
         expect(
           antigravityPermissionDisposition(
             { ...policy, sandboxPolicy: { type: "readOnly" } },
             t3Call,
+            autoSession,
           ),
         ).toBe("deny");
+        // Auto-accept edits never reaches agy, so only Auto depends on what the session offers.
+        for (const session of [sessionOffering("default"), { modeState: undefined }]) {
+          expect(antigravityPermissionDisposition(policy, t3Call, session)).toBe(
+            runtimeMode === "auto" ? "ask" : "allow",
+          );
+        }
       }
       for (const otherCall of [
         // Names no server, so another MCP server's tool of the same name looks identical.
@@ -244,10 +262,36 @@ describe("Antigravity Auto", () => {
         // call_mcp_tool is titled for the tool it calls.
         request("MCP Tool create_issue", { ServerName: "t3-code", ToolName: "delegate_task" }),
       ]) {
-        expect(antigravityPermissionDisposition(policy, otherCall)).toBe("ask");
+        expect(antigravityPermissionDisposition(policy, otherCall, autoSession)).toBe("ask");
       }
     },
   );
+
+  it("allows T3 read-only MCP tools in Supervised and still asks before writes", () => {
+    const policy = { runtimeMode: "approval-required" as const, cwd: "/workspace" };
+    const request = (
+      title: string,
+      rawInput?: Record<string, unknown>,
+    ): EffectAcpSchema.RequestPermissionRequest => ({
+      sessionId: "session-1",
+      toolCall: { toolCallId: "call-1", title, kind: "execute", rawInput },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+    });
+    expect(
+      antigravityPermissionDisposition(
+        policy,
+        request("Run mcp_t3-code_t3_thread_list?"),
+        autoSession,
+      ),
+    ).toBe("allow");
+    expect(
+      antigravityPermissionDisposition(
+        policy,
+        request("MCP Tool delegate_task", { ServerName: "t3-code", ToolName: "delegate_task" }),
+        autoSession,
+      ),
+    ).toBe("ask");
+  });
 });
 
 describe("applyAntigravityAcpModelSelection", () => {
@@ -361,6 +405,14 @@ const pdfAttachment = {
   sizeBytes: 1,
 } satisfies ChatAttachment;
 
+const voiceAttachment = {
+  type: "file",
+  id: "thread-00000000-0000-4000-8000-000000000004-wav",
+  name: "recording-1700000000000.wav",
+  mimeType: "audio/wav",
+  sizeBytes: 32_044,
+} satisfies ChatAttachment;
+
 const makeAttachmentFixture = Effect.fn("AntigravityAcpSupportTest.makeAttachmentFixture")(
   function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -458,6 +510,58 @@ it.layer(NodeServices.layer)("buildAntigravityPrompt", (it) => {
       });
 
       expect(prompt).toEqual([{ type: "text", text: "Inspect the pasted text only as needed." }]);
+    }),
+  );
+
+  it.effect("sends a smaller MP3 for composer voice recordings and preserves the WAV on disk", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeAttachmentFixture();
+      const samples = Float32Array.from({ length: 16_000 }, (_, i) =>
+        Math.sin((2 * Math.PI * 440 * i) / 16_000),
+      );
+      const wav = Buffer.from(encodeSpeechWav(samples));
+      const upload = yield* fixture.write(voiceAttachment, wav);
+      const prompt = yield* buildAntigravityPrompt({
+        input: "",
+        attachments: [voiceAttachment],
+        resolveAttachmentPath: fixture.resolve,
+        promptCapabilities: { audio: true },
+      });
+
+      expect(prompt).toHaveLength(1);
+      const audio = prompt[0];
+      if (audio?.type !== "audio") throw new Error("Expected an audio block.");
+      expect(audio.mimeType).toBe("audio/mpeg");
+      const mp3 = Buffer.from(audio.data, "base64");
+      expect(mp3.length).toBeGreaterThan(0);
+      expect(mp3[0]).toBe(0xff);
+      expect(mp3[1]! & 0xe0).toBe(0xe0);
+      expect(mp3.length).toBeLessThan(wav.length / 2);
+      expect(Buffer.from(yield* fixture.fs.readFile(upload.filePath))).toEqual(wav);
+    }),
+  );
+
+  it.effect("preserves non-voice WAVs and voice-named WAVs with a different sample rate", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeAttachmentFixture();
+      const sample = { ...voiceAttachment, id: "sample-wav", name: "sample.wav" };
+      const wav = Buffer.from(encodeSpeechWav(new Float32Array(16_000)));
+      const otherRate = Buffer.from(wav);
+      otherRate.writeUInt32LE(24_000, 24);
+      otherRate.writeUInt32LE(48_000, 28);
+      yield* fixture.write(sample, wav);
+      yield* fixture.write(voiceAttachment, otherRate);
+      const prompt = yield* buildAntigravityPrompt({
+        input: "",
+        attachments: [sample, voiceAttachment],
+        resolveAttachmentPath: fixture.resolve,
+        promptCapabilities: { audio: true },
+      });
+
+      expect(prompt).toEqual([
+        { type: "audio", data: wav.toString("base64"), mimeType: "audio/wav" },
+        { type: "audio", data: otherRate.toString("base64"), mimeType: "audio/wav" },
+      ]);
     }),
   );
 
@@ -641,6 +745,11 @@ describe("readAntigravityProfileMcpNames", () => {
       yield* addPlugin("on", { name: "on" });
       yield* addPlugin("shipoff", { name: "shipoff", disabled: true });
       yield* addPlugin("nomanifest");
+      yield* addPlugin("useroff", { name: "useroff" });
+      yield* fs.writeFileString(
+        path.join(profile, "config", "config.json"),
+        JSON.stringify({ plugins: { on: { enabled: null }, useroff: { enabled: false } } }),
+      );
 
       expect(yield* readAntigravityProfileMcpNames(profile)).toEqual(["on_srv"]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -691,6 +800,7 @@ describe("readAntigravityProfileMcpNames", () => {
           ["t3-code", "other"],
           ["t3-code", "other"],
         ]);
+        expect(runtime.profileMcpNames).toEqual(new Set(["echoes"]));
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 

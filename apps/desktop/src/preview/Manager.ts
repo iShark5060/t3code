@@ -9,6 +9,8 @@ import {
 } from "@t3tools/contracts";
 import type {
   DesktopPreviewAnnotationTheme,
+  DesktopPreviewAuthChallenge,
+  DesktopPreviewDialog,
   DesktopPreviewAnnotationVoiceConfig,
   DesktopPreviewAnnotationVoiceState,
   DesktopPreviewColorScheme,
@@ -94,10 +96,15 @@ import {
   START_PICK_CHANNEL,
   THUMB_PRESS_CHANNEL,
 } from "./GuestProtocol.ts";
+import { holdPageDialogs, type PageDialogHold } from "./PageDialogs.ts";
 import { isPreviewAnnotationPayload } from "./PickedElementPayload.ts";
 import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./FaviconCapture.ts";
 import { DEFAULT_RECORDING_INPUT_OPTIONS, type RecordingInputOptions } from "./RecordingInput.ts";
 import { holdBackgroundThrottlingOff } from "../window/backgroundThrottling.ts";
+
+// Every guest of a focused window reports focus; GuestInput handles guests without a focused frame.
+export const previewHoldsKeyboardFocus = (contents: Electron.WebContents): boolean =>
+  contents.isFocused() && contents.focusedFrame !== null;
 
 export type PreviewNavStatus =
   | { kind: "Idle" }
@@ -126,9 +133,26 @@ export interface PreviewTabState {
   capturing: boolean;
   viewerSize: { readonly width: number; readonly height: number } | null;
   favicon?: DesktopPreviewFavicon;
+  dialog?: DesktopPreviewDialog;
+  authChallenge?: DesktopPreviewAuthChallenge;
   serverTab?: { readonly threadId: string; readonly tabId: string };
   updatedAt: string;
 }
+
+type LoginCredentials = { readonly username: string; readonly password: string };
+
+/** Mirrors the server browser's sign-in prompt for the same challenge. */
+const authChallengeMessage = (
+  details: Electron.AuthenticationResponseDetails,
+  authInfo: Electron.AuthInfo,
+) => {
+  let origin = `${authInfo.host}:${authInfo.port}`;
+  if (!authInfo.isProxy) {
+    const parsed = URL.parse(details.url);
+    if (parsed) origin = parsed.origin;
+  }
+  return `${authInfo.isProxy ? "The proxy " : ""}${origin} asks you to sign in.${authInfo.realm ? ` It says: ${authInfo.realm}` : ""}`;
+};
 
 const ZOOM_LEVELS: ReadonlyArray<number> = [
   0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
@@ -644,6 +668,16 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const annotationSendEnabled = new Map<string, boolean>();
   const mainWindowRef = yield* Ref.make<Option.Option<BrowserWindow>>(Option.none());
   const tabsRef = yield* SynchronizedRef.make<ReadonlyMap<string, PreviewTabState>>(new Map());
+  const shownTabIds = new Set<string>();
+  const shownWaiters = new Map<string, Set<() => void>>();
+  const whenShown = (tabId: string) =>
+    shownTabIds.has(tabId)
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => {
+          const waiters = shownWaiters.get(tabId) ?? new Set();
+          waiters.add(resolve);
+          shownWaiters.set(tabId, waiters);
+        });
   const attachedRef = yield* Ref.make<ReadonlyMap<number, ManagedListeners>>(new Map());
   const listenersRef = yield* Ref.make<ReadonlySet<Listener>>(new Set());
   const pointerEventListenersRef = yield* Ref.make<ReadonlySet<PointerEventListener>>(new Set());
@@ -680,6 +714,17 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const tabLifecycleGenerations = new Map<string, number>();
   // A guest can fail its first load before registerWebview installs its tab listeners.
   const guestLoadFailures = new Map<number, PreviewAutomationLoadError>();
+  const dialogHolds = new Map<number, PageDialogHold>();
+  // Electron cancels an HTTP sign-in nobody claims, so a tab holds its challenge until answered.
+  const pendingLogins = new Map<
+    string,
+    {
+      readonly id: string;
+      readonly webContentsId: number;
+      readonly answer: (credentials: LoginCredentials | null) => void;
+    }
+  >();
+  let nextAuthChallengeId = 0;
 
   const attempt = <A>(errorContext: PreviewOperationContext, evaluate: () => A) =>
     Effect.try({
@@ -988,6 +1033,61 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const isTabAudioMuted = (tab: PreviewTabState) =>
     tab.audioMuted || (tab.serverTab !== undefined && !browserHost.isShown(tab.serverTab));
 
+  const setAuthChallenge = Effect.fn("PreviewManager.setAuthChallenge")(function* (
+    tabId: string,
+    challenge: DesktopPreviewAuthChallenge | undefined,
+  ) {
+    const updatedAt = yield* currentIso;
+    const next = yield* SynchronizedRef.modify(tabsRef, (tabs) => {
+      const current = tabs.get(tabId);
+      if (!current || current.authChallenge === challenge) {
+        return [Option.none<PreviewTabState>(), tabs] as const;
+      }
+      const { authChallenge: _authChallenge, ...rest } = current;
+      const state: PreviewTabState = {
+        ...rest,
+        ...(challenge === undefined ? {} : { authChallenge: challenge }),
+        updatedAt,
+      };
+      return [
+        Option.some(state),
+        replaceMap(tabs, (copy) => {
+          copy.set(tabId, state);
+        }),
+      ] as const;
+    });
+    if (Option.isSome(next)) yield* emitIfCurrent(tabId, next.value);
+    // Agents and streamed viewers see the sign-in through the server's dialog.
+    const serverTab = (yield* SynchronizedRef.get(tabsRef)).get(tabId)?.serverTab;
+    if (serverTab) browserHost.authChallenge(serverTab, challenge ?? null);
+  });
+
+  /** Answers the tab's pending sign-in; a stale `challengeId` is ignored. */
+  const settleLogin = (
+    tabId: string,
+    credentials: LoginCredentials | null,
+    match: { readonly challengeId?: string; readonly webContentsId?: number } = {},
+  ) =>
+    Effect.suspend(() => {
+      const login = pendingLogins.get(tabId);
+      if (
+        !login ||
+        (match.challengeId !== undefined && login.id !== match.challengeId) ||
+        (match.webContentsId !== undefined && login.webContentsId !== match.webContentsId)
+      ) {
+        return Effect.void;
+      }
+      pendingLogins.delete(tabId);
+      login.answer(credentials);
+      return setAuthChallenge(tabId, undefined);
+    });
+
+  const respondToAuth = (
+    tabId: string,
+    challengeId: string,
+    credentials: LoginCredentials | null,
+  ) => settleLogin(tabId, credentials, { challengeId });
+
   /** Read committed mute and current guest at call time so stale snapshots cannot roll back newer actions. */
   const assertTabAudioMuted = Effect.fn("PreviewManager.assertTabAudioMuted")(function* (
     tabId: string,
@@ -1149,7 +1249,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           const semaphore = yield* Semaphore.make(1);
           const scope = yield* Scope.fork(parentScope, "sequential");
           const wcDebugger = wc.debugger;
-          const consoleReleases = yield* Queue.sliding<void>(1);
+          const consoleReleases = yield* Queue.dropping<void>(1);
           // Console eviction leaves strong debugger handles; release the group because we keep only text.
           yield* Effect.forkIn(
             Effect.forever(
@@ -1165,13 +1265,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             ),
             scope,
           );
-          const handleDebuggerMessage = Effect.fnUntraced(function* (method: string) {
-            if (method === "Runtime.consoleAPICalled" || method === "Runtime.exceptionThrown") {
-              yield* Queue.offer(consoleReleases, undefined);
-            }
-          });
           const onMessage: BrowserControlSession["onMessage"] = (_event, method) => {
-            runFork(handleDebuggerMessage(method));
+            if (method === "Page.javascriptDialogClosed") dialogHolds.get(wc.id)?.closed();
+            if (method === "Runtime.consoleAPICalled" || method === "Runtime.exceptionThrown") {
+              Queue.offerUnsafe(consoleReleases, undefined);
+            }
           };
           const control: BrowserControlSession = {
             webContentsId: wc.id,
@@ -1354,7 +1452,31 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
     ) => {
       if (event.isMainFrame) leavingGuests.delete(wc.id);
-      if (event.isMainFrame && !event.isSameDocument) cancelFaviconCapture();
+      if (!event.isMainFrame || event.isSameDocument) return;
+      cancelFaviconCapture();
+      // A new navigation abandons the sign-in, as the server browser does.
+      runFork(settleLogin(tabId, null, { webContentsId: wc.id }));
+    };
+    const login = (
+      event: Electron.Event,
+      details: Electron.AuthenticationResponseDetails,
+      authInfo: Electron.AuthInfo,
+      callback: (username?: string, password?: string) => void,
+    ) => {
+      event.preventDefault();
+      const answer = (credentials: LoginCredentials | null) =>
+        credentials ? callback(credentials.username, credentials.password) : callback();
+      // Only one sign-in can be answered at a time.
+      if (pendingLogins.has(tabId)) {
+        answer(null);
+        return;
+      }
+      const challenge = {
+        id: String(++nextAuthChallengeId),
+        message: authChallengeMessage(details, authInfo),
+      };
+      pendingLogins.set(tabId, { id: challenge.id, webContentsId: wc.id, answer });
+      runFork(setAuthChallenge(tabId, challenge));
     };
     // Electron drops a blocked unload unless this prevents the default before it returns, so the
     // box is synchronous. Only for this window's own toolbar: a viewer or agent is asked by the server.
@@ -1654,8 +1776,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       );
     };
     // Every guest of a focused window reports focus; GuestInput handles guests without a focused frame.
-    const holdsKeyboardFocus = (contents: Electron.WebContents) =>
-      contents.isFocused() && contents.focusedFrame !== null;
+    const holdsKeyboardFocus = previewHoldsKeyboardFocus;
     const syncMenuShortcuts = (contents: Electron.WebContents, input: Electron.Input): void => {
       if (input.type !== "keyDown") return;
       contents.setIgnoreMenuShortcuts(
@@ -1759,6 +1880,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         cancelFaviconCapture();
         leavingGuests.delete(wc.id);
         wc.off("did-start-navigation", navigationStarted);
+        wc.off("login", login);
         wc.off("will-prevent-unload", unloadBlocked);
         wc.off("did-navigate", syncNavigation);
         wc.off("did-navigate-in-page", syncInPageNavigation);
@@ -1777,12 +1899,15 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.ipc.off(RECORDING_INPUT_CHANNEL, recordingInput);
         wc.ipc.off(PAGE_UNHANDLED_SHORTCUT_CHANNEL, pageUnhandledShortcut);
         detachPasskeys();
+        dialogHolds.get(wc.id)?.answer(false);
       }).pipe(Effect.ignore),
     );
+    yield* Scope.addFinalizer(scope, settleLogin(tabId, null, { webContentsId: wc.id }));
     const install = Effect.fn("PreviewManager.installWebContentsListeners")(function* () {
       yield* attempt({ operation: "attachListeners", tabId, webContentsId: wc.id }, () => {
         wc.setIgnoreMenuShortcuts(true);
         wc.on("did-start-navigation", navigationStarted);
+        wc.on("login", login);
         wc.on("will-prevent-unload", unloadBlocked);
         wc.on("did-navigate", syncNavigation);
         wc.on("did-navigate-in-page", syncInPageNavigation);
@@ -1797,7 +1922,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.ipc.on(HUMAN_INPUT_CHANNEL, humanInput);
         wc.ipc.on(RECORDING_INPUT_CHANNEL, recordingInput);
         wc.ipc.on(PAGE_UNHANDLED_SHORTCUT_CHANNEL, pageUnhandledShortcut);
-        detachPasskeys = passkeys.attachGuest(wc);
+        detachPasskeys = passkeys.attachGuest(wc, () => whenShown(tabId));
         wc.setWindowOpenHandler((details) => {
           const action = previewWindowOpenAction(details);
           if (action === "popup") {
@@ -1960,8 +2085,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     });
     if (Option.isNone(tab)) return;
     const closedTab = tab.value;
+    shownTabIds.delete(tabId);
+    shownWaiters.delete(tabId);
     if (closedTab.serverTab) {
       browserHost.setShown(closedTab.serverTab, undefined);
+      browserHost.authChallenge(closedTab.serverTab, null);
       browserHost.setCaptureDrawn(closedTab.serverTab, undefined);
     }
     if (closedTab.webContentsId != null) {
@@ -1974,8 +2102,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       );
     }
     const updatedAt = yield* currentIso;
+    const { dialog: _dialog, ...closedWithoutDialog } = closedTab;
     const closed: PreviewTabState = {
-      ...closedTab,
+      ...closedWithoutDialog,
       webContentsId: null,
       navStatus: { kind: "Idle" },
       canGoBack: false,
@@ -2101,9 +2230,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         }
         const pendingUrl = current.navStatus.kind === "Loading" ? current.navStatus.url : null;
         const failure = guestLoadFailures.get(webContentsId);
-        const { favicon: _favicon, ...currentWithoutFavicon } = current;
+        const { favicon: _favicon, dialog: _dialog, ...currentWithoutFavicon } = current;
+        const pendingDialog = dialogHolds.get(webContentsId)?.current();
         const next: PreviewTabState = {
           ...currentWithoutFavicon,
+          ...(pendingDialog ? { dialog: pendingDialog } : {}),
           webContentsId,
           navStatus:
             failure && (pendingUrl === null || pendingUrl === failure.url)
@@ -2202,7 +2333,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             if (current?.webContentsId !== webContentsId) {
               return [Option.none<PreviewTabState>(), tabs] as const;
             }
-            const { favicon: _favicon, ...currentWithoutFavicon } = current;
+            const { favicon: _favicon, dialog: _dialog, ...currentWithoutFavicon } = current;
             const next: PreviewTabState = { ...currentWithoutFavicon, webContentsId: null };
             return [
               Option.some(next),
@@ -2221,6 +2352,17 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     wc: Electron.WebContents,
   ) {
     const webContentsId = wc.id;
+    // Electron's <webview> forwards every guest console message through this process to the
+    // app page, which never reads them; a page logging in a loop exhausts this process's memory.
+    yield* attempt({ operation: "prepareWebview.dropConsoleForwarding", webContentsId }, () =>
+      wc.removeAllListeners("console-message"),
+    ).pipe(Effect.ignore);
+    if (!dialogHolds.has(webContentsId)) {
+      dialogHolds.set(
+        webContentsId,
+        holdPageDialogs(wc as unknown as NodeJS.EventEmitter, () => runFork(syncTabDialog(wc))),
+      );
+    }
     // A guest can start playing before registration associates it with a visible tab.
     yield* attempt({ operation: "prepareWebview.muteAudio", webContentsId }, () =>
       wc.setAudioMuted(true),
@@ -2239,6 +2381,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     });
     wc.once("destroyed", () => {
       guestLoadFailures.delete(webContentsId);
+      dialogHolds.get(webContentsId)?.closed();
+      dialogHolds.delete(webContentsId);
       runFork(
         Effect.gen(function* () {
           yield* hideDestroyedGuest(webContentsId);
@@ -2786,6 +2930,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   });
 
   const setShown = Effect.fn("PreviewManager.setShown")(function* (tabId: string, shown: boolean) {
+    if (shown) {
+      shownTabIds.add(tabId);
+      for (const resolve of shownWaiters.get(tabId) ?? []) resolve();
+      shownWaiters.delete(tabId);
+    } else shownTabIds.delete(tabId);
     const serverTab = (yield* SynchronizedRef.get(tabsRef)).get(tabId)?.serverTab;
     if (!serverTab) return;
     browserHost.setShown(serverTab, shown);
@@ -2809,6 +2958,47 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         browserHost.setCaptureDrawn(tab.serverTab, false);
       }
     }
+  });
+
+  const syncTabDialog = Effect.fn("PreviewManager.syncTabDialog")(function* (
+    wc: Electron.WebContents,
+  ) {
+    const updatedAt = yield* currentIso;
+    const next = yield* SynchronizedRef.modify(tabsRef, (tabs) => {
+      const entry = [...tabs].find(([, tab]) => tab.webContentsId === wc.id);
+      if (!entry) return [Option.none<readonly [string, PreviewTabState]>(), tabs] as const;
+      const [tabId, current] = entry;
+      const dialog = dialogHolds.get(wc.id)?.current();
+      const { dialog: _dialog, ...withoutDialog } = current;
+      const state: PreviewTabState = {
+        ...withoutDialog,
+        ...(dialog ? { dialog } : {}),
+        updatedAt,
+      };
+      return [
+        Option.some([tabId, state] as const),
+        replaceMap(tabs, (copy) => {
+          copy.set(tabId, state);
+        }),
+      ] as const;
+    });
+    if (Option.isSome(next)) yield* emitIfCurrent(next.value[0], next.value[1]);
+  });
+
+  const answerDialog = Effect.fn("PreviewManager.answerDialog")(function* (
+    tabId: string,
+    dialogId: number,
+    accept: boolean,
+  ) {
+    const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
+    if (!tab) {
+      return yield* new PreviewTabNotFoundError({ tabId });
+    }
+    const webContentsId = tab.webContentsId;
+    if (webContentsId === null) return;
+    yield* attempt({ operation: "answerDialog", tabId, webContentsId }, () =>
+      dialogHolds.get(webContentsId)?.answer(accept, dialogId),
+    );
   });
 
   const setAudioMuted = Effect.fn("PreviewManager.setAudioMuted")(function* (
@@ -3871,6 +4061,18 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       if (tab) yield* update(tab.tabId, { viewerSize: viewer.size });
     },
   );
+  const answerServerAuth = Effect.fn("PreviewManager.answerServerAuth")(function* (response: {
+    readonly key: { readonly threadId: string; readonly tabId: string };
+    readonly challengeId: string;
+    readonly credentials: LoginCredentials | null;
+  }) {
+    const tab = [...(yield* SynchronizedRef.get(tabsRef)).values()].find(
+      (candidate) =>
+        candidate.serverTab?.threadId === response.key.threadId &&
+        candidate.serverTab.tabId === response.key.tabId,
+    );
+    if (tab) yield* respondToAuth(tab.tabId, response.challengeId, response.credentials);
+  });
   let browserHostStarted = false;
   // Subscribes before the attach that follows, so no event falls between the two.
   const listenToBrowserHost = Effect.suspend(() => {
@@ -3882,6 +4084,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         browserHost.pointers.pipe(Stream.runForEach(emitAgentPointer), listen),
         browserHost.painting.pipe(Stream.runForEach(updateServerTabCapturing), listen),
         browserHost.viewerSizes.pipe(Stream.runForEach(updateServerTabViewerSize), listen),
+        browserHost.authResponses.pipe(Stream.runForEach(answerServerAuth), listen),
       ],
       { discard: true },
     );
@@ -3958,6 +4161,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     reapplyZoom,
     refresh,
     stopLoading,
+    respondToAuth,
+    answerDialog,
     registerWebview,
     resetZoom: (tabId: string) => applyZoom(tabId, () => DEFAULT_ZOOM_FACTOR),
     setZoomFactor: (tabId: string, zoomFactor: number) =>
@@ -4181,6 +4386,11 @@ export class PreviewManager extends Context.Service<
     readonly goForward: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
     readonly refresh: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
     readonly stopLoading: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
+    readonly respondToAuth: (
+      tabId: string,
+      challengeId: string,
+      credentials: LoginCredentials | null,
+    ) => Effect.Effect<void>;
     readonly zoomIn: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
     readonly zoomOut: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
     readonly resetZoom: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
@@ -4203,6 +4413,11 @@ export class PreviewManager extends Context.Service<
     readonly setAudioMuted: (
       tabId: string,
       audioMuted: boolean,
+    ) => Effect.Effect<void, PreviewManagerError>;
+    readonly answerDialog: (
+      tabId: string,
+      dialogId: number,
+      accept: boolean,
     ) => Effect.Effect<void, PreviewManagerError>;
     readonly setShown: (tabId: string, shown: boolean) => Effect.Effect<void>;
     readonly setCaptureDrawn: (tabId: string, drawn: boolean) => Effect.Effect<void>;
@@ -4359,6 +4574,8 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     goForward: operations.goForward,
     refresh: operations.refresh,
     stopLoading: operations.stopLoading,
+    respondToAuth: operations.respondToAuth,
+    answerDialog: operations.answerDialog,
     zoomIn: operations.zoomIn,
     zoomOut: operations.zoomOut,
     resetZoom: operations.resetZoom,

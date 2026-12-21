@@ -16,6 +16,7 @@ import type { ProviderClientDefinition } from "@t3tools/provider-core/client";
 import {
   type AcpRegistrySearchAgent,
   AuthProvidersManageScope,
+  defaultInstanceIdForDriver,
   ProviderInstanceId,
   ProviderDriverKind,
   type EnvironmentId,
@@ -202,11 +203,9 @@ export function AddProviderInstanceDialog({
   const [isSaving, setIsSaving] = useState(false);
   const [createdInstanceId, setCreatedInstanceId] = useState<ProviderInstanceId | null>(null);
 
-  // Reserve Codex/Claude default ids because they run before configuration; other unconfigured slots are
-  // available.
+  // Default slots have their own lifecycle and cannot be deleted as custom instances.
   const existingIds = new Set([
-    "codex",
-    "claudeAgent",
+    ...providerClients.definitions.map(({ driverKind }) => defaultInstanceIdForDriver(driverKind)),
     ...Object.keys(settings.providerInstances ?? {}),
   ]);
 
@@ -257,7 +256,9 @@ export function AddProviderInstanceDialog({
       : gt`Select an ACP or configure one manually.`;
   const wizardStepSummaries = isAcpRegistry
     ? ([
-        isLocalAcp ? gt`Local ACP command` : (selectedAcp?.name ?? (manualAgentId || null)),
+        isLocalAcp
+          ? label.trim() || gt`Local ACP command`
+          : (selectedAcp?.name ?? (manualAgentId || null)),
         previewLabel,
         null,
       ] as const)
@@ -561,7 +562,9 @@ export function AddProviderInstanceDialog({
                           <div className="flex items-start justify-between gap-3">
                             <div>
                               <h3 className="text-sm font-medium text-foreground">
-                                {isLocalAcp ? gt`Local ACP command` : gt`Enter manually`}
+                                {isLocalAcp
+                                  ? label.trim() || gt`Local ACP command`
+                                  : gt`Enter manually`}
                               </h3>
                               <p className="mt-0.5 text-xs text-muted-foreground">
                                 {isLocalAcp

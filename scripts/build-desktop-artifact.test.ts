@@ -313,6 +313,23 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       }),
   );
 
+  it.effect("ships every Chromium locale so web content follows the OS language", () =>
+    Effect.gen(function* () {
+      for (const platform of ["mac", "linux", "win"] as const) {
+        const config = yield* createBuildConfig(
+          platform,
+          "dir",
+          "0.0.33",
+          false,
+          false,
+          undefined,
+          undefined,
+        );
+        assert.notProperty(config, "electronLanguages");
+      }
+    }),
+  );
+
   it.effect("omits update feeds for pull request preview builds", () =>
     Effect.gen(function* () {
       const preview = yield* createBuildConfig(
@@ -898,6 +915,10 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     );
     assert.match(entitlements, /<key>com\.apple\.security\.device\.camera<\/key>\s*<true\/>/u);
     assert.match(entitlements, /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/u);
+    assert.match(
+      entitlements,
+      /<key>com\.apple\.security\.personal-information\.addressbook<\/key>\s*<true\/>/u,
+    );
     assert.notInclude(entitlements, "keychain-access-groups");
     assert.notInclude(entitlements, "com.apple.developer.web-browser.public-key-credential");
   });

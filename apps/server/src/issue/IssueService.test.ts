@@ -351,6 +351,22 @@ describe("IssueService", () => {
         projectId: "plain",
         host: "gitea.test",
       });
+      expect(
+        yield* ported.resolveUrl("https://gitea.test:9443/acme/web/issues/3").pipe(Effect.result),
+      ).toMatchObject({
+        _tag: "Failure",
+        failure: { _tag: "IssueUnavailableError", reason: "tracker-unsupported" },
+      });
+      // GitLab bindings drop the remote's port, so a ported link still finds its hostname's project.
+      const gitlab = yield* makeService({
+        projects: [
+          project({ id: "gl", repository: "acme/web", provider: "gitlab", host: "gitlab.corp" }),
+        ],
+        trackers: [fakeTracker({ kind: IssueTrackerKind.make("gitlab") })],
+      });
+      expect(
+        yield* gitlab.resolveUrl("https://gitlab.corp:8443/acme/web/-/issues/3"),
+      ).toMatchObject({ projectId: "gl", host: "gitlab.corp", key: "3", writable: true });
 
       // A GitHub Enterprise Server's hostname need not say "github"; its project vouches for it.
       const enterprise = yield* makeService({
@@ -422,21 +438,171 @@ describe("IssueService", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.effect("reads an unowned repository's issue URL through a same-host project, read-only", () =>
-    Effect.gen(function* () {
-      // `web` tracks acme/web; `group` is a plain folder with no repository identity of its own.
-      const service = yield* makeService({
-        projects: [project({ id: "web", repository: "acme/web" }), project({ id: "group" })],
-        trackers: [fakeTracker()],
-      });
-      const resolved = yield* service.resolveUrl(
-        "https://github.com/acme/api/issues/5",
-        "group" as ProjectId,
-      );
-      // `web` only lends its tracker; the MCP link tool refuses to store the link under it.
-      expect(resolved).toMatchObject({ projectId: "web", scope: "acme/api", writable: false });
-      expect(yield* service.detail(resolved)).toMatchObject({ key: "5", writable: false });
-    }).pipe(Effect.scoped),
+  it.effect(
+    "reads an unowned repository's issue URL read-only, on its own project on a public host",
+    () =>
+      Effect.gen(function* () {
+        // `web` tracks acme/web; `group` is a plain folder with no repository identity of its own.
+        const service = yield* makeService({
+          projects: [project({ id: "web", repository: "acme/web" }), project({ id: "group" })],
+          trackers: [fakeTracker()],
+        });
+        const resolved = yield* service.resolveUrl(
+          "https://github.com/acme/api/issues/5",
+          "group" as ProjectId,
+        );
+        // `web` only lends its tracker; the MCP link tool refuses to store the link under it.
+        expect(resolved).toMatchObject({ projectId: "web", scope: "acme/api", writable: false });
+        expect(yield* service.detail(resolved)).toMatchObject({ key: "5", writable: false });
+
+        // A tracker that reads its public host without a checkout serves the caller's own project.
+        const publicHost = yield* makeService({
+          projects: [project({ id: "web", repository: "acme/web" }), project({ id: "group" })],
+          trackers: [fakeTracker({ readsPublicHostWithoutCheckout: true })],
+        });
+        const kept = yield* publicHost.resolveUrl(
+          "https://github.com/acme/api/issues/5",
+          "group" as ProjectId,
+        );
+        expect(kept).toMatchObject({ projectId: "group", scope: "acme/api", writable: false });
+        expect(yield* publicHost.detail(kept)).toMatchObject({
+          projectId: "group",
+          writable: false,
+        });
+        expect(yield* Effect.flip(publicHost.comment({ ...kept, body: "hi" }))).toMatchObject({
+          reason: "read-only",
+        });
+        // The owning project still wins, and a non-public authority still borrows.
+        expect(
+          yield* publicHost.resolveUrl(
+            "https://github.com/acme/web/issues/9",
+            "group" as ProjectId,
+          ),
+        ).toMatchObject({ projectId: "web", writable: true });
+        expect(
+          yield* publicHost.resolveUrl(
+            "https://github.com:8443/acme/api/issues/5",
+            "group" as ProjectId,
+          ),
+        ).toMatchObject({ projectId: "web", writable: false });
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "resolves a self-hosted GitLab issue URL whose web host differs from the SSH host",
+    () =>
+      Effect.gen(function* () {
+        const requests: string[] = [];
+        const service = yield* makeService({
+          projects: [
+            project({
+              id: "public",
+              repository: "acme/web",
+              provider: "gitlab",
+              host: "gitlab.com",
+            }),
+            // A project its login can no longer read does not hide the next one on its host.
+            {
+              ...project({ id: "revoked" }),
+              repositoryIdentity: {
+                canonicalKey: "ssh.gitlab.example.com/group/revoked",
+                locator: {
+                  source: "git-remote",
+                  remoteName: "origin",
+                  remoteUrl: "ssh://git@ssh.gitlab.example.com:2222/group/revoked.git",
+                },
+                provider: SourceControlProviderKind.make("gitlab"),
+                displayName: "group/revoked",
+              },
+            },
+            {
+              ...project({ id: "gitlab" }),
+              repositoryIdentity: {
+                canonicalKey: "ssh.gitlab.example.com/group/subgroup/project",
+                locator: {
+                  source: "git-remote",
+                  remoteName: "origin",
+                  remoteUrl: "ssh://git@ssh.gitlab.example.com:2222/group/subgroup/project.git",
+                },
+                provider: SourceControlProviderKind.make("gitlab"),
+                displayName: "group/subgroup/project",
+                owner: "group",
+                name: "project",
+              },
+            },
+          ],
+          trackers: [
+            fakeTracker({
+              kind: IssueTrackerKind.make("gitlab"),
+              // The login is the remote's host; the server names its pages on its web host.
+              getScopeUrl: (input) => {
+                requests.push(`${input.host} ${input.scope}`);
+                if (input.scope === "group/revoked") {
+                  return Effect.fail(
+                    new IssueTrackerError({
+                      tracker: IssueTrackerKind.make("gitlab"),
+                      operation: "getScopeUrl",
+                      reason: "not-found",
+                      detail: "GitLab could not find the project.",
+                    }),
+                  );
+                }
+                const web = input.host === "gitlab.com" ? input.host : "gitlab.example.com";
+                return Effect.succeed(`https://${web}/${input.scope}`);
+              },
+              getIssue: (input) => Effect.die(new Error(`Unexpected read of ${input.scope}`)),
+            }),
+          ],
+        });
+        for (const url of [
+          "https://gitlab.example.com/group/subgroup/project/-/work_items/320",
+          "https://gitlab.example.com/group/subgroup/project/-/issues/320",
+        ]) {
+          expect(yield* service.resolveUrl(url, "gitlab" as ProjectId)).toMatchObject({
+            projectId: "gitlab",
+            host: "ssh.gitlab.example.com",
+            scope: "group/subgroup/project",
+            key: "320",
+            writable: true,
+          });
+        }
+        // Preferring the unreadable project still finds the host through the next one.
+        expect(
+          yield* service.resolveUrl(
+            "https://gitlab.example.com/group/subgroup/project/-/issues/320",
+            "revoked" as ProjectId,
+          ),
+        ).toMatchObject({
+          projectId: "gitlab",
+          host: "ssh.gitlab.example.com",
+          scope: "group/subgroup/project",
+          key: "320",
+          writable: true,
+        });
+        // Another repository on that server is read through the project, read-only.
+        expect(
+          yield* service.resolveUrl(
+            "https://gitlab.example.com/group/other/-/issues/4",
+            "gitlab" as ProjectId,
+          ),
+        ).toMatchObject({ projectId: "gitlab", scope: "group/other", key: "4", writable: false });
+
+        // A server no project is on is refused, and no login hears of the link's repository.
+        const unknown = yield* service
+          .resolveUrl("https://gitlab.internal.test/confidential/acquisition/-/issues/320")
+          .pipe(Effect.result);
+        expect(unknown).toMatchObject({
+          _tag: "Failure",
+          failure: { detail: expect.stringContaining("No project in T3 Code is on") },
+        });
+        expect(new Set(requests)).toEqual(
+          new Set([
+            "gitlab.com acme/web",
+            "ssh.gitlab.example.com group/revoked",
+            "ssh.gitlab.example.com group/subgroup/project",
+          ]),
+        );
+      }).pipe(Effect.scoped),
   );
 
   it.effect("shares one tracker read of an issue until a write or an explicit refresh", () =>
@@ -675,7 +841,7 @@ describe("IssueService with a standalone tracker", () => {
       const partly = yield* (yield* refusing(["second"])).list({ state: "open" });
       expect(partly).toMatchObject({
         trackers: [{ configured: true }],
-        errors: [{ projectId: "home" }],
+        errors: [{ projectId: "home", reason: "unauthenticated" }],
       });
       const continued = yield* (yield* refusing(["second"])).list({
         state: "open",

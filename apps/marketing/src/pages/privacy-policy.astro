@@ -21,8 +21,8 @@ const sections = [
   description="How T3 Tools, Inc. handles information when you use T3 Code, app.t3.codes, and t3.codes."
   heading="T3 Code Privacy Policy"
   lede="This Privacy Policy describes how T3 Tools, Inc. collects, uses, and shares personal information when you use the T3 Code desktop, mobile, and hosted web applications, visit the t3.codes marketing site, or use the optional T3 Connect service."
-  effectiveDate="2026-11-27"
-  lastUpdated="2026-11-27"
+  effectiveDate="2026-12-06"
+  lastUpdated="2026-12-06"
   sections={sections}
 >
   <section id="introduction">
@@ -94,15 +94,24 @@ const sections = [
               coding agents can send us reports about problems with T3 Code. A report you approve
               contains what the agent expected, what happened, any workaround, an outline of the
               turn without its text, and, only if you choose to include it, up to 16 KB of the
-              conversation. In Automatic mode, reports sent without your review contain only the
-              kind of problem and the tool or command name. File paths, usernames, hostnames, git
-              remotes, and secret-like strings are removed before a report is saved.
+              conversation. In Automatic mode, reports sent without your review include the kind
+              of problem and the tool or command name. They can also include an error code,
+              provider, and model, but no report or conversation text. File paths, usernames,
+              hostnames, git remotes, and secret-like strings are removed before a report is saved.
             </li>
             <li>
               <strong>Held webhooks.</strong> If you turn on holding webhooks while your environment
               is offline, T3 Connect stores incoming webhook requests to your scheduled tasks,
               including their headers and body, for up to 24 hours so they can be delivered when
               the environment reconnects.
+            </li>
+            <li>
+              <strong>Guest Share.</strong> If you share a thread with a guest, the share link points
+              to your environment's T3 Connect hostname, and the guest's browser reaches your own
+              environment through T3 Connect. The display name a guest enters and the messages and
+              files they send are stored in your environment, not by T3 Tools. If product usage
+              data is on, we count when a guest joins a share and when a guest sends a message,
+              without its contents.
             </li>
             <li>
               <strong>T3 Chat account linking.</strong> If you link a T3 Chat account to your T3
@@ -150,7 +159,9 @@ const sections = [
           <p>
             The Site and online portions of the Services may use cookies or similar technologies to
             operate essential features, maintain sessions, remember preferences, and understand
-            whether the Services are functioning correctly. T3 Code also stores connection settings,
+            whether the Services are functioning correctly. Opening a Guest Share link sets a
+            strictly necessary session cookie (<code>t3_guest_&lt;share ID&gt;</code>) that lasts
+            up to 24 hours and is used only to let that guest use the share. T3 Code also stores connection settings,
             credentials, preferences, drafts, and cached thread, file, branch, and server metadata on
             your device. Credentials and session tokens use platform-provided protected storage where
             supported. Information stored only on your device is not collected by T3 Tools unless it

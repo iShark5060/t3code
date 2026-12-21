@@ -6,16 +6,27 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import { ChildProcessSpawner } from "effect/process";
 
+import { VcsProcessExitError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as GitLabCli from "./GitLabCli.ts";
 
 const mockedRun = vi.fn<SourceControlHost.SourceControlHost["Service"]["process"]["run"]>();
+const sessionBus = "unix:path=/tmp/t3-gitlab-test-bus";
 const layer = it.layer(
   GitLabCli.layer.pipe(
     Layer.provide(TestSourceControlHost.layer({ process: { run: mockedRun } })),
     Layer.provideMerge(NodeServices.layer),
+    Layer.provide(
+      Layer.effect(
+        HostProcess.Environment,
+        Effect.map(HostProcess.Environment, (environment) => ({
+          ...environment,
+          DBUS_SESSION_BUS_ADDRESS: environment.DBUS_SESSION_BUS_ADDRESS ?? sessionBus,
+        })),
+      ),
+    ),
   ),
 );
 
@@ -34,6 +45,35 @@ afterEach(() => {
 });
 
 layer("GitLabCli.layer", (it) => {
+  it.effect("shows GitLab's API message from glab's stderr without the request URL", () =>
+    Effect.gen(function* () {
+      const stderr = [
+        "Failed to create merge request.",
+        "   ERROR  ",
+        "  Post https://gitlab.com/api/v4/projects/group%2Fproject/merge_requests: 409 {message:",
+        "  [Another open merge request already exists for this source branch: !7]}.",
+      ].join("\n");
+      mockedRun.mockImplementationOnce((input) =>
+        Effect.fail(
+          new VcsProcessExitError({
+            operation: "GitLabCli.execute",
+            command: "glab",
+            cwd: "/repo",
+            exitCode: 1,
+            detail: input.failureDetail?.(stderr) ?? "Process exited with a non-zero status.",
+            failureKind: "command-failed",
+          }),
+        ),
+      );
+      const glab = yield* GitLabCli.GitLabCli;
+      const error = yield* glab.execute({ cwd: "/repo", args: ["mr", "create"] }).pipe(Effect.flip);
+      assert.strictEqual(
+        error.detail,
+        "GitLab CLI command failed: GitLab returned 409: [Another open merge request already exists for this source branch: !7]",
+      );
+    }),
+  );
+
   it.effect("parses merge request view output", () =>
     Effect.gen(function* () {
       mockedRun.mockReturnValueOnce(
@@ -97,6 +137,13 @@ layer("GitLabCli.layer", (it) => {
           'Failed to get merge request 42: oauth2: "invalid_grant" "The provided authorization grant is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client."',
         ),
         "authentication",
+      );
+      assert.strictEqual(classifyFailure?.("glab: 404 Project Not Found (HTTP 404)"), "not-found");
+      assert.strictEqual(
+        classifyFailure?.(
+          'Get "https://127.0.0.1:1/api/v4/projects/team404%2Frepo/merge_requests/404": dial tcp 127.0.0.1:1: connect: connection refused',
+        ),
+        null,
       );
     }),
   );
@@ -274,6 +321,19 @@ layer("GitLabCli.layer", (it) => {
       // The environment token is the default host's login, not this host's.
       env: { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "" },
     },
+    { repository: "group/project.git", args: ["api", "projects/group%2Fproject"], env: {} },
+    // A group may share a host's name, so the path is looked up as typed first.
+    {
+      repository: "gitlab.com/team/tools",
+      args: ["api", "projects/gitlab.com%2Fteam%2Ftools"],
+      env: {},
+    },
+    { repository: "gitlab.com/tools", args: ["api", "projects/gitlab.com%2Ftools"], env: {} },
+    {
+      repository: "git@gitlab.example.com:group/sub/project.git",
+      args: ["api", "--hostname", "gitlab.example.com", "projects/group%2Fsub%2Fproject"],
+      env: { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "" },
+    },
   ])("looks up $repository by its project path", ({ repository, args, env }) =>
     Effect.gen(function* () {
       mockedRun.mockReturnValueOnce(
@@ -296,6 +356,50 @@ layer("GitLabCli.layer", (it) => {
         expect.objectContaining({ command: "glab", args, env }),
       );
     }),
+  );
+
+  it.effect(
+    "looks up host/namespace/project on that host when the path as typed is not found",
+    () =>
+      Effect.gen(function* () {
+        mockedRun.mockImplementation((input) =>
+          input.args.includes("--hostname")
+            ? Effect.succeed(
+                processOutput(
+                  JSON.stringify({
+                    path_with_namespace: "group/project",
+                    web_url: "https://git.example.com/group/project",
+                    http_url_to_repo: "https://git.example.com/group/project.git",
+                    ssh_url_to_repo: "git@git.example.com:group/project.git",
+                  }),
+                ),
+              )
+            : Effect.fail(
+                new VcsProcessExitError({
+                  operation: input.operation,
+                  command: input.command,
+                  cwd: input.cwd,
+                  exitCode: 1,
+                  detail: "404 Not Found",
+                  failureKind: "not-found",
+                }),
+              ),
+        );
+
+        const glab = yield* GitLabCli.GitLabCli;
+        yield* glab.getRepositoryCloneUrls({
+          cwd: "/repo",
+          repository: "git.example.com/group/project.git",
+        });
+
+        assert.deepStrictEqual(
+          mockedRun.mock.calls.map(([input]) => input.args),
+          [
+            ["api", "projects/git.example.com%2Fgroup%2Fproject"],
+            ["api", "--hostname", "git.example.com", "projects/group%2Fproject"],
+          ],
+        );
+      }),
   );
 
   it.effect.each([
@@ -349,7 +453,10 @@ layer("GitLabCli.layer", (it) => {
               },
             }),
           ),
-          Effect.provideService(HostProcess.Environment, { GITLAB_TOKEN: "default-host-token" }),
+          Effect.provideService(HostProcess.Environment, {
+            GITLAB_TOKEN: "default-host-token",
+            DBUS_SESSION_BUS_ADDRESS: sessionBus,
+          }),
         );
         yield* glab.checkoutMergeRequest({ cwd: "/repo", reference });
 

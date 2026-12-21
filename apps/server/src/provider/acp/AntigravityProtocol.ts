@@ -66,21 +66,33 @@ const decodeSingleAnswer = Schema.decodeUnknownOption(
 );
 const decodeToolCallContent = Schema.decodeUnknownOption(AcpWireSchema.ToolCallContent);
 
-// agy keeps its own `schedule` call in progress until the wake fires, then replies by itself.
+// agy keeps its own `schedule` call in progress until the wake fires and its `run_workflow` call
+// in progress until the workflow ends, then replies by itself.
 const ANTIGRAVITY_SCHEDULE_TITLES = new Set(["Run schedule", "Running schedule"]);
+const ANTIGRAVITY_SELF_REPORTING_TITLES = new Set([
+  ...ANTIGRAVITY_SCHEDULE_TITLES,
+  "Run run_workflow",
+]);
+
+export function isAntigravityScheduleTool(toolCall: AcpToolCallState): boolean {
+  return toolCall.title !== undefined && ANTIGRAVITY_SCHEDULE_TITLES.has(toolCall.title);
+}
+
+function isAntigravitySelfReportingTool(toolCall: AcpToolCallState): boolean {
+  return toolCall.title !== undefined && ANTIGRAVITY_SELF_REPORTING_TITLES.has(toolCall.title);
+}
 
 /**
- * The agent goes on running a command or a scheduled wake after its prompt ends, and replies by
- * itself when it finishes. A daemon may never finish.
+ * The agent goes on running a command, a workflow or a scheduled wake after its prompt ends, and
+ * replies by itself when it finishes. A daemon may never finish.
  */
 export function antigravityToolOutlivesPrompt(toolCall: AcpToolCallState): boolean {
-  if (toolCall.title !== undefined && ANTIGRAVITY_SCHEDULE_TITLES.has(toolCall.title)) return true;
-  return antigravityCommandOutlivesPrompt(toolCall);
+  return isAntigravitySelfReportingTool(toolCall) || antigravityCommandOutlivesPrompt(toolCall);
 }
 
 /** A non-daemon command the agent awaits; unlike a schedule, it reports progress while it runs. */
 export function antigravityCommandOutlivesPrompt(toolCall: AcpToolCallState): boolean {
-  if (toolCall.title !== undefined && ANTIGRAVITY_SCHEDULE_TITLES.has(toolCall.title)) return false;
+  if (isAntigravitySelfReportingTool(toolCall)) return false;
   const input = toolCall.data.rawInput;
   return toolCall.kind === "execute" && !(Predicate.isObject(input) && input.IsDaemon === true);
 }
@@ -116,6 +128,7 @@ function antigravitySecurityWarning(option: EffectAcpSchema.PermissionOption): s
 
 export function antigravityApprovalOptions(
   request: EffectAcpSchema.RequestPermissionRequest,
+  canRememberTool = false,
 ): ReadonlyArray<ProviderApprovalOption> {
   if (isAntigravityUserInputRequest(request)) return [];
   const options: ProviderApprovalOption[] = [];
@@ -126,8 +139,8 @@ export function antigravityApprovalOptions(
     options.push({ decision: "accept", label: "Allow once" });
   }
   const always = optionWithKind("allow_always");
-  if (always) {
-    const warning = antigravitySecurityWarning(always);
+  if (always || (once && canRememberTool)) {
+    const warning = always && antigravitySecurityWarning(always);
     options.push({
       decision: "acceptForSession",
       label: "Allow for this thread",
@@ -474,7 +487,7 @@ function boundText(text: string, limit = TOOL_TEXT_LIMIT): string {
     : copyBoundedText(`${TOOL_TEXT_TRUNCATED}${text.slice(-limit)}`);
 }
 
-function boundCommandText(text: string, limit = TOOL_TEXT_LIMIT): string {
+function boundDisplayText(text: string, limit = TOOL_TEXT_LIMIT): string {
   if (
     text.length <= limit ||
     (text.length <= limit + TOOL_TEXT_TRUNCATED.length && text.startsWith(TOOL_TEXT_TRUNCATED))
@@ -499,12 +512,13 @@ function boundCommandLine(text: string, limit = TOOL_TEXT_LIMIT): string {
 
 const COMMAND_LINE_FIELDS = new Set(["CommandLine", "command_line", "commandLine", "command"]);
 
-const COMMAND_TEXT_FIELDS = new Set([
+const DISPLAY_TEXT_FIELDS = new Set([
   "aggregatedOutput",
   "combinedOutput",
   "combined_output",
   "output",
   "text",
+  "title",
 ]);
 
 /** Keeps the tail of long tool text, as every bounded tool payload does. */
@@ -546,8 +560,8 @@ function sanitizeToolValue(
         ? boundText
         : COMMAND_LINE_FIELDS.has(field)
           ? boundCommandLine
-          : COMMAND_TEXT_FIELDS.has(field)
-            ? boundCommandText
+          : DISPLAY_TEXT_FIELDS.has(field)
+            ? boundDisplayText
             : boundText;
     const text = bound(value, Math.min(TOOL_TEXT_LIMIT, budget.text));
     budget.text -= text.length;
@@ -825,7 +839,7 @@ export function normalizeAntigravitySessionUpdate(
     ...notification,
     update: {
       ...update,
-      ...(typeof update.title === "string" ? { title: boundText(update.title) } : {}),
+      ...(typeof update.title === "string" ? { title: boundDisplayText(update.title) } : {}),
       ...(update.rawInput !== undefined
         ? {
             rawInput: withSentPendingCommand(
@@ -1079,6 +1093,7 @@ export function antigravityApprovalPresentation(
   request: EffectAcpSchema.RequestPermissionRequest,
   parsed: AcpPermissionRequest,
   tracked?: AcpToolCallState,
+  sessionTool?: string,
 ): AcpApprovalPresentation | undefined {
   if (
     request.subject?.type === "command" &&
@@ -1101,6 +1116,14 @@ export function antigravityApprovalPresentation(
       : requestCommand;
   if (command !== undefined) {
     return { prompt: command };
+  }
+  if (sessionTool !== undefined) {
+    const reason = request.description?.trim();
+    return {
+      requestKind: "permission",
+      prompt: sessionTool,
+      ...(reason ? { reason: boundQuestionText(reason, QUESTION_LABEL_LIMIT) } : {}),
+    };
   }
   if (
     (parsed.kind === "edit" || parsed.kind === "delete" || parsed.kind === "move") &&
@@ -1146,7 +1169,7 @@ export function normalizeAntigravityToolCall(
     output?.working_dir;
   const cwd = nativeCwd?.trim() ? boundText(nativeCwd.trim()) : undefined;
   const nativeOutput = output?.combinedOutput ?? output?.combined_output;
-  const aggregatedOutput = nativeOutput === undefined ? undefined : boundCommandText(nativeOutput);
+  const aggregatedOutput = nativeOutput === undefined ? undefined : boundDisplayText(nativeOutput);
   const exitCode = output?.exitCode ?? output?.exit_code;
   const imagePath = localImagePath(output?.imagePath);
   const sanitizedData = sanitizeAntigravityToolPayload(toolCall.data);
@@ -1215,7 +1238,7 @@ export function normalizeAntigravityToolCall(
     ...(kind !== undefined ? { kind } : {}),
     ...(command !== undefined ? { command } : {}),
     ...(approvalCommand !== undefined ? { approvalCommand } : {}),
-    ...(toolCall.title !== undefined ? { title: boundText(toolCall.title) } : {}),
+    ...(toolCall.title !== undefined ? { title: boundDisplayText(toolCall.title) } : {}),
     ...(command !== undefined
       ? { detail: command }
       : toolCall.detail !== undefined
@@ -1448,7 +1471,7 @@ function normalizeAntigravitySwarmToolPresentation(toolCall: AcpToolCallState): 
   return {
     ...toolCall,
     kind: presentation.kind,
-    title: boundText(presentation.title),
+    title: boundDisplayText(presentation.title),
     data: {
       ...toolCall.data,
       meta: {

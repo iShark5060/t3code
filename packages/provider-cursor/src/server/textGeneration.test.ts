@@ -37,8 +37,10 @@ vi.mock("./sdk.ts", () => ({
 }));
 
 let hasCustomPolicy = false;
+let customPolicy = '{ "additionalReadwritePaths": ["/tmp"] }';
 const layerFs = FileSystem.layerNoop({
   exists: () => Effect.succeed(hasCustomPolicy),
+  readFileString: () => Effect.succeed(customPolicy),
   makeTempDirectoryScoped: () => Effect.succeed("/isolated-text-generation"),
 });
 const layerTest = CursorSdk.layer.pipe(Layer.provideMerge(Layer.merge(layerFs, Path.layer)));
@@ -48,6 +50,7 @@ const cursorSettings = decodeCursorSettings({ enabled: true });
 
 beforeEach(() => {
   hasCustomPolicy = false;
+  customPolicy = '{ "additionalReadwritePaths": ["/tmp"] }';
   cursorSdkMock.create.mockReset();
   cursorSdkMock.send.mockReset();
   cursorSdkMock.create.mockImplementation(async (options) => {

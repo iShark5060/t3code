@@ -19,7 +19,7 @@ import {
   TriangleAlertIcon,
 } from "lucide-react";
 import { AsyncResult } from "effect/reactivity";
-import { useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 
 import type { ComposerThreadTarget } from "~/composerDraftStore";
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
@@ -72,7 +72,9 @@ import {
   AlertDialogPopup,
   AlertDialogTitle,
 } from "../ui/alert-dialog";
+import { useDialogRootOpen } from "../ui/dialog";
 import { Button } from "../ui/button";
+import { Skeleton } from "../ui/skeleton";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -87,6 +89,8 @@ import {
 // A null checks response is settled; polling cannot find checks.
 const isSettledWithoutChecks = (result: AsyncResult.AsyncResult<unknown, unknown>) =>
   result._tag === "Success" && result.value === null;
+const isInitialPending = (result: AsyncResult.AsyncResult<unknown, unknown>) =>
+  result._tag === "Initial" && result.waiting;
 
 export function ThreadDetailsPrRow({
   environmentId,
@@ -100,6 +104,7 @@ export function ThreadDetailsPrRow({
   onActed,
   onStopWatching,
   composerTarget,
+  handoffDisabled = false,
 }: {
   environmentId: EnvironmentId;
   pr: ThreadPr;
@@ -113,6 +118,8 @@ export function ThreadDetailsPrRow({
   onStopWatching?: (() => void) | undefined;
   /** Fix and Resolve write here instead of checking the pull request out in a new thread. */
   composerTarget?: ComposerThreadTarget | undefined;
+  /** Fix and Resolve wait while the thread's own worktree is still being prepared. */
+  handoffDisabled?: boolean | undefined;
 }) {
   const gt = useGT();
   const formatCount = new Intl.NumberFormat(useFormattingLocale()).format;
@@ -137,6 +144,7 @@ export function ThreadDetailsPrRow({
         });
   // Select query parts because polling rebuilds unchanged results.
   const detailData = useEnvironmentQuerySelector(detailAtom, selectEnvironmentQueryData);
+  const detailPending = useEnvironmentQuerySelector(detailAtom, isInitialPending);
   const detailQuery = useEnvironmentQueryRefresh(detailAtom);
   const supportsChecks =
     serverConfigs.get(environmentId)?.environment.capabilities.pullRequestChecks === true;
@@ -199,6 +207,7 @@ export function ThreadDetailsPrRow({
   if (confirmingMerge && rowAction !== "merge") {
     setConfirmingMerge(false);
   }
+  const mergeConfirmOpen = useDialogRootOpen(confirmingMerge);
   const conflicting = isPullRequestConflicting(detail);
   const checksState = detail === null ? "none" : classifyPullRequestChecks(detail.checks);
   const checksRollup = detail === null ? null : pullRequestChecksState(detail.checks);
@@ -225,7 +234,7 @@ export function ThreadDetailsPrRow({
   };
 
   const startResolveConflicts = () => {
-    if (detail === null) return;
+    if (detail === null || handoffDisabled) return;
     handOff("conflicts", {
       prompt: buildResolveConflictsPrompt({
         number: detail.number,
@@ -238,7 +247,7 @@ export function ThreadDetailsPrRow({
   };
 
   const startFixChecks = () => {
-    if (detail === null) return;
+    if (detail === null || handoffDisabled) return;
     handOff(
       "findings",
       buildFixFindingsHandoff({
@@ -550,7 +559,10 @@ export function ThreadDetailsPrRow({
     ) : null;
 
   const showChecks = detail !== null && checksRollup !== null && !conflicting && !detail.isDraft;
-  const openRow = (text: string, part: "row" | "primary" | "heading") => (
+  const checksPending = supportsChecks && detail === null && detailPending && pr?.isDraft !== true;
+  const hasChecksSlot = showChecks || checksPending;
+  const stacked = detailAtom !== null && (detail !== null || detailPending || Boolean(title));
+  const openRow = (text: ReactNode, part: "row" | "primary" | "heading") => (
     <SharedTooltipTrigger
       {...rowTooltip}
       render={
@@ -559,7 +571,7 @@ export function ThreadDetailsPrRow({
           variant="ghost"
           size="sm"
           part={part}
-          className={part === "heading" && !showChecks ? "min-h-8" : undefined}
+          className={part === "heading" && !hasChecksSlot ? "min-h-8" : undefined}
           aria-label={openAriaLabel}
           onPointerEnter={preloadPullRequestDetailPanel}
           onFocus={preloadPullRequestDetailPanel}
@@ -570,11 +582,15 @@ export function ThreadDetailsPrRow({
     >
       {icon}
       {part === "heading" ? (
-        <span className="flex min-w-0 items-center gap-1">
+        <span className="flex min-w-0 flex-1 items-center gap-1">
           <span className="shrink-0 tabular-nums">#{number}</span>
-          <span className="truncate" dir={textDirection(text)}>
-            {text}
-          </span>
+          {typeof text === "string" ? (
+            <span className="truncate" dir={textDirection(text)}>
+              {text}
+            </span>
+          ) : (
+            text
+          )}
         </span>
       ) : (
         <span className={cn("min-w-0 flex-1 truncate text-left", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
@@ -586,10 +602,14 @@ export function ThreadDetailsPrRow({
 
   return (
     <>
-      {detail !== null && (showChecks || trailingAction !== null || watching) ? (
+      {stacked ? (
         <div className="flex min-h-9 min-w-0 flex-wrap items-center justify-end gap-x-2 pe-1">
           <div className="flex min-w-0 grow basis-36 flex-col">
-            {openRow(detail.title, "heading")}
+            {openRow(
+              title ||
+                (detailPending ? <Skeleton aria-hidden className="h-3 max-w-36 flex-1" /> : null),
+              "heading",
+            )}
             {showChecks && checksRollup !== null ? (
               <PullRequestChecksPopover
                 checksState={checksRollup}
@@ -597,6 +617,14 @@ export function ThreadDetailsPrRow({
                 variant="summary"
                 render={<ThreadDetailsControl part="checks" />}
               />
+            ) : checksPending ? (
+              <div
+                aria-hidden
+                className="ms-7 flex h-5 min-w-0 items-center gap-1 ps-2 pe-1.5 pointer-coarse:h-8"
+              >
+                <Skeleton shape="pill" className="size-3.5 shrink-0" />
+                <Skeleton className="h-2.5 w-16 max-w-full" />
+              </div>
             ) : null}
           </div>
           {watchControl("icon")}
@@ -609,7 +637,11 @@ export function ThreadDetailsPrRow({
                   size="sm"
                   part="meta"
                   tone={trailingAction.destructive ? "destructive" : "primary"}
-                  disabled={actionPending || handoff !== null}
+                  disabled={
+                    actionPending ||
+                    handoff !== null ||
+                    (handoffDisabled && (rowAction === "fix" || rowAction === "resolve"))
+                  }
                   onClick={trailingAction.onClick}
                 />
               }
@@ -629,8 +661,8 @@ export function ThreadDetailsPrRow({
       ) : (
         openRow(label, "row")
       )}
-      {rowAction === "merge" ? (
-        <AlertDialog open={confirmingMerge} onOpenChange={(open) => setConfirmingMerge(open)}>
+      {rowAction === "merge" && mergeConfirmOpen !== null ? (
+        <AlertDialog open={mergeConfirmOpen} onOpenChange={(open) => setConfirmingMerge(open)}>
           <AlertDialogPopup>
             <AlertDialogHeader>
               <AlertDialogTitle>

@@ -1,14 +1,35 @@
 import type { DesktopUpdateState } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { buildPairingAppLink } from "@t3tools/shared/remote";
+import { describe, expect, it, vi } from "vite-plus/test";
 import type { ServerClientSessionRecord } from "~/environments/primary";
 import {
+  directPairingEndpoints,
+  endpointDefaultPreferenceKey,
+  isQrShareableEndpoint,
   isServerNetworkAccessible,
+  resolveAdvertisedEndpointPairingUrl,
   resolveCurrentOriginPairingUrl,
   resolveLocalVersionStatusLabel,
+  selectPairingEndpoint,
   selectQrEndpointOption,
   sortDesktopClientSessions,
+  summarizeAuthorizedClients,
+  parsePairingUrlFields,
   togglePairingScopeSelection,
 } from "./ConnectionsSettings.logic";
+
+describe("parsePairingUrlFields", () => {
+  it("splits a pasted CLI pairing app link into host and pairing code", () => {
+    vi.stubGlobal("window", { location: { origin: "https://app.t3.codes" } });
+    try {
+      expect(
+        parsePairingUrlFields(buildPairingAppLink("http://127.0.0.1:3773/pair#token=demo")),
+      ).toEqual({ host: "http://127.0.0.1:3773", pairingCode: "demo" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
 
 describe("togglePairingScopeSelection", () => {
   it.each([
@@ -81,6 +102,40 @@ describe("selectQrEndpointOption", () => {
   });
 });
 
+describe("directPairingEndpoints", () => {
+  const defaults = (endpoints: ReturnType<typeof directPairingEndpoints>) => ({
+    link: selectPairingEndpoint(endpoints)?.label,
+    qr: selectQrEndpointOption(
+      endpoints.map((endpoint) => ({
+        id: endpoint.id,
+        label: endpoint.label,
+        preferenceKey: endpointDefaultPreferenceKey(endpoint),
+        qrShareable: isQrShareableEndpoint(endpoint),
+      })),
+      null,
+      null,
+    )?.label,
+  });
+
+  it("pairs a saved environment at the addresses its server reports, preferring Tailscale Serve", () => {
+    const endpoints = directPairingEndpoints([
+      { kind: "lan", httpBaseUrl: "http://192.168.1.20:3773/" },
+      { kind: "tailnet", httpBaseUrl: "https://box.example.ts.net/" },
+    ]);
+    const [serveUrl, lanUrl] = endpoints.map((endpoint) =>
+      resolveAdvertisedEndpointPairingUrl(endpoint, "PAIRCODE"),
+    );
+
+    expect(new URL(serveUrl!).searchParams.get("host")).toBe("https://box.example.ts.net/");
+    expect(lanUrl).toBe("http://192.168.1.20:3773/pair#token=PAIRCODE");
+    expect(defaults(endpoints)).toEqual({ link: "box.example.ts.net", qr: "box.example.ts.net" });
+    expect(defaults(endpoints.slice(1))).toEqual({
+      link: "192.168.1.20:3773",
+      qr: "192.168.1.20:3773",
+    });
+  });
+});
+
 describe("isServerNetworkAccessible", () => {
   const served = [{ kind: "tailnet", httpBaseUrl: "https://host.example.ts.net:8443/" }] as const;
   it.each([
@@ -140,5 +195,13 @@ describe("sortDesktopClientSessions", () => {
       session("current", "2025-12-01T00:00:00.000Z", true),
     ]);
     expect(sorted.map((entry) => entry.sessionId)).toEqual(["current", "connected", "new", "old"]);
+  });
+});
+
+describe("summarizeAuthorizedClients", () => {
+  it("shows loading, not zero clients, until the access snapshot arrives", () => {
+    expect(summarizeAuthorizedClients(null, true)).toBe("Loading…");
+    expect(summarizeAuthorizedClients(null, false)).toBeNull();
+    expect(summarizeAuthorizedClients({ sessions: [], links: [] }, false)).toBe("0 clients");
   });
 });

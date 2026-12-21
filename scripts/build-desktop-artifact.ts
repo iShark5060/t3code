@@ -1000,7 +1000,6 @@ interface StagePackageJson {
 }
 
 export const STAGE_INSTALL_ARGS = ["install", "--prod"] as const;
-export const DESKTOP_ELECTRON_LANGUAGES = ["en-US"] as const;
 export const DESKTOP_FILE_EXCLUSIONS = [
   // Cursor walks from argv[1] to platform assets; helpers and native addons need real paths outside ASAR.
   "!**/node_modules/@cursor/sdk-*/**/*",
@@ -1067,21 +1066,24 @@ export const WINDOWS_SERVER_ASAR_IGNORE_GLOBS = [
   "**/*.map",
 ] as const;
 
-export function resolveWindowsServerAsarIgnoreGlobs(arch: typeof BuildArch.Type) {
+export function resolveWindowsUnusedNativeGlobs(arch: typeof BuildArch.Type) {
   const unusedArch = arch === "arm64" ? "x64" : "arm64";
-  const unusedPrebuild = `**/node_modules/node-pty/prebuilds/win32-${unusedArch}`;
-  const unusedConpty = `**/node_modules/node-pty/third_party/conpty/*/win10-${unusedArch}`;
-
   return [
-    ...WINDOWS_SERVER_ASAR_IGNORE_GLOBS,
-    unusedPrebuild,
-    `${unusedPrebuild}/**`,
-    unusedConpty,
-    `${unusedConpty}/**`,
+    `**/node_modules/node-pty/prebuilds/win32-${unusedArch}`,
+    `**/node_modules/node-pty/third_party/conpty/*/win10-${unusedArch}`,
+    `**/node_modules/**/prebuilds/win32-${unusedArch}`,
   ];
 }
 
-export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 80;
+export function resolveWindowsServerAsarIgnoreGlobs(arch: typeof BuildArch.Type) {
+  return [
+    ...WINDOWS_SERVER_ASAR_IGNORE_GLOBS,
+    ...resolveWindowsUnusedNativeGlobs(arch).flatMap((glob) => [glob, `${glob}/**`]),
+  ];
+}
+
+// Loose dependency trees run to hundreds of files. Chromium locale paks alone are 55 files.
+export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 140;
 export const WINDOWS_SERVER_RESOURCE_SOURCE_DIR = "apps/desktop/prod-resources/windows-server";
 export const WINDOWS_SERVER_EXTRA_RESOURCES = [
   {
@@ -1420,13 +1422,15 @@ ${associatedDomains}
     <true/>
     <key>com.apple.security.automation.apple-events</key>
     <true/>
-    <!-- The hardened runtime denies camera and microphone to the app and every
-         child process, with no prompt, unless the app claims these. Terminals
-         and coding agents inherit the app's TCC identity, so without these a
-         command like ffmpeg or imagesnap gets silent access-denied. -->
+    <!-- The hardened runtime denies camera, microphone and contacts to the app
+         and every child process, with no prompt, unless the app claims these.
+         Terminals and coding agents inherit the app's TCC identity, so without
+         these a command like ffmpeg or imagesnap gets silent access-denied. -->
     <key>com.apple.security.device.camera</key>
     <true/>
     <key>com.apple.security.device.audio-input</key>
+    <true/>
+    <key>com.apple.security.personal-information.addressbook</key>
     <true/>
   </dict>
 </plist>
@@ -2929,7 +2933,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     appId: DESKTOP_APP_ID,
     productName: resolveDesktopProductName(version),
     artifactName: "T3-Code-${version}-${arch}.${ext}",
-    electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
+    // Keep every Chromium locale so browser language and date inputs follow the OS.
     // runAsNode stays on: the app starts its server, helpers and the `t3` shim by running this
     // binary as Node, and that mode still accepts inspector flags.
     electronFuses: {
@@ -2943,7 +2947,12 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         ? resolveMacFileExclusions(arch)
         : platform === "linux"
           ? LINUX_FILE_EXCLUSIONS
-          : []),
+          : arch === undefined
+            ? []
+            : resolveWindowsUnusedNativeGlobs(arch).flatMap((glob) => [
+                `!${glob}`,
+                `!${glob}/**/*`,
+              ])),
     ],
     directories: {
       buildResources: "apps/desktop/resources",
@@ -3005,6 +3014,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
           "Commands you run in T3 Code may need to read and write your calendar events.",
         NSCalendarsWriteOnlyAccessUsageDescription:
           "Commands you run in T3 Code may need to add events to your calendars.",
+        NSContactsUsageDescription: "Commands you run in T3 Code may need access to your contacts.",
         NSScreenCaptureUsageDescription:
           "T3 Code captures the active window when you use the window capture shortcut.",
         NSCameraUsageDescription:

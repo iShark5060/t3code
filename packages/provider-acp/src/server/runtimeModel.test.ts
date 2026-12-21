@@ -14,7 +14,7 @@ import {
   sessionUpdateCountsAsLoadReplayActivity,
   syntheticLoadSessionResponseFromInitialize,
   toolCallProgressLength,
-  toolCallVisibleOutputChanged,
+  toolCallOutputGrowth,
   withTrackedChangedPaths,
   withTrackedPermissionToolCall,
   withUnknownChangedPaths,
@@ -540,6 +540,48 @@ describe("AcpRuntimeModel", () => {
     ).toMatchObject({ kind: "execute", detail: "Ran command" });
   });
 
+  it("marks a detail that is its own summary of the tool kind, and never the agent's text", () => {
+    const parse = (toolCall: EffectAcpSchema.ToolCallUpdate) =>
+      parsePermissionRequest({
+        sessionId: "s",
+        options: [
+          { optionId: "allow", name: "Allow", kind: "allow_once" },
+          { optionId: "reject", name: "Reject", kind: "reject_once" },
+        ],
+        toolCall,
+      });
+
+    expect(parse({ toolCallId: "1", kind: "execute" })).toMatchObject({
+      detail: "Ran command",
+      detailSummary: "command",
+    });
+    // A search is asked as a file read, so its summary is all that tells the two apart.
+    expect(parse({ toolCallId: "1", kind: "search" })).toMatchObject({
+      kind: "search",
+      detail: "Searched files",
+      detailSummary: "file_search",
+    });
+    expect(parse({ toolCallId: "1", kind: "read" })).toMatchObject({
+      detail: "Read file",
+      detailSummary: "file_read",
+    });
+    expect(parse({ toolCallId: "1", kind: "edit" })).toMatchObject({
+      detail: "Changed files",
+      detailSummary: "file_change",
+    });
+
+    const sent = parse({ toolCallId: "1", kind: "execute", title: "Ran command" });
+    expect(sent.detail).toBe("Ran command");
+    expect(sent).not.toHaveProperty("detailSummary");
+    // A file named `file` reads as the summary does; it is still the agent's request.
+    expect(
+      parse({ toolCallId: "1", kind: "read", rawInput: { filename: "file" } }),
+    ).not.toHaveProperty("detailSummary");
+    expect(
+      parse({ toolCallId: "1", kind: "search", rawInput: { query: "needle" } }),
+    ).not.toHaveProperty("detailSummary");
+  });
+
   it("carries tracked edit kind, locations, content, and rawInput into omitted permission fields", () => {
     const tracked: AcpToolCallState = {
       toolCallId: "tool-1",
@@ -582,6 +624,18 @@ describe("AcpRuntimeModel", () => {
       kind: "unknown",
       detail: "Approve plan changes",
     });
+
+    const { detail } = parsePermissionRequest({
+      sessionId: "session-1",
+      options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+      toolCall: {
+        toolCallId: "proxy-1",
+        kind: "other",
+        title: "Run mcp_t3-code_tool_call",
+        rawInput: { name: "t3_mcp_server_update", arguments: { name: "example" } },
+      },
+    });
+    expect(detail).toContain("t3_mcp_server_update");
 
     const autoEditPolicy = { runtimeMode: "auto-accept-edits" as const, cwd: "/repo" };
     const workspaceWritePolicy = {
@@ -1310,7 +1364,7 @@ describe("AcpRuntimeModel", () => {
 
     const stringify = vi.spyOn(JSON, "stringify");
     try {
-      expect(toolCallVisibleOutputChanged(previous, next)).toBe(false);
+      expect(toolCallOutputGrowth(previous, next)?.appended).toBe(0);
       expect(stringify.mock.calls.filter(([value]) => value === rawOutput)).toHaveLength(0);
     } finally {
       stringify.mockRestore();
@@ -1460,6 +1514,15 @@ describe("extractMcpToolCallIdentity", () => {
       [
         `grep -n '<<EOF' run.sh\n${call} html_render '{"path":"/tmp/p.html"}'`,
         { ...render, input: page },
+      ],
+      [
+        "'{}' | & $env:T3_ACP_MCP_CALL orchestrator_capabilities -",
+        { server: "t3-code", tool: "orchestrator_capabilities" },
+      ],
+      ['echo {} | "%T3_ACP_MCP_CALL%" html_render -', render],
+      [
+        `& "C:\\Users\\Jo Doe\\.t3\\acp\\acp-mcp-call.cmd" html_render '{"path":"C:/p.html"}'`,
+        { ...render, input: { path: "C:/p.html" } },
       ],
       ['grep -c "acp-mcp-call" notes.txt', undefined],
       ['grep -n "acp-mcp-call html_render" README.md', undefined],

@@ -37,6 +37,7 @@ import { ProviderDriverError } from "../Errors.ts";
 import * as ResetCreditCoordinator from "../resetCreditCoordinator.ts";
 import {
   checkCodexProviderStatus,
+  CODEX_APP_SERVER_PROBE_TIMEOUT_MS,
   makeCodexAppServerHelper,
   makePendingCodexProvider,
   makeCodexSkillsProbe,
@@ -44,7 +45,7 @@ import {
   shouldRefreshCodexProviderOnInterval,
   withCodexAppServerClient,
 } from "../CodexProvider.ts";
-import { resolveCodexLaunchArgs } from "../codexLaunchArgs.ts";
+import { consumeCodexLaunchArgsOverride } from "../codexLaunchArgs.ts";
 import {
   watchDirectoryEntry,
   watchDirectoryReplacements,
@@ -76,6 +77,7 @@ import {
   codexHomeLaunchArgs,
   materializeCodexShadowHome,
   resolveCodexHomeLayout,
+  withCodexSqliteHome,
 } from "./CodexHomeLayout.ts";
 import { makeManagedCodexProvider } from "./CodexManagedProvider.ts";
 import { makeCodexCliAuth } from "../CodexCliAuth.ts";
@@ -230,15 +232,23 @@ export const CodexDriver: ProviderDriver<
     const installation = yield* CodexInstallation.CodexInstallation;
     const modelCatalog = yield* ModelCatalog.ModelCatalog;
     const currentCatalog = modelCatalog.current(DRIVER_KIND);
-    const processEnv = yield* withVendorCliInstallPath(
-      yield* mergeProviderInstanceEnvironment(environment, yield* HostProcess.Environment),
+    const { launchArgs, environment: consumedEnv } = consumeCodexLaunchArgsOverride(
+      config.launchArgs,
+      yield* withVendorCliInstallPath(
+        yield* mergeProviderInstanceEnvironment(environment, yield* HostProcess.Environment),
+      ),
     );
-    const environmentHome = processEnv.CODEX_HOME;
+    const instanceEnv = consumedEnv;
+    const environmentHome = instanceEnv.CODEX_HOME;
     const homeConfig =
       !config.homePath.trim() && environmentHome?.trim()
         ? { ...config, homePath: environmentHome }
         : config;
-    const homeLayout = yield* resolveCodexHomeLayout(homeConfig);
+    const homeLayout = yield* resolveCodexHomeLayout({
+      ...homeConfig,
+      launchArgs,
+    });
+    const processEnv = withCodexSqliteHome(homeLayout, instanceEnv);
     let login = { changed: Deferred.makeUnsafe<void>(), account: "" };
     const continuationIdentity = codexContinuationIdentity(homeLayout);
     const stampInstance = withInstanceIdentity({
@@ -272,7 +282,7 @@ export const CodexDriver: ProviderDriver<
       enabled,
       binaryPath: expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory),
       homePath: homeLayout.effectiveHomePath ?? "",
-      launchArgs: codexHomeLaunchArgs(pathService, homeLayout, config.launchArgs),
+      launchArgs: codexHomeLaunchArgs(pathService, homeLayout, launchArgs),
     } satisfies CodexSettings;
     const resolveInstallation = yield* makeCachedProviderMaintenanceResolution(
       resolveProviderMaintenanceCapabilitiesEffect(
@@ -404,7 +414,7 @@ export const CodexDriver: ProviderDriver<
       launch: {
         binaryPath: effectiveConfig.binaryPath,
         homePath: effectiveConfig.homePath,
-        launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
+        launchArgs: launchArgs,
         environment: processEnv,
       },
       onChanged: codexHelper.invalidateAll.pipe(
@@ -428,10 +438,18 @@ export const CodexDriver: ProviderDriver<
             probeSkills({
               binaryPath: effectiveConfig.binaryPath,
               homePath: effectiveConfig.homePath,
-              launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
+              launchArgs: launchArgs,
               cwd,
               environment: processEnv,
-            }).pipe(Effect.timeout(resolveProviderProbeTimeoutMs("codex", 20_000, processEnv))),
+            }).pipe(
+              Effect.timeout(
+                resolveProviderProbeTimeoutMs(
+                  "codex",
+                  CODEX_APP_SERVER_PROBE_TIMEOUT_MS,
+                  processEnv,
+                ),
+              ),
+            ),
           ]).pipe(
             Effect.map(([machineSnapshot, skills]) => ({ ...machineSnapshot, skills })),
             Effect.mapError(
@@ -454,7 +472,7 @@ export const CodexDriver: ProviderDriver<
             const { client } = yield* withCodexAppServerClient({
               binaryPath: effectiveConfig.binaryPath,
               homePath: effectiveConfig.homePath,
-              launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
+              launchArgs: launchArgs,
               cwd: process.cwd(),
               environment: processEnv,
             });

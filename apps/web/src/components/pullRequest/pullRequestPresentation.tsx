@@ -498,6 +498,7 @@ export function PullRequestActorAvatar({
       alt=""
       src={avatarUrl}
       loading="lazy"
+      referrerPolicy="no-referrer"
       className={cn("size-4 shrink-0 rounded-full bg-muted object-cover", className)}
       onError={() => setFailedAvatarUrl(avatarUrl)}
     />
@@ -730,7 +731,7 @@ export function summarizePullRequestChecks(
     );
   }
   if (pending > 0) return resolve(msg`${{ pending }} of ${{ total: checks.length }} running`);
-  return passed === checks.length
+  return passed > 0
     ? resolve(msg("All checks passed"))
     : resolve(msg`${{ passed }} of ${{ total: checks.length }} passing`);
 }

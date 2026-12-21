@@ -14,8 +14,10 @@ import {
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import * as IdAllocator from "./IdAllocator.ts";
@@ -74,14 +76,23 @@ const PROVIDER_FAILURE_CATEGORIES: Partial<
 
 // macOS privacy protection (TCC) refuses a CLI the project folder with EPERM.
 const PERMISSION_DENIED_OUTPUT = /\bEPERM\b|Operation not permitted/u;
+// glibc's loader, when an OS update removes or renames a library the CLI or its runtime links.
+const MISSING_SHARED_LIBRARY_OUTPUT = /error while loading shared libraries:/u;
 
 /**
  * What to do after a provider CLI exits on its own. Only recognises the
- * output; the output itself stays out of the message.
+ * output; the output itself stays out of the message. `access` replaces the
+ * macOS step for a CLI that runs as its own app, which macOS checks instead of T3 Code.
  */
-export function providerProcessExitGuidance(output: unknown): string {
+export function providerProcessExitGuidance(
+  output: unknown,
+  access = "allow T3 Code under System Settings > Privacy & Security > Files and Folders",
+): string {
+  if (typeof output === "string" && MISSING_SHARED_LIBRARY_OUTPUT.test(output)) {
+    return "It could not load a system library, often after an OS update. The server logs name the missing library. Reinstall or update the provider CLI or its runtime (such as Node.js), then retry the turn.";
+  }
   return typeof output === "string" && PERMISSION_DENIED_OUTPUT.test(output)
-    ? "It was denied access to a file or folder (EPERM). On macOS, allow T3 Code under System Settings > Privacy & Security > Files and Folders, or move the project out of Desktop, Documents, or Downloads, then retry the turn."
+    ? `It was denied access to a file or folder (EPERM). On macOS, ${access}, or move the project out of Desktop, Documents, or Downloads, then retry the turn.`
     : "Check the server logs for the provider's output, then retry the turn.";
 }
 
@@ -152,6 +163,7 @@ function curatedCauseMessages(cause: unknown): {
         case "ClaudeConversationNotFoundError":
         case "CursorModelUnavailableError":
         case "CodexGoalObjectiveTooLongError":
+        case "CodexAppServerInitializeTimeoutError":
         case "CodexAppServerUnresponsiveError":
         case "CodexAppServerRetiredError":
         case "ProviderSetupError":
@@ -215,13 +227,21 @@ function curatedCauseMessages(cause: unknown): {
           };
         }
         // ACP reserves -32000 for auth_required; the agent's own text is not shown.
-        case "AcpRequestError":
-          if ((cause as Record<string, unknown>).code !== -32000) break;
+        case "AcpRequestError": {
+          if ((cause as Record<string, unknown>).code === -32000) {
+            return {
+              known:
+                "The provider needs you to sign in. Sign in from its provider settings or with its own CLI or app, then retry the turn.",
+              category: categoryMessage(),
+            };
+          }
+          const rejection = stringField(cause, "errorMessage")?.trim();
+          if ((cause as Record<string, unknown>).method !== "authenticate" || !rejection) break;
           return {
-            known:
-              "The provider needs you to sign in. Sign in from its provider settings or with its own CLI or app, then retry the turn.",
+            known: `Sign-in failed. The provider reported: ${rejection}`,
             category: categoryMessage(),
           };
+        }
         case "ContextHandoffDeliveryUncertainError":
           return {
             known:
@@ -270,7 +290,16 @@ export function knownProviderFailureMessage(cause: unknown): string | undefined 
   return curatedCauseMessages(cause).known;
 }
 
-function stringField(value: unknown, key: "message" | "code"): string | undefined {
+/**
+ * The curated message of a domain error or provider-stage wrapper in a
+ * failure's cause chain, if any.
+ */
+export function curatedProviderFailureMessage(cause: unknown): string | undefined {
+  const curated = curatedCauseMessages(cause);
+  return curated.known ?? curated.category;
+}
+
+function stringField(value: unknown, key: "message" | "code" | "errorMessage"): string | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   try {
     const candidate = (value as Record<string, unknown>)[key];
@@ -424,6 +453,27 @@ export function makeProviderFailureTurnItem(input: {
  * hung request can take minutes per attempt and its CLI bounds quick failures.
  */
 export const PROVIDER_RETRY_BUDGET_MS = 10 * 60 * 1000;
+
+const AWAKE_TICK_MS = 30_000;
+const SUSPENDED_TICK_OVERRUN_MS = 15_000;
+
+/**
+ * Waits until `millis` of time the server could run has passed. A tick that overran
+ * by far was spent suspended (system sleep), so it counts for nothing and the wait
+ * gets a full tick after a wake to read output that piled up while asleep.
+ */
+export const sleepWhileAwake = Effect.fn("ProviderFailure.sleepWhileAwake")(function* (
+  millis: number,
+) {
+  let awake = 0;
+  while (awake < millis) {
+    const tick = Math.min(AWAKE_TICK_MS, millis - awake);
+    const before = yield* Clock.currentTimeMillis;
+    yield* Effect.sleep(tick);
+    const elapsed = (yield* Clock.currentTimeMillis) - before;
+    if (elapsed <= tick + SUSPENDED_TICK_OVERRUN_MS) awake += tick;
+  }
+});
 
 export function makeProviderRetryTurnItem(input: {
   readonly id?: TurnItemId;

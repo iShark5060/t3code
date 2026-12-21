@@ -174,6 +174,10 @@ it.effect.each([
       const detail = yield* provider.getChangeRequest(requiredChecksInput);
       for (const checks of [summary.checks, detail.checks]) {
         assert.deepStrictEqual(
+          checks.filter((check) => check.unreported).map((check) => check.name),
+          [missing],
+        );
+        assert.deepStrictEqual(
           checks.map((check) => [check.name, check.status, check.required]),
           [
             ["ci/optional-lint", "failure", undefined],
@@ -327,7 +331,11 @@ it.effect.each([
       if (readPreview === undefined) return yield* Effect.die("preview read missing");
       const input = { cwd: "/repo", repository: "maria/project", host: "forgejo.test", number: 42 };
       const preview = yield* readPreview(input);
-      assert.deepStrictEqual(requests, ["repos/maria/project/pulls/42"]);
+      assert.deepStrictEqual(requests, [
+        "repos/maria/project/pulls/42",
+        "repos/maria/project/statuses/head?sort=recentupdate&limit=50&page=1",
+        "repos/maria/project/branches/main",
+      ]);
       assert.strictEqual(preview.isDraft, isDraft);
       assert.strictEqual(preview.title, title);
       assert.strictEqual(preview.state, "open");
@@ -1788,4 +1796,239 @@ it.effect(
       assert.strictEqual(timedOut.detail, "Forgejo API request timed out.");
     });
   },
+);
+
+it("matches an SSH remote to a gt login whose ssh_host names the default port", () => {
+  const login = {
+    name: "git.example.com",
+    url: "https://git.example.com",
+    user: "maria",
+    default: "true",
+    ssh_host: "git-ssh.example.com:22",
+  };
+  for (const remoteUrl of [
+    "git@git-ssh.example.com:owner/repo.git",
+    "ssh://git@git-ssh.example.com/owner/repo.git",
+  ]) {
+    const remote = ForgejoCli.parseForgejoRemote(remoteUrl);
+    assert.isNotNull(remote);
+    assert.deepStrictEqual(ForgejoCli.matchForgejoLogin([login], remote!), login, remoteUrl);
+  }
+});
+
+it("matches a Forgejo mount after decoding unreserved URL escapes", () => {
+  const root = {
+    name: "root",
+    url: "http://forgejo.local:4000",
+    user: "maria",
+    default: "true",
+  };
+  const mounted = {
+    name: "gitea",
+    url: "http://forgejo.local:4000/gitea",
+    user: "maria",
+    default: "false",
+  };
+  const rootAndMounted = [root, mounted];
+  for (const remoteUrl of [
+    "http://forgejo.local:4000/gitea/maria/project.git",
+    "http://forgejo.local:4000/%67itea/maria/project.git",
+  ]) {
+    const remote = ForgejoCli.parseForgejoRemote(remoteUrl);
+    assert.isNotNull(remote);
+    assert.strictEqual(
+      ForgejoCli.matchForgejoLogin(rootAndMounted, remote!)?.url,
+      "http://forgejo.local:4000/gitea",
+    );
+    assert.strictEqual(
+      ForgejoCli.matchForgejoLogin([mounted], remote!)?.url,
+      "http://forgejo.local:4000/gitea",
+    );
+  }
+  const encodedSlash = ForgejoCli.parseForgejoRemote(
+    "http://forgejo.local:4000/gitea%2Fmaria/project.git",
+  );
+  assert.strictEqual(
+    ForgejoCli.matchForgejoLogin(rootAndMounted, encodedSlash!)?.url,
+    "http://forgejo.local:4000",
+  );
+  const wrongCaseMount = ForgejoCli.parseForgejoRemote(
+    "http://forgejo.local:4000/%47itea/maria/project.git",
+  );
+  assert.strictEqual(
+    ForgejoCli.matchForgejoLogin(rootAndMounted, wrongCaseMount!)?.url,
+    "http://forgejo.local:4000",
+  );
+  const proxy = {
+    name: "proxy",
+    url: "http://forgejo.local:4000/proxy%2Egit",
+    user: "maria",
+    default: "false",
+  };
+  assert.strictEqual(
+    ForgejoCli.matchForgejoLogin(
+      [root, proxy],
+      ForgejoCli.parseForgejoRemote("http://forgejo.local:4000/proxy%2Egit/maria/project.git")!,
+    )?.url,
+    "http://forgejo.local:4000/proxy%2Egit",
+  );
+});
+
+it.effect("strips an escaped Forgejo mount from repository paths and API routes", () =>
+  Effect.gen(function* () {
+    const cli = yield* ForgejoCli.make;
+    const escapedMountRepository = yield* cli.resolveRepository({
+      cwd: "/repo",
+      repository: "https://code.test/%66orgejo/maria/project.git",
+    });
+    assert.strictEqual(escapedMountRepository.baseUrl, "https://code.test/forgejo");
+    assert.strictEqual(escapedMountRepository.repository, "maria/project");
+    for (const [repository, path] of [
+      ["forgejo/maria/project", "repos/forgejo/maria/project/pulls?state=open"],
+      ["forgejo/maria/project", "repos/forgejo/maria/project"],
+      ["forgejo/maria/project", "repos/reviewer/project/contents/file.ts"],
+      ["%66orgejo/maria/project", "repos/%2566orgejo/maria/project"],
+    ] as const) {
+      yield* cli.api({
+        cwd: "/repo",
+        repository,
+        context: {
+          provider: {
+            kind: SourceControlProviderKind.make("forgejo"),
+            name: "code.test",
+            baseUrl: "https://code.test/forgejo",
+          },
+          remoteName: "origin",
+          remoteUrl: "https://code.test/forgejo/maria/project.git",
+        },
+        path,
+      });
+    }
+  }).pipe(
+    Effect.provideService(
+      FileSystem.FileSystem,
+      FileSystem.makeNoop({ exists: () => Effect.succeed(false) }),
+    ),
+    Effect.provideService(
+      HttpClient.HttpClient,
+      HttpClient.make(() => {
+        throw new Error("gt must handle its own HTTP request");
+      }),
+    ),
+    Effect.provide(
+      TestSourceControlHost.layer({
+        process: {
+          run: (input) => {
+            if (input.command === "git")
+              return Effect.succeed(
+                processOutput("", { exitCode: ChildProcessSpawner.ExitCode(2) }),
+              );
+            if (input.args[0] === "auth")
+              return Effect.succeed(
+                processOutput(
+                  encodeJson([{ host: "https://code.test/forgejo", user: "maria", active: true }]),
+                ),
+              );
+            assert.strictEqual(input.command, "gt");
+            assert.strictEqual(input.args[0], "api");
+            const url = input.args.at(-1) ?? "";
+            assert.match(url, /^https:\/\/code\.test\/forgejo\/api\/v1\/repos\//);
+            assert.notInclude(url, "/forgejo/api/v1/repos/forgejo/");
+            return Effect.succeed(processOutput("{}", { stderr: "HTTP/1.1 200 OK\n" }));
+          },
+        },
+      }),
+    ),
+  ),
+);
+
+it.effect(
+  "preserves .git server mounts for host-only API calls while stripping repo suffixes",
+  () =>
+    Effect.gen(function* () {
+      const cli = yield* ForgejoCli.make;
+      for (const serverUrl of ["https://code.test/proxy%2Egit", "https://code.test/proxy.git"]) {
+        const viewer = yield* cli.api({ cwd: "/repo", repository: serverUrl, path: "user" });
+        assert.strictEqual(viewer.stdout, '{"login":"maria"}');
+      }
+      const repository = yield* cli.resolveRepository({
+        cwd: "/repo",
+        repository: "https://code.test/proxy%2Egit/maria/project.git",
+      });
+      assert.strictEqual(repository.baseUrl, "https://code.test/proxy%2Egit");
+      assert.strictEqual(repository.repository, "maria/project");
+    }).pipe(
+      Effect.provideService(
+        FileSystem.FileSystem,
+        FileSystem.makeNoop({ exists: () => Effect.succeed(false) }),
+      ),
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make(() => {
+          throw new Error("gt must handle its own HTTP request");
+        }),
+      ),
+      Effect.provide(
+        TestSourceControlHost.layer({
+          process: {
+            run: (input) => {
+              if (input.command === "git")
+                return Effect.succeed(
+                  processOutput("", { exitCode: ChildProcessSpawner.ExitCode(2) }),
+                );
+              if (input.args[0] === "auth")
+                return Effect.succeed(
+                  processOutput(
+                    encodeJson([
+                      { host: "https://code.test/proxy%2Egit", user: "maria", active: true },
+                    ]),
+                  ),
+                );
+              assert.strictEqual(input.command, "gt");
+              assert.strictEqual(input.args.at(-1), "https://code.test/proxy%2Egit/api/v1/user");
+              return Effect.succeed(
+                processOutput('{"login":"maria"}', { stderr: "HTTP/1.1 200 OK\n" }),
+              );
+            },
+          },
+        }),
+      ),
+    ),
+);
+
+it.effect("strips an escaped Forgejo mount from a refined repository web URL", () =>
+  Effect.gen(function* () {
+    const provider = yield* ForgejoSourceControlProvider.make;
+    const identity = {
+      canonicalKey: "forge.test/team/repo",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "http://forge.test:3000/%67it/team/repo.git",
+      },
+      rootPath: "/repo",
+      provider: SourceControlProviderKind.make("unknown"),
+    };
+    const refined = yield* provider.refineRepositoryIdentity!({
+      identity,
+      resolveContext: ({ context }) =>
+        Effect.succeed({
+          ...context,
+          provider: {
+            kind: SourceControlProviderKind.make("forgejo"),
+            name: "forge.test",
+            baseUrl: "http://forge.test:3000/git/",
+          },
+        }),
+    });
+    assert.strictEqual(refined.webUrl, "http://forge.test:3000/git/team/repo");
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.succeed(FileSystem.FileSystem, FileSystem.makeNoop({})),
+        TestSourceControlHost.layer({ process: {} }),
+        Layer.mock(ForgejoCli.ForgejoCli)({}),
+      ),
+    ),
+  ),
 );

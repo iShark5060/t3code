@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { diskChange, isSaveChord } from "./WorkflowDefinitionEditor.logic";
+import { cancelsNaming, diskChange, isSaveChord } from "./WorkflowDefinitionEditor.logic";
 
 describe("diskChange", () => {
   it.each([
@@ -25,15 +25,35 @@ describe("diskChange", () => {
 });
 
 describe("isSaveChord", () => {
-  const plain = { key: "s", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false };
+  const plain = {
+    key: "s",
+    code: "KeyS",
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+  };
   it.each([
     ["Cmd+S on macOS", { ...plain, metaKey: true }, true, true],
     ["Ctrl+S elsewhere", { ...plain, ctrlKey: true }, false, true],
+    ["Ctrl+S on a non-Latin layout", { ...plain, key: "ы", ctrlKey: true }, false, true],
     ["Ctrl+S on macOS", { ...plain, ctrlKey: true }, true, false],
     ["Cmd+Shift+S", { ...plain, metaKey: true, shiftKey: true, key: "S" }, true, false],
     ["Ctrl+Alt+S", { ...plain, ctrlKey: true, altKey: true }, false, false],
     ["Cmd+Ctrl+S", { ...plain, metaKey: true, ctrlKey: true }, true, false],
   ])("%s", (_name, event, mac, expected) => {
     expect(isSaveChord(event, mac)).toBe(expected);
+  });
+});
+
+describe("cancelsNaming", () => {
+  it("leaves an Escape that cancels IME composition to the IME", () => {
+    expect(cancelsNaming({ key: "Escape", isComposing: true, keyCode: 27 })).toBe(false);
+    expect(cancelsNaming({ key: "Escape", isComposing: false, keyCode: 229 })).toBe(false);
+  });
+
+  it("drops the name on a plain Escape", () => {
+    expect(cancelsNaming({ key: "Escape", isComposing: false, keyCode: 27 })).toBe(true);
+    expect(cancelsNaming({ key: "r", isComposing: false, keyCode: 82 })).toBe(false);
   });
 });

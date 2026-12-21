@@ -33,7 +33,11 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
 
-import { ACCESS_HINT_STAKES, GH_PROCESS_CONCURRENCY } from "./GitHubCredentials.ts";
+import {
+  ACCESS_HINT_STAKES,
+  GH_PROCESS_CONCURRENCY,
+  gitHubTokenSlot,
+} from "./GitHubCredentials.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
@@ -237,7 +241,7 @@ export const makeDiscovery = Effect.gen(function* () {
     installHint: discovery.installHint,
     probe: Effect.fn("GitHubSourceControlProvider.discovery")(function* (cwd: string) {
       const current = yield* sourceControlHost.settings
-        .getWithSecrets(GitHubClient.definition.kind)
+        .getWithSecrets(GitHubClient.definition.kind, gitHubTokenSlot("github.com"))
         .pipe(Effect.orElseSucceed(() => undefined));
       const settings = readSourceControlHostSettings(
         GitHubClient.settings,
@@ -325,6 +329,8 @@ export const makeDiscovery = Effect.gen(function* () {
       const host = gitHubApiHostForRemote(context.remoteUrl) ?? url.host;
       // A timeout or keyring failure propagates: the registry does not keep that answer.
       return api.credential(host).pipe(
+        // Most unknown hosts are not GitHub: only this span records a failure, and only a real one.
+        Effect.withTracerEnabled(false),
         Effect.as(true),
         Effect.catchTags({
           GitHubCliMissingError: () => Effect.succeed(false),
@@ -450,6 +456,7 @@ function fromGitHubApiError(
     case "GitHubApiRequestError":
       return failure(error.message.trim() || "GitHub request failed.", error, "unreachable");
     case "GitHubCliFailedError":
+    case "GitHubCliOutdatedError":
     case "GitHubCliTimeoutError":
     case "GitHubAppSessionError":
       return failure(error.message.trim() || "GitHub request failed.", error);
@@ -1270,6 +1277,9 @@ export const make = Effect.gen(function* () {
               body: {
                 base: input.baseRefName,
                 head: input.headSelector,
+                ...(input.source?.repository === undefined
+                  ? {}
+                  : { head_repo: input.source.repository }),
                 title: input.title,
                 body,
                 maintainer_can_modify: true,

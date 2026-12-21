@@ -23,6 +23,37 @@ const LANGUAGE_FILLER_WORDS: Readonly<Record<string, readonly string[]>> = {
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const WORD_CHARACTER = "[\\p{L}\\p{M}\\p{N}_]";
+// Polish pauses must stand alone. A period can also be part of a name such as eee.pl.
+const POLISH_PAUSE = new RegExp(
+  `(?<=^|[\\s,])(?:y{3,4}|e{3,4})(?=[\\s,]|$|[.?!…;:](?!${WORD_CHARACTER})),?`,
+  "giu",
+);
+
+function removePolishHesitations(text: string) {
+  const ending = /[^\S\r\n]*([.?!…;:]+|$)/uy;
+  let result = "";
+  let cursor = 0;
+  let next = POLISH_PAUSE.exec(text);
+  while (next) {
+    const match = next;
+    next = POLISH_PAUSE.exec(text);
+    result += text.slice(cursor, match.index);
+    cursor = match.index + match[0].length;
+    ending.lastIndex = cursor;
+    const suffix = ending.exec(text);
+    if (!suffix || (next && next.index < ending.lastIndex)) continue;
+
+    let end = result.length;
+    while (end > 0 && /[^\S\r\n]/u.test(result.charAt(end - 1))) end--;
+    if (end > 0 && result[end - 1] === ",") end--;
+    result = result.slice(0, end);
+    const punctuation = suffix[1]!;
+    const afterAbbreviation = /[\p{L}\p{N}]\.$/u.test(result) && /^[?!…;:]/u.test(punctuation);
+    if (result && (afterAbbreviation || !/[,.?!…;:\r\n]$/u.test(result))) result += punctuation;
+    cursor = ending.lastIndex;
+  }
+  return result + text.slice(cursor);
+}
 const FILLER_REGEX_CACHE_MAX = 64;
 const fillerRegexCache = new Map<string, RegExp>();
 
@@ -35,7 +66,7 @@ function getFillerPattern(baseLanguage: string | undefined, cuePattern: string |
       ...(baseLanguage ? (LANGUAGE_FILLER_WORDS[baseLanguage] ?? []) : []),
     ];
     pattern = new RegExp(
-      `(?<!${WORD_CHARACTER})(?:(${cuePattern || "(?!)"})(?!${WORD_CHARACTER})|(?:${words.map(escapeRegex).join("|")})(?!${WORD_CHARACTER})[,.]?)`,
+      `(?<!${WORD_CHARACTER})(?:(${cuePattern || "(?!)"})(?!${WORD_CHARACTER})|(?<!-)(?:${words.map(escapeRegex).join("|")})(?!${WORD_CHARACTER}|-),?)`,
       "giu",
     );
     if (fillerRegexCache.size >= FILLER_REGEX_CACHE_MAX) fillerRegexCache.clear();
@@ -53,7 +84,40 @@ export function removeSpeechFillerWords(
   const baseLanguage = language?.split(/[-_]/, 1)[0]?.toLowerCase();
   const cuePattern = correctionCue?.trim().split(/\s+/).map(escapeRegex).join("\\s+");
   const pattern = getFillerPattern(baseLanguage, cuePattern);
-  const filtered = text.replace(pattern, (_match, cue: string | undefined) => cue ?? "");
+  const ending = /[^\S\r\n]*(?:[.?!…;:](?![\p{L}\p{N}_])|$)/uy;
+  let withoutFillers = "";
+  let before = "";
+  let cursor = 0;
+  for (const match of text.matchAll(pattern)) {
+    const cue = match[1];
+    if (cue) {
+      if (cue.endsWith(",")) {
+        const end = match.index + cue.length;
+        withoutFillers += before + text.slice(cursor, end);
+        before = "";
+        cursor = end;
+      }
+      continue;
+    }
+    const gap = text.slice(cursor, match.index);
+    if (/\S|[\r\n]/.test(gap)) {
+      withoutFillers += before;
+      before = gap;
+    }
+    cursor = match.index + match[0].length;
+    ending.lastIndex = cursor;
+    if (!ending.test(text)) continue;
+    const separator = /(?<=[^\s.?!…;:]),?[^\S\r\n]*$/u.exec(before);
+    if (separator) {
+      before = before.slice(0, separator.index);
+    } else if (text[cursor] === "." && text[cursor + 1] !== ".") {
+      cursor++;
+      withoutFillers += before;
+      before = "";
+    }
+  }
+  withoutFillers += before + text.slice(cursor);
+  const filtered = baseLanguage === "pl" ? removePolishHesitations(withoutFillers) : withoutFillers;
   return filtered
     .replace(/[^\S\r\n]{2,}/g, " ")
     .replace(/[^\S\r\n]*([\r\n])[^\S\r\n]*/g, "$1")

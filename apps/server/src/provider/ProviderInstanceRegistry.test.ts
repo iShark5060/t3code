@@ -3,6 +3,7 @@ import * as CodexInstallation from "./CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "./CodexManagedTokenBroker.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -16,6 +17,8 @@ import {
   ProviderInstanceId,
   ProviderSessionId,
   ThreadId,
+  type ModelSelection,
+  type ServerProvider,
   SecretProviderId,
   SettingsSecretValue,
   type SecretReference,
@@ -33,13 +36,17 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ClaudeAdapter from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -578,6 +585,158 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.live(
+    "does not report a rejected Claude subscription as authenticated after a usage refresh",
+    () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const fixtures = yield* makeTildeProviderFixtures();
+        const adapter = vi.spyOn(ClaudeAdapter, "createClaudeAdapter");
+        yield* Effect.addFinalizer(() => Effect.sync(() => adapter.mockRestore()));
+
+        const claudeId = ProviderInstanceId.make("claude_rejected_subscription");
+        const { registry } = yield* makeProviderInstanceRegistry<ClaudeDriverEnv>({
+          drivers: [ClaudeDriver],
+          configMap: {
+            [claudeId]: {
+              driver: ClaudeDriver.driverKind,
+              enabled: true,
+              config: makeClaudeConfig({
+                enabled: true,
+                binaryPath: fixtures.claudeBinaryPath,
+                homePath: fixtures.claudeHomePath,
+              }),
+            },
+          },
+        });
+        const claude = (yield* registry.getInstance(claudeId))!;
+        const published = yield* Queue.unbounded<ServerProvider>();
+        yield* Stream.runForEach(claude.snapshot.streamChanges, (provider) =>
+          Queue.offer(published, provider),
+        ).pipe(Effect.forkScoped);
+        const awaitPublished = (status: ServerProvider["status"]): Effect.Effect<ServerProvider> =>
+          Queue.take(published).pipe(
+            Effect.filterOrElse(
+              (provider) => provider.status === status,
+              () => awaitPublished(status),
+            ),
+          );
+        const refresh = (claude.invalidateCaches ?? Effect.void).pipe(
+          Effect.andThen(claude.snapshot.refresh),
+        );
+        const ready = { status: "ready", auth: { status: "authenticated" } };
+        const rejected = { status: "warning", auth: { status: "unknown" }, modelsRetained: true };
+
+        expect(yield* claude.snapshot.refresh).toMatchObject(ready);
+        expect((yield* Queue.clear(published)).filter((provider) => !provider.installed)).toEqual(
+          [],
+        );
+
+        yield* claude.orchestrationAdapter.openSession({
+          threadId: ThreadId.make("thread-claude-rejected-subscription"),
+          providerSessionId: ProviderSessionId.make("provider-session-claude-rejected"),
+          modelSelection: {
+            instanceId: claudeId,
+            model: "claude-sonnet-4-6",
+          } satisfies ModelSelection,
+          runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd: fixtures.claudeHomePath,
+          }),
+        });
+        const report = adapter.mock.calls.find(([input]) => input.instanceId === claudeId)?.[1]
+          ?.onModelAuthentication;
+        expect(report).toBeDefined();
+        if (!report) return;
+
+        const workspace = yield* fileSystem.makeTempDirectoryScoped();
+        yield* fileSystem.makeDirectory(path.join(workspace, ".claude"));
+        yield* fileSystem.writeFileString(
+          path.join(workspace, ".claude", "settings.json"),
+          '{ "apiKeyHelper": "echo key" }',
+        );
+        yield* report("rejected", workspace);
+        expect(yield* claude.snapshot.getSnapshot).toMatchObject(ready);
+
+        yield* report("rejected", null);
+        expect(yield* awaitPublished("warning")).toMatchObject(rejected);
+        yield* report("accepted", workspace);
+        expect(yield* refresh).toMatchObject(rejected);
+
+        yield* Queue.clear(published);
+        yield* report("accepted", null);
+        expect(yield* awaitPublished("ready")).toMatchObject(ready);
+        expect(yield* claude.snapshot.getSnapshot).toMatchObject(ready);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "does not judge the saved sign-in when launch settings or a relative home replace it",
+    () =>
+      Effect.gen(function* () {
+        const fixtures = yield* makeTildeProviderFixtures();
+        const adapter = vi.spyOn(ClaudeAdapter, "createClaudeAdapter");
+        yield* Effect.addFinalizer(() => Effect.sync(() => adapter.mockRestore()));
+        const savedId = ProviderInstanceId.make("claude_saved_sign_in");
+        const settingsId = ProviderInstanceId.make("claude_launch_settings");
+        const relativeId = ProviderInstanceId.make("claude_relative_home");
+        const entry = { driver: ClaudeDriver.driverKind, enabled: true };
+        const binaryPath = fixtures.claudeBinaryPath;
+        const { registry } = yield* makeProviderInstanceRegistry<ClaudeDriverEnv>({
+          drivers: [ClaudeDriver],
+          configMap: {
+            [savedId]: {
+              ...entry,
+              config: makeClaudeConfig({ binaryPath, homePath: fixtures.claudeHomePath }),
+            },
+            [settingsId]: {
+              ...entry,
+              config: makeClaudeConfig({
+                binaryPath,
+                homePath: fixtures.claudeHomePath,
+                launchArgs: "--settings ./gateway.json",
+              }),
+            },
+            [relativeId]: {
+              ...entry,
+              environment: [
+                { name: "CLAUDE_CONFIG_DIR", value: "relative-home", sensitive: false },
+              ],
+              config: makeClaudeConfig({ binaryPath }),
+            },
+          },
+        });
+        const load = (instanceId: ProviderInstanceId) =>
+          Effect.gen(function* () {
+            const instance = (yield* registry.getInstance(instanceId))!;
+            yield* instance.orchestrationAdapter.openSession({
+              threadId: ThreadId.make(`thread-${instanceId}`),
+              providerSessionId: ProviderSessionId.make(`session-${instanceId}`),
+              modelSelection: { instanceId, model: "claude-sonnet-4-6" },
+              runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                cwd: fixtures.claudeHomePath,
+              }),
+            });
+          });
+        yield* load(savedId);
+        yield* load(settingsId);
+        yield* load(relativeId);
+        const reports = (instanceId: ProviderInstanceId) =>
+          adapter.mock.calls.find(([input]) => input.instanceId === instanceId)?.[1]
+            ?.onModelAuthentication;
+
+        expect(reports(savedId)).toBeDefined();
+        expect(reports(settingsId)).toBeUndefined();
+        expect(reports(relativeId)).toBeUndefined();
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("scopes Claude's one-probe fallback to the logged-in organization", () =>
     Effect.gen(function* () {
       if (yield* HostProcess.isWindows) return;
@@ -1041,10 +1200,33 @@ describe("ProviderInstanceRegistry secret environment", () => {
     });
   });
 
+  it.effect(
+    "follows the instance switch when legacy config disagrees during reconciliation",
+    () => {
+      const fixture = setup({ [secret.reference]: "sk-live" });
+      return Effect.gen(function* () {
+        const { registry, mutator } = yield* fixture.make;
+        const entry = fixture.configMap[instanceId]!;
+        const readsAtStartup = fixture.reads.length;
+        yield* mutator.reconcile({
+          [instanceId]: { ...entry, enabled: false, config: { enabled: true } },
+        });
+        expect((yield* registry.getInstance(instanceId))?.enabled).toBe(false);
+        expect(fixture.reads).toHaveLength(readsAtStartup);
+
+        yield* mutator.reconcile({
+          [instanceId]: { ...entry, enabled: true, config: { enabled: false } },
+        });
+        expect((yield* registry.getInstance(instanceId))?.enabled).toBe(true);
+        expect(fixture.created.at(-1)?.[0]?.value).toBe("sk-live");
+      });
+    },
+  );
+
   // An empty secret must not let a driver fall back to a credential the server inherited.
   it.effect.each([
     ["missing", {}],
-    ["empty", { [secret.reference]: " " }],
+    ["empty", { [secret.reference]: "" }],
   ] as const)("marks an instance unavailable when its secret is %s", ([, initial]) => {
     const fixture = setup(initial);
     return Effect.gen(function* () {

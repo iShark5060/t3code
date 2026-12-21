@@ -43,6 +43,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as Sink from "effect/Sink";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import { expect } from "vite-plus/test";
@@ -274,7 +275,11 @@ const createManager = (
 ): Effect.Effect<
   ManagerFixture,
   PlatformError.PlatformError,
-  FileSystem.FileSystem | Path.Path | Scope.Scope | ProcessRunner.ProcessRunner
+  | FileSystem.FileSystem
+  | Path.Path
+  | Scope.Scope
+  | ProcessRunner.ProcessRunner
+  | ChildProcessSpawner.ChildProcessSpawner
 > =>
   Effect.flatMap(Effect.service(FileSystem.FileSystem), (fs) =>
     Effect.gen(function* () {
@@ -1719,6 +1724,22 @@ it.layer(
     }),
   );
 
+  it.effect.each(["appended", "capped"] as const)("keeps %s terminal history owner-only", (write) =>
+    Effect.gen(function* () {
+      if ((yield* HostProcess.Platform) === "win32") return;
+      const fs = yield* FileSystem.FileSystem;
+      const { manager, ptyAdapter, logsDir } = yield* createManager(5, {
+        historyByteLimit: write === "capped" ? 10 : 1_000,
+      });
+      yield* manager.open(openInput());
+      ptyAdapter.processes[0]!.emitData(write === "capped" ? "a".repeat(32) : "secret\n");
+      yield* manager.close({ threadId: "thread-1" });
+
+      expect((yield* fs.stat(logsDir)).mode & 0o777).toBe(0o700);
+      expect((yield* fs.stat(yield* historyLogPath(logsDir))).mode & 0o777).toBe(0o600);
+    }),
+  );
+
   it.effect("clears a terminal that keeps printing while its history is saved", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -1950,6 +1971,158 @@ it.layer(
     }),
   );
 
+  it.effect(
+    "drops bash's idle prompt from reopened history but keeps drafts and running commands",
+    () =>
+      Effect.gen(function* () {
+        const { manager, ptyAdapter } = yield* createManager();
+        // Captured from bash 5.2 with Ubuntu's default prompt and no shell integration.
+        const prompt =
+          "\u001b[?2004h\u001b]0;user@host: ~\u0007\u001b[01;32muser@host\u001b[00m:\u001b[01;34m~\u001b[00m$ ";
+        const idle = `${prompt}echo HELLO\r\n\u001b[?2004l\rHELLO\r\n`;
+        const idlePrompt = `\u001b]133;A\u0007${prompt}\u001b]133;B\u0007`;
+        const running = `${prompt}echo working; read answer\r\n\u001b[?2004l\rworking\r\n`;
+
+        yield* manager.open(openInput());
+        ptyAdapter.processes[0]!.emitData(`${idle}${prompt}`);
+        yield* manager.close({ threadId: "thread-1" });
+        expect((yield* manager.open(openInput())).history.startsWith(`${idle}\u001b[?1049h`)).toBe(
+          true,
+        );
+
+        ptyAdapter.processes[1]!.emitData(`${idle}${idlePrompt}`);
+        yield* manager.close({ threadId: "thread-1" });
+        expect((yield* manager.open(openInput())).history.startsWith(`${idle}\u001b[?1049h`)).toBe(
+          true,
+        );
+
+        ptyAdapter.processes[2]!.emitData(running);
+        yield* manager.close({ threadId: "thread-1" });
+        expect((yield* manager.open(openInput())).history).toContain(running);
+
+        ptyAdapter.processes[3]!.emitData(`${prompt}echo recover-me`);
+        yield* manager.close({ threadId: "thread-1" });
+        expect((yield* manager.open(openInput())).history).toContain(`${prompt}echo recover-me`);
+
+        const earlierCommand = "\u001b[?2004hls -la\r\n\u001b[?2004l\routput\r\n";
+        const prefixDraft = "\u001b[?2004hls";
+        ptyAdapter.processes[4]!.emitData(`${earlierCommand}${prefixDraft}`);
+        yield* manager.close({ threadId: "thread-1" });
+        expect((yield* manager.open(openInput())).history).toContain(
+          `${earlierCommand}${prefixDraft}\u001b[?1049h`,
+        );
+
+        const dollarDraft = `${prompt}draft$ `;
+        ptyAdapter.processes[5]!.emitData(`${idle}${dollarDraft}`);
+        yield* manager.close({ threadId: "thread-1" });
+        expect((yield* manager.open(openInput())).history).toContain(dollarDraft);
+
+        const shellIntegrationOutput =
+          "\u001b]133;C\u0007ls -la\r\n" +
+          "\u001b]133;D;0\u0007output-before\r\n" +
+          "\u001b]133;A\u0007user@host$ \u001b]133;B\u0007" +
+          "\u001b]133;C\u0007run-task\r\nACTIVE_COMMAND_OUTPUT\r\n";
+        ptyAdapter.processes[6]!.emitData(shellIntegrationOutput);
+        yield* manager.close({ threadId: "thread-1" });
+        expect((yield* manager.open(openInput())).history).toContain("ACTIVE_COMMAND_OUTPUT");
+
+        const markedDraft = "\u001b]133;A\u0007user@host$ \u001b]133;B\u0007\u001b[?2004hdraft";
+        ptyAdapter.processes[7]!.emitData(markedDraft);
+        yield* manager.close({ threadId: "thread-1" });
+        const reopenedWithMarkedDraft = yield* manager.open(openInput());
+        const trailingDraft = reopenedWithMarkedDraft.history.slice(
+          reopenedWithMarkedDraft.history.lastIndexOf("ACTIVE_COMMAND_OUTPUT\r\n"),
+        );
+        expect(trailingDraft).toContain(markedDraft);
+      }),
+  );
+
+  it.effect("keeps command output when a C marker follows the last A marker", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager();
+      yield* manager.open(openInput());
+      // The second command started but the server closed before another A marker arrived.
+      const secondCommand =
+        "\u001b]133;C\u0007first-command\r\n" +
+        "\u001b]133;A\u0007user@host$ \u001b]133;B\u0007" +
+        "\u001b]133;C\u0007second-command\r\nSECOND_COMMAND_OUTPUT\r\n";
+      ptyAdapter.processes[0]!.emitData(secondCommand);
+      yield* manager.close({ threadId: "thread-1" });
+      expect((yield* manager.open(openInput())).history).toContain(
+        "second-command\r\nSECOND_COMMAND_OUTPUT",
+      );
+    }),
+  );
+
+  it.effect("keeps a draft that starts an earlier command line", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager();
+      yield* manager.open(openInput());
+      const earlierCommand = "\u001b[?2004huser@host$ ls -la\r\n\u001b[?2004l\rtotal 0\r\n";
+      const prefixDraft = "\u001b[?2004huser@host$ ls";
+      ptyAdapter.processes[0]!.emitData(`${earlierCommand}${prefixDraft}`);
+      yield* manager.close({ threadId: "thread-1" });
+      expect((yield* manager.open(openInput())).history).toContain(
+        `${earlierCommand}${prefixDraft}\u001b[?1049h`,
+      );
+    }),
+  );
+
+  it.effect("handles OSC 133 prompt markers and repeated multi-line bash prompts", () =>
+    Effect.gen(function* () {
+      const reopenHistory = Effect.fnUntraced(function* (data: string) {
+        const { manager, ptyAdapter } = yield* createManager();
+        yield* manager.open(openInput());
+        ptyAdapter.processes[0]!.emitData(data);
+        yield* manager.close({ threadId: "thread-1" });
+        return (yield* manager.open(openInput())).history;
+      });
+
+      const prompt = "\u001b[01;32muser@host\u001b[00m$ ";
+      for (const { marker, terminator } of [
+        { marker: "B", terminator: "\u0007" },
+        { marker: "I", terminator: "\u001b\\" },
+      ]) {
+        const markedPrompt =
+          `\u001b]133;A;redraw=1${terminator}${prompt}` +
+          `\u001b]133;${marker};source=gh${terminator}`;
+        const history = yield* reopenHistory(markedPrompt);
+        expect(history).not.toContain(markedPrompt);
+        expect(history).toContain("\u001b[?1049h");
+      }
+
+      const noise = "\u001b[0m\u001b[?25h\r\n";
+      const markedPromptWithNoise =
+        `\u001b]133;A;redraw=1\u0007${prompt}\u001b]133;B;source=gh\u001b\\` + noise;
+      const historyWithNoise = yield* reopenHistory(markedPromptWithNoise);
+      expect(historyWithNoise).toContain(noise);
+      expect(historyWithNoise).not.toContain(prompt);
+
+      const markedPromptWithOutput = `\u001b]133;A\u0007${prompt}\u001b]133;B\u0007post-prompt output`;
+      expect(yield* reopenHistory(markedPromptWithOutput)).toContain(markedPromptWithOutput);
+
+      const markedDraft = "\u001b]133;A\u0007user@host$ \u001b]133;B\u0007\u001b[?2004hdraft";
+      expect(yield* reopenHistory(markedDraft)).toContain(markedDraft);
+
+      const gitBashPrompt = "\u001b[?2004huser@host MINGW64 /path (main)\r\n$ ";
+      const gitBashIdle = `${gitBashPrompt}git status\r\nOn branch main\r\n${gitBashPrompt}`;
+      const gitBashHistory = yield* reopenHistory(gitBashIdle);
+      expect(gitBashHistory).toContain("git status\r\nOn branch main\r\n");
+      expect(gitBashHistory).not.toContain(`On branch main\r\n${gitBashPrompt}`);
+
+      const gitBashDraft = `${gitBashIdle}draft line\r\nsecond line$ `;
+      expect(yield* reopenHistory(gitBashDraft)).toContain(
+        `On branch main\r\n${gitBashPrompt}draft line\r\nsecond line$ `,
+      );
+
+      const sgrPrompt = "\u001b[?2004huser@host$ \u001b[0m";
+      const sgrIdle = `${sgrPrompt}echo hi\r\nhi\r\n${sgrPrompt}`;
+      const sgrHistory = yield* reopenHistory(sgrIdle);
+      expect(sgrHistory).toContain("echo hi\r\nhi\r\n");
+      expect(sgrHistory).not.toContain(`hi\r\n${sgrPrompt}`);
+    }),
+  );
+
   it.effect("preserves large chunked OSC 52 and DCS strings across reopen", () =>
     Effect.gen(function* () {
       const { manager, ptyAdapter, logsDir } = yield* createManager();
@@ -2095,6 +2268,27 @@ it.layer(
         ).toBe(true);
       }
     }),
+  );
+
+  it.effect.each([
+    { parentEnv: { COLORTERM: "truecolor" }, runtimeEnv: { colorterm: "" } },
+    { parentEnv: {}, runtimeEnv: { colorterm: "" } },
+  ])(
+    "keeps an empty lowercase colorterm override on win32 (parent $parentEnv)",
+    ({ parentEnv, runtimeEnv }) =>
+      Effect.gen(function* () {
+        const { manager, ptyAdapter } = yield* createManager(5, { env: parentEnv }).pipe(
+          Effect.provide(layerWithHostPlatform("win32")),
+        );
+
+        yield* manager.open(openInput({ env: runtimeEnv }));
+
+        expect(
+          Object.entries(ptyAdapter.spawnInputs[0]!.env)
+            .filter(([key]) => key.toUpperCase() === "COLORTERM")
+            .map(([, value]) => value),
+        ).toEqual([""]);
+      }),
   );
 
   it.effect("prefers the configured terminal shell on win32", () =>
@@ -2297,6 +2491,53 @@ it.layer(
     }).pipe(Effect.provide(layerWithHostPlatform("darwin"))),
   );
 
+  it.effect("gives terminals the desktop session display a boot-started Linux server missed", () =>
+    Effect.gen(function* () {
+      const env = { PATH: "/usr/bin:/bin", XDG_RUNTIME_DIR: "/run/user/1000" };
+      const managerEnvironment = JSON.stringify({
+        type: "as",
+        data: ["DISPLAY=:0", "HOME=/home/user", "WAYLAND_DISPLAY=wayland-1"],
+      });
+      const { manager, ptyAdapter } = yield* createManager(5, { env }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerWithHostPlatform("linux"),
+            Layer.succeed(HostProcess.Environment, env),
+            Layer.succeed(
+              ChildProcessSpawner.ChildProcessSpawner,
+              ChildProcessSpawner.make(() =>
+                Effect.succeed(
+                  ChildProcessSpawner.makeHandle({
+                    pid: ChildProcessSpawner.ProcessId(1),
+                    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+                    exitStatus: Effect.succeed({
+                      _tag: "Exited",
+                      code: ChildProcessSpawner.ExitCode(0),
+                    }),
+                    isRunning: Effect.succeed(false),
+                    kill: () => Effect.void,
+                    unref: Effect.succeed(Effect.void),
+                    stdin: Sink.drain,
+                    stdout: Stream.make(new TextEncoder().encode(managerEnvironment)),
+                    stderr: Stream.empty,
+                    all: Stream.empty,
+                    getInputFd: () => Sink.drain,
+                    getOutputFd: () => Stream.empty,
+                  }),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      yield* manager.open(openInput());
+
+      const spawnEnv = ptyAdapter.spawnInputs[0]?.env;
+      expect(spawnEnv?.DISPLAY).toBe(":0");
+      expect(spawnEnv?.WAYLAND_DISPLAY).toBe("wayland-1");
+    }),
+  );
+
   it.effect("strips AppImage runtime env from terminal sessions", () =>
     Effect.gen(function* () {
       const appDir = "/tmp/.mount_T3Codeabc123";
@@ -2436,6 +2677,85 @@ it.layer(
               driver: ProviderDriverKind.make(driver),
               environment: [{ name: variable, value: "~/.environment-account", sensitive: false }],
               config,
+            },
+          },
+        }),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    { name: "keeps an inherited SQLite home", host: { CODEX_SQLITE_HOME: "/db" }, expected: "/db" },
+    { name: "points a shadow home at the shared databases", host: {}, expected: "shared" },
+  ])("$name in a Codex shadow terminal", ({ host, expected }) =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        env: host,
+        resolveProviderInstanceEnvironment: (rawProviderInstanceId, env) =>
+          TerminalManager.resolveProviderInstanceTerminalEnvironment({
+            deriveProviderInstanceConfigMap,
+            serverSettings,
+            path,
+            rawProviderInstanceId,
+            env,
+          }).pipe(Effect.provideService(HostProcess.Environment, host)),
+      });
+
+      yield* manager.open(
+        openInput({ providerInstanceId: ProviderInstanceId.make("codex_shadow") }),
+      );
+
+      const env = ptyAdapter.spawnInputs[0]?.env;
+      expect(env?.CODEX_HOME).toBe(path.resolve("/shadow"));
+      expect(env?.CODEX_SQLITE_HOME).toBe(
+        expected === "shared" ? path.resolve("/shared") : expected,
+      );
+    }).pipe(
+      Effect.provide(
+        ServerSettings.layerTest({
+          providerInstances: {
+            [ProviderInstanceId.make("codex_shadow")]: {
+              driver: ProviderDriverKind.make("codex"),
+              config: { homePath: "/shared", shadowHomePath: "/shadow" },
+            },
+          },
+        }),
+      ),
+    ),
+  );
+
+  it.effect("passes an inherited relative CODEX_HOME through to a direct Codex terminal", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const host = { CODEX_HOME: "./.codex" };
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        env: host,
+        resolveProviderInstanceEnvironment: (rawProviderInstanceId, env) =>
+          TerminalManager.resolveProviderInstanceTerminalEnvironment({
+            deriveProviderInstanceConfigMap,
+            serverSettings,
+            path,
+            rawProviderInstanceId,
+            env,
+          }).pipe(Effect.provideService(HostProcess.Environment, host)),
+      });
+
+      yield* manager.open(
+        openInput({ providerInstanceId: ProviderInstanceId.make("codex_direct") }),
+      );
+
+      expect(ptyAdapter.spawnInputs[0]?.env.CODEX_HOME).toBe("./.codex");
+      expect(ptyAdapter.spawnInputs[0]?.env).not.toHaveProperty("CODEX_SQLITE_HOME");
+    }).pipe(
+      Effect.provide(
+        ServerSettings.layerTest({
+          providerInstances: {
+            [ProviderInstanceId.make("codex_direct")]: {
+              driver: ProviderDriverKind.make("codex"),
+              config: {},
             },
           },
         }),

@@ -432,6 +432,11 @@ export const layer: Layer.Layer<
             });
           }
           const message = withMessageReferences(storedMessage, loaded.session.value, false);
+          const thread = yield* projections.getThread(input.threadId);
+          const parentThreadId =
+            thread?.lineage.relationshipToParent === "subagent"
+              ? thread.lineage.parentThreadId
+              : null;
           const appContext = yield* McpAppModelContext.forProvider(
             mcpAppModelContext,
             input.threadId,
@@ -454,6 +459,7 @@ export const layer: Layer.Layer<
                     text: message.text,
                     records: message.context?.records ?? [],
                   }),
+                  parentThreadId,
                 ),
                 attachments: message.attachments,
                 createdBy: message.createdBy,

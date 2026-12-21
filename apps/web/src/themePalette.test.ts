@@ -20,6 +20,7 @@ import {
   themeColorToHex,
   toCanonicalThemeColor,
   THEME_FILE_VERSION,
+  publishedThemeDefinitions,
   themeIdFromName,
   withInstalledThemeId,
 } from "./themePalette";
@@ -51,6 +52,23 @@ function contrastRatio(first: string, second: string): number {
   const darker = Math.min(luminance(first), luminance(second));
   return (lighter + 0.05) / (darker + 0.05);
 }
+
+describe("published themes", () => {
+  it("keeps the syntax colors of a published theme", () => {
+    const syntax = { dark: { keyword: { color: "#c586c0" } } };
+    const [publishedTheme] = publishedThemeDefinitions([
+      {
+        id: "dark-modern",
+        name: "Dark Modern",
+        appearance: "dark",
+        canvas: "#121212",
+        accent: "#0078d4",
+        syntax,
+      },
+    ]);
+    expect(publishedTheme?.syntax).toEqual(syntax);
+  });
+});
 
 describe("theme files", () => {
   it("gives canonically equivalent names the same id", () => {

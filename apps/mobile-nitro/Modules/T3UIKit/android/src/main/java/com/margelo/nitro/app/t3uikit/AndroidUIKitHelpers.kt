@@ -58,7 +58,8 @@ internal object AttachmentImporter {
     val limit = options.selectionLimit.toInt().takeIf { it > 0 } ?: Int.MAX_VALUE
     val allowedImageMimes = options.imageMimeTypes.map { it.lowercase(Locale.ROOT) }.toSet()
 
-    for (uri in uris.take(limit)) {
+    for (uri in uris) {
+      if (attachments.size >= limit) break
       val displayName = resolveDisplayName(context, uri)
       try {
         val picked = importOne(context, uri, displayName, options, allowedImageMimes, treatImagesOnlyAsImage)
@@ -93,7 +94,7 @@ internal object AttachmentImporter {
         copyUriToFile(context, uri, source)
         val sourceBytes = source.length()
         if (sourceBytes <= 0L) return null
-        if (!treatImagesOnlyAsImage && options.maxImageBytes > 0 && sourceBytes > options.maxImageBytes.toLong() * 8) {
+        if (!treatImagesOnlyAsImage && options.maxImageBytes > 0 && sourceBytes > options.maxImageBytes.toLong()) {
           return savePlainFile(source, outDir, displayName, mime)
         }
         return saveFittedImage(source, outDir, displayName, mime, options, allowedImageMimes)

@@ -132,7 +132,7 @@ const unlimitedCgroup = {
 
 // Each path serves its values in order and repeats the last one.
 const linuxHost = (
-  files: Record<string, ReadonlyArray<string>>,
+  files: Record<string, ReadonlyArray<string | PlatformError.PlatformError>>,
   probes: ReturnType<typeof makeHostProbes> = makeHostProbes(),
 ) => {
   const reads = new Map<string, number>();
@@ -154,7 +154,8 @@ const linuxHost = (
             }
             const index = reads.get(path) ?? 0;
             reads.set(path, index + 1);
-            return Effect.succeed(values[Math.min(index, values.length - 1)]!);
+            const value = values[Math.min(index, values.length - 1)]!;
+            return typeof value === "string" ? Effect.succeed(value) : Effect.fail(value);
           },
         }),
         Layer.succeed(HostProcess.Platform, "linux"),
@@ -612,6 +613,7 @@ const quiet: HostResources.PressureSample = {
   memoryFull: 0,
   agentsMemoryFull: 0,
   memoryAvailableShare: 0.6,
+  agentsMemoryAvailableShare: 0.9,
   darwinMemoryLevel: null,
   cpuSome: 0,
   ioFull: 0,
@@ -625,6 +627,7 @@ const unread: HostResources.PressureSample = {
   memoryFull: null,
   agentsMemoryFull: null,
   memoryAvailableShare: null,
+  agentsMemoryAvailableShare: null,
   darwinMemoryLevel: null,
   cpuSome: null,
   ioFull: null,
@@ -644,8 +647,20 @@ describe("pressure levels", () => {
     {
       name: "throttled agents, as in the 4 h freeze",
       previous: {},
-      sample: { ...quiet, memorySome: 30, memoryFull: 3, agentsMemoryFull: 85 },
+      sample: {
+        ...quiet,
+        memorySome: 30,
+        memoryFull: 3,
+        agentsMemoryFull: 85,
+        agentsMemoryAvailableShare: 0,
+      },
       expected: { memory: "severe" },
+    },
+    {
+      name: "agents refaulting swap while RAM is free and they sit far below their limit",
+      previous: { memory: "elevated" },
+      sample: { ...quiet, agentsMemoryFull: 8 },
+      expected: {},
     },
     {
       name: "brief memory stalls",
@@ -716,8 +731,9 @@ describe("pressure levels", () => {
 describe("HostResources pressure on Linux", () => {
   const scope = "/agents/owned/t3code-claude-0123abcd.scope";
   const pressured = (
-    overrides: Record<string, ReadonlyArray<string>>,
+    overrides: Record<string, ReadonlyArray<string | PlatformError.PlatformError>>,
     probes: ReturnType<typeof makeHostProbes> = makeHostProbes(),
+    agentScope: Partial<AgentScope.AgentScopeShape> = {},
   ) =>
     linuxHost(
       {
@@ -738,6 +754,7 @@ describe("HostResources pressure on Linux", () => {
             slice: "/agents",
             scopes: [{ path: scope, threadId: "thread-1", agent: "claude" }],
           }),
+          ...agentScope,
         }),
       ),
     );
@@ -813,6 +830,91 @@ describe("HostResources pressure on Linux", () => {
     ),
   );
 
+  it.effect(
+    "ignores agents memory pressure at or above 10% slice headroom and warns below it",
+    () =>
+      Effect.gen(function* () {
+        expect((yield* readPressure).memory).toBe("none");
+        expect((yield* readPressure).memory).toBe("severe");
+      }).pipe(
+        Effect.provide(
+          pressured({
+            "/proc/meminfo": ["MemTotal: 120000000 kB\nMemAvailable: 88000000 kB\n"],
+            "/sys/fs/cgroup/agents/memory.pressure": ["full avg10=25.00\n"],
+            "/sys/fs/cgroup/agents/memory.high": [`${100 * GiB}\n`],
+            "/sys/fs/cgroup/agents/memory.max": ["max\n"],
+            "/sys/fs/cgroup/agents/memory.current": [`${90 * GiB}\n`, `${91 * GiB}\n`],
+          }),
+        ),
+      ),
+  );
+
+  it.effect("counts ancestor cgroup memory limits when the agents slice itself has room", () =>
+    Effect.gen(function* () {
+      expect((yield* readPressure).memory).toBe("none");
+      expect((yield* readPressure).memory).toBe("elevated");
+      expect((yield* readPressure).memory).toBe("severe");
+    }).pipe(
+      Effect.provide(
+        linuxHost({
+          "/proc/meminfo": ["MemTotal: 120000000 kB\nMemAvailable: 88000000 kB\n"],
+          "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+          "/sys/fs/cgroup/user.slice/agents/memory.pressure": [
+            "full avg10=25.00\n",
+            "full avg10=6.20\n",
+            "full avg10=25.00\n",
+          ],
+          "/sys/fs/cgroup/user.slice/agents/memory.high": ["max\n", `${100 * GiB}\n`],
+          "/sys/fs/cgroup/user.slice/agents/memory.max": ["max\n"],
+          "/sys/fs/cgroup/user.slice/agents/memory.current": [`${4 * GiB}\n`],
+          "/sys/fs/cgroup/user.slice/agents/memory.stat": ["inactive_file 0\n"],
+          "/sys/fs/cgroup/user.slice/memory.high": ["max\n"],
+          "/sys/fs/cgroup/user.slice/memory.max": [`${16 * GiB}\n`],
+          "/sys/fs/cgroup/user.slice/memory.current": [`${10 * GiB}\n`, `${15 * GiB}\n`],
+        }).pipe(
+          Layer.provide(
+            Layer.succeed(AgentScope.AgentScope, {
+              ...AgentScope.AgentScope.defaultValue(),
+              controlGroups: Effect.succeed({ slice: "/user.slice/agents", scopes: [] }),
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("keeps warning when the cgroup root memory limits fail with a read error", () =>
+    Effect.gen(function* () {
+      expect((yield* readPressure).memory).toBe("severe");
+    }).pipe(
+      Effect.provide(
+        pressured({
+          "/proc/meminfo": ["MemTotal: 120000000 kB\nMemAvailable: 88000000 kB\n"],
+          "/sys/fs/cgroup/agents/memory.pressure": ["full avg10=25.00\n"],
+          "/sys/fs/cgroup/agents/memory.high": ["max\n"],
+          "/sys/fs/cgroup/agents/memory.max": ["max\n"],
+          "/sys/fs/cgroup/agents/memory.current": [`${4 * GiB}\n`],
+          "/sys/fs/cgroup/memory.high": [
+            PlatformError.systemError({
+              _tag: "PermissionDenied",
+              module: "FileSystem",
+              method: "readFileString",
+              pathOrDescriptor: "/sys/fs/cgroup/memory.high",
+            }),
+          ],
+          "/sys/fs/cgroup/memory.max": [
+            PlatformError.systemError({
+              _tag: "PermissionDenied",
+              module: "FileSystem",
+              method: "readFileString",
+              pathOrDescriptor: "/sys/fs/cgroup/memory.max",
+            }),
+          ],
+        }),
+      ),
+    ),
+  );
+
   // Host I/O PSI counts threads parked on io_uring as stalled while the disk is idle.
   it.effect("grades the agents' I/O pressure, not the host's", () =>
     Effect.gen(function* () {
@@ -881,6 +983,50 @@ describe("HostResources pressure on Linux", () => {
       ),
     ),
   );
+
+  it.effect("counts a shared agent's tool processes for the thread that started them", () => {
+    const shared = "/agents/owned/t3code-opencode-0123abcd.scope";
+    return Effect.gen(function* () {
+      const pressure = yield* readPressure;
+      expect(pressure.memory).toBe("severe");
+      expect(pressure.heaviestAgents).toEqual([
+        { threadId: "thread-2", agent: "opencode", memoryBytes: 1280 * MiB, cpuCores: null },
+        { threadId: "thread-1", agent: "claude", memoryBytes: 960 * MiB, cpuCores: null },
+        { threadId: null, agent: "opencode", memoryBytes: 320 * MiB, cpuCores: null },
+      ]);
+    }).pipe(
+      Effect.provide(
+        pressured(
+          {
+            "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+            "/sys/fs/cgroup/agents/memory.pressure": ["some avg10=80.00\nfull avg10=75.00\n"],
+            [`/sys/fs/cgroup${shared}/memory.current`]: [`${1600 * MiB}\n`],
+            "/proc/41/status": [`Name:\tpython3\nVmRSS:\t   ${1180 * 1024} kB\n`],
+            "/proc/42/status": [`Name:\tbash\nVmRSS:\t   ${100 * 1024} kB\n`],
+          },
+          makeHostProbes(),
+          {
+            controlGroups: Effect.succeed({
+              slice: "/agents",
+              scopes: [
+                { path: scope, threadId: "thread-1", agent: "claude" },
+                { path: shared, threadId: undefined, agent: "opencode" },
+              ],
+            }),
+            threadProcesses: (path) =>
+              Effect.succeed(
+                path === shared
+                  ? [
+                      { pid: 41, threadId: "thread-2" },
+                      { pid: 42, threadId: "thread-2" },
+                    ]
+                  : [],
+              ),
+          },
+        ),
+      ),
+    );
+  });
 
   it.effect("reports a nearly full disk with its free space", () =>
     Effect.gen(function* () {

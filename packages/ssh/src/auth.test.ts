@@ -24,8 +24,34 @@ describe("ssh auth", () => {
         true,
       );
       assert.equal(isSshAuthFailure(new Error("Permission denied (publickey).")), true);
+      assert.equal(
+        isSshAuthFailure(
+          new Error("julius@devbox: Permission denied (gssapi-keyex,gssapi-with-mic,password)."),
+        ),
+        true,
+      );
       assert.equal(isSshAuthFailure(new Error("Connection timed out")), false);
       assert.equal(isSshAuthFailure(new Error("mkdir: Permission denied")), false);
+    }),
+  );
+
+  it.effect("does not treat a ProxyCommand reauthentication error as an ssh auth failure", () =>
+    Effect.sync(() => {
+      assert.equal(
+        isSshAuthFailure(
+          new Error(
+            [
+              "ERROR: (gcloud.compute.start-iap-tunnel) There was a problem refreshing your current auth tokens: Reauthentication failed. cannot prompt during non-interactive execution.",
+              "Please run:",
+              "",
+              "  $ gcloud auth login",
+              "",
+              "Connection closed by UNKNOWN port 65535",
+            ].join("\n"),
+          ),
+        ),
+        false,
+      );
     }),
   );
 
@@ -136,7 +162,11 @@ describe("ssh auth", () => {
       }
 
       assert.equal(yield* fs.exists(`${dir}\\ssh-askpass.cmd`), false);
-      assert.notInclude(yield* fs.readFileString(`${dir}\\ssh-askpass.cjs`), "process.argv");
+      assert.include(
+        yield* fs.readFileString(`${dir}\\ssh-askpass.cjs`),
+        "process.env.T3_SSH_AUTH_SECRET",
+      );
+      assert.notInclude(yield* fs.readFileString(`${dir}\\ssh-askpass.cjs`), "process.argv[2]");
       assert.include(
         yield* fs.readFileString(`${dir}\\ssh-askpass.sh`),
         'printf "%s\\n" "$T3_SSH_AUTH_SECRET"',

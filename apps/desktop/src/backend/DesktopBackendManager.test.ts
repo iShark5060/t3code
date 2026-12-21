@@ -1,3 +1,6 @@
+// oxlint-disable effecttsgo/node-builtin-import -- a real localhost listener records control socket upgrade attempts.
+import * as NodeHttp from "node:http";
+
 import {
   SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE,
   SERVER_EXIT_CODE_MANAGED_POLICY,
@@ -13,6 +16,7 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -191,6 +195,7 @@ function makeTestInstance(input: MakeInstanceInput) {
       latest: Effect.succeedNone,
       changes: Stream.empty,
       encoded: input.desktopTelemetryStream ?? Stream.empty,
+      encodedUpdateReports: Stream.empty,
       handleControlForSource: () => Effect.void,
       removeControlSource: () => Effect.void,
       publishUpdateReport: () => Effect.void,
@@ -265,6 +270,25 @@ describe("DesktopBackendManager", () => {
 
   it.effect("a polled backend is ready only once its listener answers as this launch", () =>
     Effect.gen(function* () {
+      const controlAttempts: Array<string | undefined> = [];
+      const { promise: controlAttempted, resolve: onControlAttempt } =
+        Promise.withResolvers<void>();
+      const listener = yield* Effect.acquireRelease(
+        Effect.callback<NodeHttp.Server>((resume) => {
+          const server = NodeHttp.createServer((_request, response) => response.end());
+          server.on("upgrade", (request, socket) => {
+            socket.on("error", () => undefined);
+            const proof = request.headers["x-t3-desktop-control-proof"];
+            controlAttempts.push(Array.isArray(proof) ? proof[0] : proof);
+            onControlAttempt();
+            socket.end("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+          });
+          server.listen(0, "127.0.0.1", () => resume(Effect.succeed(server)));
+        }),
+        (server) => Effect.sync(() => server.close()),
+      );
+      const address = listener.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
       const answersAsLaunch = yield* Ref.make(false);
       const probedUrls = yield* Ref.make<ReadonlyArray<string>>([]);
       const ready = yield* Deferred.make<void>();
@@ -272,10 +296,12 @@ describe("DesktopBackendManager", () => {
       const instance = yield* makeTestInstance({
         config: {
           ...pollingConfig,
+          httpBaseUrl: new URL(`http://127.0.0.1:${port}`),
           readinessProbe: Effect.succeed({
             path: "/launch-proof?challenge=abc",
             accept: (body: string) => Effect.succeed(body === "proof-for-abc"),
           }),
+          controlSocketProof: "control-proof",
         },
         onReady: Deferred.succeed(ready, undefined).pipe(Effect.asVoid),
         spawnerLayer: Layer.succeed(
@@ -306,15 +332,49 @@ describe("DesktopBackendManager", () => {
       assert.isFalse((yield* instance.snapshot).ready);
       assert.deepStrictEqual(
         [...new Set(yield* Ref.get(probedUrls))],
-        ["http://127.0.0.1:3773/launch-proof?challenge=abc"],
+        [`http://127.0.0.1:${port}/launch-proof?challenge=abc`],
       );
+      // The control credential stays with this launch until its listener has proven itself.
+      assert.deepStrictEqual(controlAttempts, []);
 
       yield* Ref.set(answersAsLaunch, true);
       yield* TestClock.adjust(Duration.seconds(1));
 
       assert.isTrue(yield* Deferred.isDone(ready));
+      yield* Effect.promise(() => controlAttempted);
+      assert.deepStrictEqual(controlAttempts, ["control-proof"]);
       yield* instance.stop();
     }),
+  );
+
+  it.effect.runIf(HostProcess.Platform.defaultValue() === "linux")(
+    "closes descriptors above the mapped fds before exec",
+    () =>
+      Effect.gen(function* () {
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const output = yield* spawner.string(
+          ChildProcess.make(
+            "bash",
+            [
+              "-p",
+              "-c",
+              DesktopBackendManager.CLOSE_FDS_ABOVE_THEN_EXEC,
+              "bash",
+              "4",
+              "bash",
+              "-c",
+              "for fd in 4 9; do [ -e /proc/self/fd/$fd ] && echo $fd; done",
+            ],
+            {
+              additionalFds: {
+                fd4: { type: "input", stream: Stream.never },
+                fd9: { type: "input", stream: Stream.never },
+              },
+            },
+          ),
+        );
+        assert.equal(output.trim(), "4");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("spawns the backend with fd3 bootstrap and fd4 telemetry", () =>

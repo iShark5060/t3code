@@ -20,12 +20,12 @@ To set it up from Settings:
 
 Choose **Sign-in method** in the Antigravity instance settings:
 
-| Method                         | Credentials                                                             |
-| ------------------------------ | ----------------------------------------------------------------------- |
-| **Google account**             | Personal Google browser sign-in                                         |
-| **Gemini Enterprise**          | Browser sign-in, GCP project, and GCP location                          |
-| **Gemini API key**             | API key (no browser required)                                           |
-| **Agent Platform / Vertex AI** | API key, or GCP project + location with Application Default Credentials |
+| Method                         | Credentials                                                 |
+| ------------------------------ | ----------------------------------------------------------- |
+| **Google account**             | Personal Google browser sign-in                             |
+| **Gemini Enterprise**          | Browser sign-in, GCP project, and GCP location              |
+| **Gemini API key**             | API key (no browser required)                               |
+| **Agent Platform / Vertex AI** | GCP project + location with Application Default Credentials |
 
 API keys are stored outside `settings.json`, and ambient `GEMINI_API_KEY` / Google env vars do not override the instance's configured method.
 
@@ -45,6 +45,14 @@ API keys are stored outside `settings.json`, and ambient `GEMINI_API_KEY` / Goog
 - **Global rules**: `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md` and the rule files in `~/.gemini/config/rules` apply to every Antigravity thread.
 - **Global MCP servers**: Servers in `~/.gemini/config/mcp_config.json` are available in Antigravity threads. A new session gives its profile MCP servers up to 10 seconds to finish starting before the first turn. While that file lists servers, Antigravity does not write titles or commit messages, so T3 Code uses another provider for them when one is ready.
 - **Attachments**: Images go directly to the model; PDFs and text files load as documents; videos and other files pass a saved file path (supported videos go natively to Gemini models). Audio goes directly when your Antigravity version accepts audio input and the file is AAC, FLAC, MP3, M4A or MP4 audio, OGG, WAV, or WebM. Each audio file can be up to 20 MiB, and images, audio, and documents in one message share a 50 MiB limit. Audio that does not meet these limits passes a saved file path.
+
+## Approving MCP tools in Auto
+
+For a server you added in T3 Code, choose **Allow for this thread** on the approval card to let Antigravity use that tool again with different arguments. The card shows the server and tool together, such as `docs/search`. Choose **Allow once** to review each call.
+
+The approval survives a restart when you resume the same conversation. Starting a fresh conversation or changing the server configuration makes the tool ask again. Other tools and servers still need their own approval.
+
+If Antigravity requires manual review or doesn't say why it's asking, T3 Code won't offer or reuse a thread approval.
 
 ## Multiple accounts and removal
 

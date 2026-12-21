@@ -68,7 +68,7 @@ const row = (fields: Record<string, unknown>) => ({
   mergedAt: null,
   repository: { nameWithOwner: "pingdotgg/t3code" },
   reviewRequests: { nodes: [] },
-  labels: { nodes: [] },
+  labels: { pageInfo: { hasNextPage: false }, nodes: [] },
   commits: { nodes: [] },
   ...fields,
 });
@@ -329,7 +329,7 @@ describe("pull request detail decoding", () => {
           startedAt: null,
           completedAt: null,
           detailsUrl: null,
-          checkSuite: { workflowRun: null },
+          checkSuite: { id: "CS_app", workflowRun: null },
           ...fields,
         };
   const inWorkflow = ({
@@ -342,6 +342,7 @@ describe("pull request detail decoding", () => {
     check({
       ...fields,
       checkSuite: {
+        id: `CS_${String(workflowId)}`,
         workflowRun: { event, runNumber, workflow: { id: workflowId, name: workflowName } },
       },
     });
@@ -394,7 +395,7 @@ describe("pull request detail decoding", () => {
             viewerCanUpdateBranch: false,
             baseRef: null,
             reviewRequests: { nodes: [] },
-            labels: { nodes: [] },
+            labels: { pageInfo: { hasNextPage: false }, nodes: [] },
             commits: {
               nodes: [
                 {
@@ -1219,9 +1220,14 @@ describe("pull request watch fingerprints", () => {
       readonly reviews: number;
       readonly removals: number;
       readonly timelineItems: number;
+      readonly mergeStateStatus?: string;
+      readonly totalCommentsCount?: number | null;
     }) => ({
       state: "OPEN",
       mergeable: "MERGEABLE",
+      mergeStateStatus: input.mergeStateStatus ?? "BLOCKED",
+      updatedAt: "2026-10-01T00:00:00Z",
+      totalCommentsCount: input.totalCommentsCount === undefined ? 3 : input.totalCommentsCount,
       headRefOid: "abc123",
       comments: { totalCount: 1, nodes: [{ lastEditedAt: input.commentEditedAt }] },
       reviews: { totalCount: input.reviews, nodes: [] },
@@ -1258,11 +1264,18 @@ describe("pull request watch fingerprints", () => {
     };
     const before = fingerprint(base);
     const checkFinished = fingerprint({ ...base, running: 1, failed: 1 });
+    const mergeStateChanged = fingerprint({ ...base, mergeStateStatus: "CLEAN" });
+    const reviewCommented = fingerprint({ ...base, totalCommentsCount: 4 });
+    const partial = fingerprint({ ...base, totalCommentsCount: null });
     const summaryEdited = fingerprint({ ...base, commentEditedAt: "2026-10-05T23:47:43Z" });
     const replied = fingerprint({ ...base, reviews: 2 });
 
     expect(checkFinished.status).not.toBe(before.status);
     expect(checkFinished.remarks).toBe(before.remarks);
+    expect(mergeStateChanged.status).not.toBe(before.status);
+    expect(reviewCommented.remarks).not.toBe(before.remarks);
+    expect(before.includesRemarkState).toBe(true);
+    expect(partial.includesRemarkState).toBe(false);
     expect(summaryEdited.remarks).not.toBe(before.remarks);
     expect(summaryEdited.status).toBe(before.status);
     expect(replied.remarks).not.toBe(before.remarks);

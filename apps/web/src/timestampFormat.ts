@@ -105,6 +105,16 @@ function getTimestampFormatter(
   return formatter;
 }
 
+// Hosts with an unset or invalid TZ report "Etc/Unknown", which Intl rejects.
+function supportedTimeZone(timeZone: string | undefined): string | undefined {
+  if (!timeZone) return undefined;
+  try {
+    return new Intl.DateTimeFormat("en-US", { timeZone }).resolvedOptions().timeZone;
+  } catch {
+    return undefined;
+  }
+}
+
 function formatTime(date: Date, timestampFormat: TimestampFormat, timeZone?: string): string {
   return timeZone
     ? getTimestampFormatter(timestampFormat, false, timeZone).format(date)
@@ -272,11 +282,12 @@ export function formatDayAwareTimestamp(
   isoDate: string,
   timestampFormat: TimestampFormat,
   nowMs: number = Date.now(),
-  timeZone?: string,
+  requestedTimeZone?: string,
   resolve: MessageResolver = mSource,
 ): string {
   const date = parseTimestampDate(isoDate);
   if (!date) return "";
+  const timeZone = supportedTimeZone(requestedTimeZone);
   const time = formatTime(date, timestampFormat, timeZone);
 
   const today = calendarDay(new Date(nowMs), timeZone);
@@ -293,11 +304,12 @@ export function formatUpcomingTimestamp(
   isoDate: string,
   timestampFormat: TimestampFormat,
   nowMs: number = Date.now(),
-  timeZone?: string,
+  requestedTimeZone?: string,
   resolve: MessageResolver = mSource,
 ): string {
   const date = parseTimestampDate(isoDate);
   if (!date) return "";
+  const timeZone = supportedTimeZone(requestedTimeZone);
   const time = formatTime(date, timestampFormat, timeZone);
 
   const today = calendarDay(new Date(nowMs), timeZone);

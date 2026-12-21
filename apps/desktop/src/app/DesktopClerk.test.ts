@@ -152,7 +152,7 @@ describe("DesktopClerk", () => {
       name: "development",
       isDevelopment: true,
       platform: "win32" as const,
-      userData: "/tmp/app-data/t3code-dev",
+      userData: NodePath.join(clerkStateDir, "electron"),
     },
   ])(
     "creates the bridge before startup can yield to the event loop ($name)",
@@ -537,6 +537,7 @@ it.effect.each(["startup", "open-url", "early-second-instance"] as const)(
         flowId: "flow-one",
       };
       const link = codexAuthHandoffUrl(request, true);
+      assert.ok(link);
       const delivered = Promise.withResolvers<string>();
       const shell = ElectronShell.ElectronShell.of({
         openExternal: (value) =>

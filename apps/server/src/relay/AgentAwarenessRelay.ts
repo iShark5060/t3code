@@ -611,6 +611,9 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     if (!publishAgentActivity) {
       yield* cancelPublishRetries;
       yield* resetPublishedConnection;
+      // Another process can re-enable publishing without notifying this one, so the catch-up loop
+      // goes back to retrying and republishes what changed while it was off.
+      yield* Queue.offer(catchUpRequests, undefined);
       yield* Effect.logDebug("agent activity publish skipped; publication disabled", {
         threadId,
       });
@@ -796,6 +799,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           : null;
       if (unsettled?.state?.phase === "completed") {
         const completion = unsettled.state;
+        yield* setPendingRemoval(threadId, true);
         yield* publishState({
           projectId: unsettled.projectId,
           state: completion,

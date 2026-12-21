@@ -31,6 +31,7 @@ import {
   resolveAntigravityCaBundle,
 } from "./antigravityAuthSupport.ts";
 import type { AntigravityInstallationError } from "./AntigravityInstallation.ts";
+import { resolveAntigravityUserHome } from "./Drivers/AntigravitySkills.ts";
 
 /** The first release with `agy usage`. */
 const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
@@ -38,13 +39,23 @@ const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
 const PROBE_TIMEOUT_MS = 30_000;
 
 const UPDATE_MESSAGE = `Update Antigravity to ${ANTIGRAVITY_USAGE_MIN_VERSION} or newer to see limits.`;
+const formatUpdateMessage = (executable: {
+  readonly executablePath: string;
+  readonly version: string | null;
+}) =>
+  executable.version !== null
+    ? `${UPDATE_MESSAGE} (Using ${executable.executablePath}, version ${executable.version}.)`
+    : `${UPDATE_MESSAGE} (Using ${executable.executablePath}.)`;
 const SIGN_IN_MESSAGE = "Sign in with Google to see Antigravity limits.";
+const LOCATION_UNAVAILABLE_MESSAGE =
+  "This account is not eligible for Antigravity in your location.";
 const FAILED_MESSAGE = "Could not read Antigravity limits. Refresh provider status to retry.";
 
 const UsageBucket = Schema.Struct({
   id: Schema.String,
   name: Schema.optional(Schema.String),
   window: Schema.optional(Schema.String),
+  disabled: Schema.optional(Schema.Boolean),
   remaining_fraction: Schema.optional(Schema.Number),
   reset_time: Schema.optional(Schema.String),
 });
@@ -57,6 +68,7 @@ const UsageOutput = Schema.Struct({
       groups: Schema.Array(
         Schema.Struct({
           name: Schema.optional(Schema.String),
+          description: Schema.optional(Schema.Unknown),
           buckets: Schema.optional(Schema.Array(UsageBucket)),
         }),
       ),
@@ -76,6 +88,22 @@ const WINDOWS: Record<
   weekly: { kind: "weekly", label: "Weekly", mins: 7 * 24 * 60 },
 };
 
+function parseResetTime(resetTime: string | undefined): string | undefined {
+  const reset = DateTime.make(resetTime ?? "");
+  // An untouched bucket reports the Unix epoch: its window has not started.
+  return Option.isSome(reset) && DateTime.toEpochMillis(reset.value) > 0
+    ? DateTime.formatIso(reset.value)
+    : undefined;
+}
+
+function usedPercentOf(bucket: typeof UsageBucket.Type): number | null {
+  if (bucket.disabled === true) return 100;
+  const fraction = bucket.remaining_fraction;
+  return fraction !== undefined && Number.isFinite(fraction)
+    ? clampPercent((1 - fraction) * 100)
+    : null;
+}
+
 /** Maps `agy usage --json` output; groups such as Gemini and Claude/GPT are metered apart. */
 function antigravityUsageOutputToLimits(
   stdout: string,
@@ -89,12 +117,43 @@ function antigravityUsageOutputToLimits(
       message: FAILED_MESSAGE,
     });
   }
+  const { groups } = decoded.value.command.data;
+  // Managed accounts can return SUCCESS with instructions instead of quota readings.
+  // An unexplained empty result is still a failed probe, so it preserves the last good limits.
+  if (
+    groups.every((group) => group.buckets?.length === 0) &&
+    groups.some(
+      ({ description }) =>
+        typeof description === "string" &&
+        /contact your administrator for usage details/i.test(description),
+    )
+  ) {
+    return {
+      ...makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "unsupported",
+        message:
+          "Google does not report remaining quota for this account. Ask your administrator for usage details.",
+      }),
+      externalUsage: {
+        label: "Antigravity quota",
+        url: "https://docs.cloud.google.com/gemini-enterprise/client/team/admin/manage-antigravity",
+      },
+    };
+  }
   const windows: ServerProviderUsageWindow[] = [];
-  for (const group of decoded.value.command.data.groups) {
+  let skipped = false;
+  for (const group of groups) {
     const name = group.name?.trim().replace(/^(gemini|claude and gpt)\s+models$/i, "$1");
-    for (const bucket of group.buckets ?? []) {
-      const fraction = bucket.remaining_fraction;
-      if (fraction === undefined || !Number.isFinite(fraction)) continue;
+    const buckets = group.buckets ?? [];
+    const spentWeeklyReset = buckets
+      .filter((bucket) => bucket.window === "weekly" && usedPercentOf(bucket) === 100)
+      .map((bucket) => parseResetTime(bucket.reset_time))
+      .find((reset) => reset !== undefined);
+    for (const bucket of buckets) {
+      const usedPercent = usedPercentOf(bucket);
+      if (usedPercent === null) continue;
+      const disabled = bucket.disabled === true;
       const window = WINDOWS[bucket.window ?? ""];
       const family =
         name ||
@@ -103,12 +162,16 @@ function antigravityUsageOutputToLimits(
           : bucket.id.startsWith("3p-")
             ? "Claude and GPT"
             : "Antigravity");
-      const reset = DateTime.make(bucket.reset_time ?? "");
-      // An untouched bucket reports the Unix epoch: its window has not started.
+      // A weekly-disabled 5h bucket omits reset_time and keeps a stale remaining_fraction.
       const resetsAt =
-        Option.isSome(reset) && DateTime.toEpochMillis(reset.value) > 0
-          ? DateTime.formatIso(reset.value)
-          : undefined;
+        disabled && window?.kind === "session"
+          ? (spentWeeklyReset ?? parseResetTime(bucket.reset_time))
+          : parseResetTime(bucket.reset_time);
+      // Accounts without pooled quota get a full per-model bucket with no window or reset.
+      if (!window && !resetsAt && usedPercent === 0) {
+        skipped = true;
+        continue;
+      }
       windows.push({
         id: bucket.id,
         kind: window?.kind ?? "other",
@@ -116,19 +179,21 @@ function antigravityUsageOutputToLimits(
           window && family.toLowerCase() === "gemini"
             ? window.label
             : `${family} ${window?.kind ?? (bucket.name?.trim() || "quota")}`,
-        usedPercent: clampPercent((1 - fraction) * 100),
+        usedPercent,
         ...(resetsAt ? { resetsAt } : {}),
-        ...(window ? { windowDurationMins: window.mins } : {}),
+        ...(window && !disabled ? { windowDurationMins: window.mins } : {}),
       });
     }
   }
   return windows.length > 0
     ? { checkedAt, windows: sortUsageWindows(ProviderDriverKind.make("antigravity"), windows) }
-    : makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "probeFailed",
-        message: "Antigravity did not return usable quota information.",
-      });
+    : skipped
+      ? makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" })
+      : makeUnavailableUsageLimits({
+          checkedAt,
+          reason: "probeFailed",
+          message: "Antigravity did not return usable quota information.",
+        });
 }
 
 export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(function* (input: {
@@ -148,6 +213,11 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const platform = yield* HostProcess.Platform;
   const caBundlePath = yield* resolveAntigravityCaBundle(platform, input.environment);
+  const userLibexec = path.join(
+    resolveAntigravityUserHome(platform, input.environment, yield* HostProcess.HomeDirectory),
+    ".local",
+    "libexec",
+  );
   const profile = path.join(input.profileDirectory, "antigravity-acp");
   const legacy = "antigravity-oauth-token";
   const unified = `${legacy}-unified`;
@@ -211,7 +281,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       return makeUnavailableUsageLimits({
         checkedAt,
         reason: "unsupported",
-        message: UPDATE_MESSAGE,
+        message: formatUpdateMessage(executable),
       });
     }
     const usageHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-usage-" });
@@ -222,9 +292,15 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     yield* fs.copyFile(path.join(profile, token), copy);
     yield* fs.chmod(copy, 0o600);
     if (token === unified) yield* fs.writeFileString(path.join(dir, marker), "");
+    // The installer's ~/.local/bin/agy launcher runs $HOME/.local/libexec/agy.
+    if (platform !== "win32" && (yield* fs.exists(userLibexec))) {
+      yield* fs.makeDirectory(path.join(usageHome, ".local"));
+      yield* fs.symlink(userLibexec, path.join(usageHome, ".local", "libexec"));
+    }
     const stored = yield* tokenIdentity(copy);
     const env = antigravityUsageEnvironment(platform, input.environment, usageHome, caBundlePath);
-    const args = ["--log-file", logFile, "usage", "--json"];
+    // The real HOME can hold a standalone `modelProvider: "gemini"`, which exits without GEMINI_API_KEY.
+    const args = ["--log-file", logFile, "--settings", '{"modelProvider":""}', "usage", "--json"];
     const resolved = yield* resolveSpawnCommand(executable.executablePath, args, { env });
     const child = yield* spawner.spawn(
       ChildProcess.make(resolved.command, resolved.args, {
@@ -255,7 +331,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     }
     if (Number(exitCode) === 0) {
       const limits = antigravityUsageOutputToLimits(stdout.text, checkedAt);
-      if (!limits.windows.length) return limits;
+      if (limits.unavailable?.reason === "probeFailed") return limits;
 
       // The JSON omits identity; prefer this invocation's auth log over a token file without an email.
       const log = yield* collectUint8StreamText({
@@ -266,7 +342,29 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
           /server_oauth\.go:\d+\] applyAuthResult: email=([^,\s@]+@[^,\s@]+), authMethod=/u,
         )?.[1] ?? stored.email;
       lastRead = { token, fingerprint: stored.fingerprint, email };
-      return { ...limits, cliEmail: email };
+      const account = email?.trim().toLowerCase();
+      const credentialFingerprint = account
+        ? Hex.encode(
+            yield* digest.digest(
+              Digest.sha256,
+              new TextEncoder().encode(`antigravity\0${input.authMethod}\0${account}`),
+            ),
+          )
+        : undefined;
+      return {
+        ...limits,
+        cliEmail: email,
+        ...(credentialFingerprint ? { credentialFingerprint } : {}),
+      };
+    }
+    // The ACP agent hides this refusal: it lists only the baseline model and every turn fails.
+    // Not probeFailed: that keeps earlier windows, which would hide the refusal in Limits.
+    const ineligible = /Eligibility check failed:(.+)/.exec(stderr.text)?.[1]?.trim();
+    if (ineligible) {
+      return {
+        ...makeUnavailableUsageLimits({ checkedAt, reason: "unsupported", message: ineligible }),
+        ineligible,
+      };
     }
     if (/please sign in/i.test(stderr.text)) {
       lastRead = undefined;
@@ -276,12 +374,22 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         message: SIGN_IN_MESSAGE,
       });
     }
+    if (/no quota summary is available for this account/i.test(stderr.text)) {
+      return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
+    }
+    if (/not currently available in your location/i.test(stderr.text)) {
+      return makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "unsupported",
+        message: LOCATION_UNAVAILABLE_MESSAGE,
+      });
+    }
     // An unversioned custom or PATH executable has no known version until it rejects the subcommand.
     if (/unexpected argument "usage"/.test(stderr.text)) {
       return makeUnavailableUsageLimits({
         checkedAt,
         reason: "unsupported",
-        message: UPDATE_MESSAGE,
+        message: formatUpdateMessage(executable),
       });
     }
     return yield* Effect.logWarning("Antigravity usage read failed.", {

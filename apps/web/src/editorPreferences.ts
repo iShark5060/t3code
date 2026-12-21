@@ -66,7 +66,9 @@ export function usePreferredEditor(availableEditors: ReadonlyArray<EditorId>) {
   const effectiveEditor =
     lastEditor && availableEditors.includes(lastEditor)
       ? lastEditor
-      : (EDITORS.find((editor) => availableEditors.includes(editor.id))?.id ?? null);
+      : availableEditors.includes("vscode")
+        ? "vscode"
+        : (EDITORS.find((editor) => availableEditors.includes(editor.id))?.id ?? null);
 
   return [effectiveEditor, setLastEditor] as const;
 }
@@ -80,7 +82,9 @@ function resolveAndPersistPreferredEditor(availableEditors: readonly EditorId[])
     console.warn("Could not read the preferred editor.", error);
   }
   if (stored && availableEditorIds.has(stored)) return stored;
-  const editor = EDITORS.find((editor) => availableEditorIds.has(editor.id))?.id ?? null;
+  const editor = availableEditorIds.has("vscode")
+    ? "vscode"
+    : (EDITORS.find((editor) => availableEditorIds.has(editor.id))?.id ?? null);
   if (editor) {
     try {
       setLocalStorageItem(LAST_EDITOR_KEY, editor, EditorId);

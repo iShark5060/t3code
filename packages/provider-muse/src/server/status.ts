@@ -6,6 +6,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 
 import { createMuseSdkHost, makeMuseEnvironment } from "./sdk.ts";
@@ -18,7 +19,6 @@ import {
 import {
   buildServerProvider,
   COMPACT_SLASH_COMMAND,
-  DEFAULT_TIMEOUT_MS,
   isCommandMissingCause,
   parseCliVersionResult,
   providerModelsFromSettings,
@@ -29,6 +29,7 @@ import {
 
 const MUSE_PRESENTATION = {
   displayName: "Muse Code",
+  supportsConversationRollback: false,
   showInteractionModeToggle: false,
   reportsContextWindow: true,
   // Muse has no accept-edits mode.
@@ -36,6 +37,10 @@ const MUSE_PRESENTATION = {
 } as const;
 
 const FALLBACK_CAPABILITIES = museModelCapabilities();
+
+const decodeMuseUsageReason = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ reason: Schema.NullOr(Schema.String) })),
+);
 
 export const makePendingMuseProvider = Effect.fn("makePendingMuseProvider")(function* (
   settings: MuseSettings,
@@ -76,8 +81,10 @@ export const checkMuseProviderStatus = Effect.fn("checkMuseProviderStatus")(func
       slashCommands: [COMPACT_SLASH_COMMAND],
       probe,
     });
-  const versionResult = yield* Effect.gen(function* () {
-    const spawnCommand = yield* resolveSpawnCommand(settings.binaryPath, ["--version"], {
+  const runMuse = Effect.fn("checkMuseProviderStatus.runMuse")(function* (
+    args: ReadonlyArray<string>,
+  ) {
+    const spawnCommand = yield* resolveSpawnCommand(settings.binaryPath, args, {
       env: museEnvironment,
     });
     return yield* spawnAndCollect(
@@ -88,10 +95,9 @@ export const checkMuseProviderStatus = Effect.fn("checkMuseProviderStatus")(func
         ...(cwd ? { cwd } : {}),
       }),
     );
-  }).pipe(
-    Effect.timeoutOption(
-      resolveProviderProbeTimeoutMs("muse", DEFAULT_TIMEOUT_MS, museEnvironment),
-    ),
+  });
+  const versionResult = yield* runMuse(["--version"]).pipe(
+    Effect.timeoutOption(resolveProviderProbeTimeoutMs("muse", 10_000, museEnvironment)),
     Effect.result,
   );
 
@@ -132,12 +138,27 @@ export const checkMuseProviderStatus = Effect.fn("checkMuseProviderStatus")(func
     });
   }
 
-  const catalog = yield* discoverMuseModels(settings, museEnvironment, cwd, createHost).pipe(
+  const discover = discoverMuseModels(settings, museEnvironment, cwd, createHost).pipe(
     Effect.scoped,
     // Startup shares the override, so the catalog keeps its 4 seconds on top of it.
     Effect.timeoutOption(resolveMuseStartupTimeoutMs(museEnvironment) + 4_000),
     Effect.result,
   );
+  let catalog = yield* discover;
+  // `muse serve` answers with its empty bundled catalog when the cached provider catalog was saved
+  // under an earlier login, and never refetches it. `exec --list-models` rewrites that cache
+  // without starting a turn.
+  if (
+    Result.isSuccess(catalog) &&
+    Option.isSome(catalog.success) &&
+    catalog.success.value.length === 0
+  ) {
+    yield* runMuse(["exec", "--list-models"]).pipe(
+      Effect.timeoutOption(resolveProviderProbeTimeoutMs("muse", 10_000, museEnvironment)),
+      Effect.ignore,
+    );
+    catalog = yield* discover;
+  }
   if (Result.isFailure(catalog) || Option.isNone(catalog.success)) {
     return snapshot({
       installed: true,
@@ -150,19 +171,52 @@ export const checkMuseProviderStatus = Effect.fn("checkMuseProviderStatus")(func
   }
   const models = catalog.success.value;
   // MSP has no auth signal and serves cached models while logged out; failures surface on first turn.
-  return snapshot(
+  if (models.length > 0) {
+    return snapshot(
+      { installed: true, version, auth: { status: "unknown" }, status: "ready" },
+      models,
+    );
+  }
+  // An empty catalog from a signed-in account usually means the subscription has no allowance;
+  // `muse usage` says so directly, and its guidance beats a login prompt that changes nothing.
+  const noAllowance = yield* Effect.gen(function* () {
+    const spawnCommand = yield* resolveSpawnCommand(settings.binaryPath, ["usage", "--json"], {
+      env: museEnvironment,
+    });
+    const output = yield* spawnAndCollect(
+      settings.binaryPath,
+      ChildProcess.make(spawnCommand.command, spawnCommand.args, {
+        env: museEnvironment,
+        shell: spawnCommand.shell,
+        ...(cwd ? { cwd } : {}),
+      }),
+    );
+    return (
+      output.code === 0 &&
+      Option.exists(
+        decodeMuseUsageReason(output.stdout),
+        (usage) => usage.reason === "no_allowance",
+      )
+    );
+  }).pipe(
+    Effect.timeoutOption(resolveProviderProbeTimeoutMs("muse", 10_000, museEnvironment)),
+    Effect.result,
+    Effect.map(
+      (result) => Result.isSuccess(result) && Option.isSome(result.success) && result.success.value,
+    ),
+  );
+  const provider = snapshot(
     {
       installed: true,
       version,
       auth: { status: "unknown" },
-      ...(models.length > 0
-        ? { status: "ready" }
-        : {
-            status: "warning",
-            message:
-              "Muse Code returned no models. Run `muse login` on this T3 server host and refresh its status.",
-          }),
+      status: "warning",
+      message: noAllowance
+        ? "Muse Code returned no models because this account has no subscription allowance. Activate a plan or resolve billing, then refresh its status."
+        : "Muse Code returned no models. Run `muse exec --list-models` on this T3 server host (and `muse login` if it asks), then refresh its status.",
     },
     models,
   );
+  // An empty catalog usually means no login or allowance, so text generation must not fall back here.
+  return models.length > 0 ? provider : { ...provider, supportsTextGeneration: false };
 });

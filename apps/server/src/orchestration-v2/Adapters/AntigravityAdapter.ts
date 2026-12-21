@@ -8,15 +8,18 @@ import type { SelfInvocation } from "@t3tools/shared/nodeRuntime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
+import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { hashToolInput } from "@t3tools/provider-core/server/McpProviderSessions";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import type { AntigravityAuth } from "../../provider/AntigravityAuth.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
@@ -25,6 +28,7 @@ import {
   antigravityPermissionDisposition,
   antigravityPermissionMode,
   antigravityRuntimeModeForSessionMode,
+  antigravitySessionMcpTool,
   antigravitySteersWithPrompt,
   applyAntigravityAcpModelSelection,
   buildAntigravityPrompt,
@@ -42,9 +46,15 @@ import {
   readAntigravityPromptBackgroundActivity,
   readAntigravitySubagentTranscript,
 } from "../../provider/acp/AntigravityChildWork.ts";
-import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
+import {
+  linkedWorktreeGitDir,
+  readAntigravityClientTextFile,
+} from "../../provider/acp/AntigravityClientFiles.ts";
 import { antigravitySessionBelongsToOtherWorkspace } from "../../provider/acp/AntigravitySessionFiles.ts";
-import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
+import {
+  makeAntigravityReplyTracker,
+  watchAntigravityPromptOutcome,
+} from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
   antigravityApprovalPresentation,
@@ -54,6 +64,7 @@ import {
   antigravityToolMayChangeOutlivingSubagents,
   antigravityToolOutlivesPrompt,
   antigravityCommandOutlivesPrompt,
+  isAntigravityScheduleTool,
   antigravitySubagentOutput,
   classifyAntigravitySubagentToolCall,
   createAntigravityPromptSteerBoundary,
@@ -76,7 +87,11 @@ import {
   type AcpAdapterRuntimeInput,
 } from "@t3tools/provider-acp/server/adapter";
 
-import { AntigravityProviderCapabilities } from "../../provider/acp/AntigravityConfig.ts";
+import {
+  antigravityModelOptions,
+  AntigravityProviderCapabilities,
+  antigravityThinkingConfig,
+} from "../../provider/acp/AntigravityConfig.ts";
 
 const ANTIGRAVITY_IDLE_TIMEOUT_MS = 30 * 60_000;
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
@@ -118,6 +133,10 @@ export interface AntigravityAdapterOptions {
     session?: { readonly resumed: boolean },
   ) => Effect.Effect<void>;
   readonly onSessionEvent?: AcpAdapterFlavor["onSessionEvent"];
+  /** Options a fresh session reports after selecting the thread's model, before any thread override. */
+  readonly onModelDefaults?: (
+    configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
+  ) => Effect.Effect<void>;
   readonly nativeLogging?: Parameters<typeof makeAcpAdapter>[0]["nativeLogging"];
   readonly continuationRequests?: Parameters<typeof makeAcpAdapter>[0]["continuationRequests"];
   /** The agent's GEMINI_HOME. Its session logs show turns that ended on an upstream error. */
@@ -165,11 +184,26 @@ export function makeAntigravityAcpAdapterFlavor(
   options: AntigravityAdapterOptions & AntigravityFlavorServices,
 ): AcpAdapterFlavor {
   const { profileDirectory } = options;
-  const antigravityClientFileRoots = (cwd: string | null, extraRoots: ReadonlyArray<string>) => [
-    ...(cwd === null ? [] : [cwd]),
-    ...extraRoots,
-    options.host.paths.attachmentsDir,
-  ];
+  const resetReads = new WeakMap<object, () => void>();
+  const untouchedSessionIds = new Set<string>();
+  const antigravityClientFileRoots = Effect.fn("AntigravityAdapter.clientFileRoots")(function* (
+    cwd: string | null,
+    extraRoots: ReadonlyArray<string>,
+  ) {
+    if (cwd === null) return [...extraRoots, options.host.paths.attachmentsDir];
+    const worktreeGitDir = yield* linkedWorktreeGitDir({
+      fileSystem: options.fileSystem,
+      path: options.path,
+      cwd,
+    }).pipe(Effect.orElseSucceed(() => Option.none<string>()));
+    return [
+      cwd,
+      ...extraRoots,
+      options.host.paths.attachmentsDir,
+      ...Option.toArray(worktreeGitDir),
+    ];
+  });
+  const replies = makeAntigravityReplyTracker();
   const makeRuntime = Effect.fn("AntigravityAdapter.makeRuntime")(
     function* (input: AcpAdapterRuntimeInput) {
       const scope = yield* Scope.fork(yield* Effect.scope);
@@ -215,7 +249,7 @@ export function makeAntigravityAcpAdapterFlavor(
       let startupDone = false;
       let cancels = 0;
       let projectUpdate: Parameters<typeof runtime.handleSessionUpdate>[0] | undefined;
-      return {
+      const wrapped = {
         ...runtime,
         handleReadTextFile: (handler) =>
           runtime.handleReadTextFile((request, context) =>
@@ -229,15 +263,20 @@ export function makeAntigravityAcpAdapterFlavor(
                 ) {
                   return Effect.void;
                 }
+                const completion = {
+                  sessionId: served.sessionId,
+                  update: {
+                    sessionUpdate: "tool_call_update",
+                    toolCallId: served.toolCallId,
+                    status: "completed",
+                  },
+                } as const;
+                const project = projectUpdate;
                 return updates
                   .withPermit(
-                    projectUpdate({
-                      sessionId: served.sessionId,
-                      update: {
-                        sessionUpdate: "tool_call_update",
-                        toolCallId: served.toolCallId,
-                        status: "completed",
-                      },
+                    Effect.suspend(() => {
+                      replies.observe(completion);
+                      return project(completion);
                     }),
                   )
                   .pipe(Effect.ignore);
@@ -249,7 +288,6 @@ export function makeAntigravityAcpAdapterFlavor(
           promptOptions?: Parameters<typeof runtime.prompt>[1],
         ) {
           if (startupDone || profileDirectory === undefined || profileMcpLogFile === undefined) {
-            reads.reset();
             return yield* prompt(payload, promptOptions);
           }
           // A steer sent while the first prompt starts up must reach agy after that prompt.
@@ -282,7 +320,6 @@ export function makeAntigravityAcpAdapterFlavor(
                 }
                 profileMcpChecked = true;
               }
-              reads.reset();
               const first = startupDone ? undefined : yield* Deferred.make<void>();
               startupActivity = first;
               const sending = yield* prompt(payload, { ...promptOptions, dispatched }).pipe(
@@ -320,6 +357,8 @@ export function makeAntigravityAcpAdapterFlavor(
                 : Effect.void;
             // Read repair still tracks child file reads so their fs/read_text_file RPCs stay paired.
             const repaired = reads.repair(notification);
+            // Before plans: an update_steps call still ends the reply segment for the tracker.
+            replies.observe(repaired);
             if (isAntigravityForwardedChildToolUpdate(repaired)) return started;
             const update = plans(repaired);
             return started.pipe(
@@ -353,16 +392,29 @@ export function makeAntigravityAcpAdapterFlavor(
             }
             return yield* runtime.start();
           },
-          Effect.tap(
-            (started) =>
-              options.onSessionStarted?.(started, input.cwd, {
-                resumed:
-                  input.resumeSessionId !== undefined &&
-                  started.sessionId === input.resumeSessionId,
-              }) ?? Effect.void,
-          ),
+          Effect.tap((started) => {
+            const resumed =
+              input.resumeSessionId !== undefined && started.sessionId === input.resumeSessionId;
+            if (resumed) {
+              untouchedSessionIds.delete(started.sessionId);
+              return options.onSessionStarted?.(started, input.cwd, { resumed }) ?? Effect.void;
+            }
+            untouchedSessionIds.add(started.sessionId);
+            return Scope.addFinalizer(
+              scope,
+              Effect.sync(() => {
+                untouchedSessionIds.delete(started.sessionId);
+              }),
+            ).pipe(
+              Effect.andThen(
+                options.onSessionStarted?.(started, input.cwd, { resumed }) ?? Effect.void,
+              ),
+            );
+          }),
         ),
       } satisfies typeof runtime;
+      resetReads.set(wrapped, reads.reset);
+      return wrapped;
     },
     Effect.provideService(SecureRandom.SecureRandom, options.random),
     Effect.mapError((cause): EffectAcpErrors.AcpError =>
@@ -383,12 +435,21 @@ export function makeAntigravityAcpAdapterFlavor(
     deferMcpTools: "proxy",
     sessionCarriesPullRequestLinking: antigravityAppendsSystemPrompt,
     makeRuntime,
-    buildAttachmentPrompt: ({ text, attachments, resolveAttachmentPath, promptCapabilities }) =>
+    // Each new turn settles earlier rows; a steer keeps the turn's open reads.
+    onTurnPrompt: (runtime) => resetReads.get(runtime)?.(),
+    buildAttachmentPrompt: ({
+      text,
+      attachments,
+      resolveAttachmentPath,
+      promptCapabilities,
+      model,
+    }) =>
       buildAntigravityPrompt({
         input: text,
         attachments,
         resolveAttachmentPath,
         promptCapabilities,
+        model,
       }).pipe(
         Effect.map((blocks) => (text.trim() ? blocks.slice(1) : blocks)),
         Effect.provideService(FileSystem.FileSystem, options.fileSystem),
@@ -414,6 +475,7 @@ export function makeAntigravityAcpAdapterFlavor(
     postSettleCommandHold: {
       timeout: "30 minutes",
       isCommand: antigravityCommandOutlivesPrompt,
+      isTimer: isAntigravityScheduleTool,
     },
     // session/cancel ends the agent's running commands, so only Stop sends it once the prompt
     // has ended. A message sent while a command runs leaves the command alone.
@@ -426,30 +488,86 @@ export function makeAntigravityAcpAdapterFlavor(
     ...(options.onSessionEvent === undefined ? {} : { onSessionEvent: options.onSessionEvent }),
     applyModelSelection: Effect.fn("AntigravityAdapter.applyModelSelection")(function* ({
       runtime,
+      startResult,
       modelSelection,
     }) {
       const defaultModel = yield* options.defaultModel;
-      return yield* applyAntigravityAcpModelSelection({
+      const model =
+        modelSelection.model === ANTIGRAVITY_DEFAULT_MODEL ? undefined : modelSelection.model;
+      // An option or an unlisted 1.3 ID (which encodes a level) sets the thread's own level.
+      const setsLevel =
+        (modelSelection.options?.length ?? 0) > 0 ||
+        (model !== undefined &&
+          !antigravityModelOptions(yield* runtime.getConfigOptions).some(
+            (option) => option.value === model,
+          ));
+      const applied = yield* applyAntigravityAcpModelSelection({
         runtime,
-        model:
-          modelSelection.model === ANTIGRAVITY_DEFAULT_MODEL ? undefined : modelSelection.model,
+        model,
         defaultModel,
         mapError: (cause) => cause,
       });
+      // Until T3 sets a level in a fresh session, the level agy reports for each selected model is
+      // that model's default, as in the catalog probe. Resumed sessions carry a saved level.
+      if (setsLevel) {
+        untouchedSessionIds.delete(startResult.sessionId);
+      } else if (untouchedSessionIds.has(startResult.sessionId) && options.onModelDefaults) {
+        const configOptions = yield* runtime.getConfigOptions;
+        if (antigravityThinkingConfig(configOptions)) {
+          yield* options.onModelDefaults(configOptions);
+        }
+      }
+      return applied;
     }),
     sessionModeForPolicy: (policy) => antigravityPermissionMode(policy.runtimeMode),
     runtimeModeForSessionMode: antigravityRuntimeModeForSessionMode,
     clientFileSystem: {
       readTextFile: (request, cwd, extraRoots) =>
-        readAntigravityClientTextFile({
-          fileSystem: options.fileSystem,
-          path: options.path,
-          cwd,
-          allowedRoots: antigravityClientFileRoots(cwd, extraRoots),
-          request,
-        }),
+        antigravityClientFileRoots(cwd, extraRoots).pipe(
+          Effect.flatMap((allowedRoots) =>
+            readAntigravityClientTextFile({
+              fileSystem: options.fileSystem,
+              path: options.path,
+              cwd,
+              allowedRoots,
+              request,
+            }),
+          ),
+        ),
     },
     permissionDisposition: antigravityPermissionDisposition,
+    sessionMcpApproval: (input) => {
+      const target = antigravitySessionMcpTool(input);
+      if (!target) return undefined;
+      const { server, tool } = target;
+      const directory = options.path.join(options.host.paths.stateDir, "antigravity-mcp-approvals");
+      const key = hashToolInput({
+        instanceId: options.instanceId,
+        threadId: input.threadId,
+        sessionId: input.request.sessionId,
+        server: server.name,
+        tool,
+      });
+      const file = options.path.join(directory, key);
+      // Store only a digest. The resolved transport can contain credentials.
+      const fingerprint =
+        input.tools.upstreamFingerprints?.get(server.name) ?? hashToolInput(server);
+      return {
+        tool: `${server.name}/${tool}`,
+        approved: options.fileSystem.readFileString(file).pipe(
+          Effect.map((saved) => saved === fingerprint),
+          Effect.orElseSucceed(() => false),
+        ),
+        remember: options.fileSystem
+          .makeDirectory(directory, { recursive: true, mode: 0o700 })
+          .pipe(
+            Effect.andThen(options.fileSystem.writeFileString(file, fingerprint, { mode: 0o600 })),
+            Effect.catch(() =>
+              Effect.logWarning("Could not save the Antigravity MCP tool approval."),
+            ),
+          ),
+      };
+    },
     approvalOptions: antigravityApprovalOptions,
     approvalPresentation: antigravityApprovalPresentation,
     extractPermissionQuestion: (request) => {
@@ -478,7 +596,12 @@ export function makeAntigravityAcpAdapterFlavor(
           // Verify silent prompts shortly after usage_update closes a reply instead of waiting 15m.
           unsettledReplyVerifyGrace: "10 seconds",
           watchPromptOutcome: (sessionId, turnStart) =>
-            watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart),
+            watchAntigravityPromptOutcome(
+              profileDirectory,
+              sessionId,
+              turnStart,
+              replies.start(sessionId),
+            ),
           subagentsOutlivingPrompt: ({
             sessionId,
             nativeTaskIds,

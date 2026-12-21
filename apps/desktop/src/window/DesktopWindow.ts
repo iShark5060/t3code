@@ -41,6 +41,7 @@ import {
 } from "../ipc/channels.ts";
 import {
   PASSKEY_BRIDGE_ARGUMENT,
+  PASSKEY_GATE_ARGUMENT,
   PRIMARY_PASTE_DISABLED_ARGUMENT,
 } from "../preview/GuestProtocol.ts";
 import { trackHostComposition } from "../preview/GuestInput.ts";
@@ -518,13 +519,17 @@ export const make = Effect.gen(function* () {
       minHeight: DesktopAppSettings.MIN_MAIN_WINDOW_SIZE.height,
       show: false,
       autoHideMenuBar: true,
-      ...(environment.platform === "darwin" ? { disableAutoHideCursor: true } : {}),
+      // Without it, macOS drops the activating click and keys stay in the composer, not the preview.
+      ...(environment.platform === "darwin"
+        ? { acceptFirstMouse: true, disableAutoHideCursor: true }
+        : {}),
       backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
       ...iconOption,
       title: environment.displayName,
       ...getWindowTitleBarOptions(shouldUseDarkColors, environment.platform),
       webPreferences: {
         preload: environment.preloadPath,
+        scrollBounce: true,
         // Hidden-renderer throttling stalls first paint; re-enable it after the first reveal.
         backgroundThrottling: false,
         contextIsolation: true,
@@ -682,6 +687,11 @@ export const make = Effect.gen(function* () {
           ...(webPreferences.additionalArguments ?? []),
           PASSKEY_BRIDGE_ARGUMENT,
         ];
+      } else if (previewPasskeys.gateEnabled) {
+        webPreferences.additionalArguments = [
+          ...(webPreferences.additionalArguments ?? []),
+          PASSKEY_GATE_ARGUMENT,
+        ];
       }
       if (!primaryPaste.enabled) {
         webPreferences.additionalArguments = [
@@ -702,8 +712,6 @@ export const make = Effect.gen(function* () {
       contents.on("context-menu", (event, params) => {
         event.preventDefault();
         if (contents.isDestroyed() || ownerWindow.isDestroyed()) return;
-        // Right-clicking a guest may leave native editing roles targeting the host renderer.
-        contents.focus();
 
         const menuTemplate: Electron.MenuItemConstructorOptions[] = [];
 
@@ -734,7 +742,11 @@ export const make = Effect.gen(function* () {
           menuTemplate.push({ type: "separator" });
         }
 
-        if (Option.isSome(ElectronShell.parseSafeExternalUrl(params.linkURL))) {
+        const mailtoAddress = parseMailtoAddress(params.linkURL);
+        if (
+          Option.isSome(ElectronShell.parseSafeExternalUrl(params.linkURL)) &&
+          Option.isNone(mailtoAddress)
+        ) {
           menuTemplate.push(
             {
               label: m(msg("Copy Link")),
@@ -746,7 +758,6 @@ export const make = Effect.gen(function* () {
           );
         }
 
-        const mailtoAddress = parseMailtoAddress(params.linkURL);
         if (Option.isSome(mailtoAddress)) {
           menuTemplate.push(
             {
@@ -774,28 +785,45 @@ export const make = Effect.gen(function* () {
           menuTemplate.push({ type: "separator" });
         }
 
-        menuTemplate.push(
-          {
-            role: "cut",
-            label: m(msg({ context: "Edit menu item" })`Cut`),
-            enabled: params.editFlags.canCut,
-          },
-          {
-            role: "copy",
-            label: m(msg({ context: "Edit menu item" })`Copy`),
-            enabled: params.editFlags.canCopy,
-          },
-          {
-            role: "paste",
-            label: m(msg({ context: "Edit menu item" })`Paste`),
-            enabled: params.editFlags.canPaste,
-          },
-          {
-            role: "selectAll",
-            label: m(msg({ context: "Edit menu item" })`Select All`),
-            enabled: params.editFlags.canSelectAll,
-          },
-        );
+        const hasEditContext =
+          isBrowserContents ||
+          params.isEditable ||
+          Boolean(params.selectionText?.trim()) ||
+          params.editFlags.canCut ||
+          params.editFlags.canCopy ||
+          params.editFlags.canPaste;
+
+        if (menuTemplate.length === 0 && !hasEditContext) return;
+
+        // Right-clicking a guest may leave native editing roles targeting the host renderer.
+        contents.focus();
+
+        if (hasEditContext) {
+          menuTemplate.push(
+            {
+              role: "cut",
+              label: m(msg({ context: "Edit menu item" })`Cut`),
+              enabled: params.editFlags.canCut,
+            },
+            {
+              role: "copy",
+              label: m(msg({ context: "Edit menu item" })`Copy`),
+              enabled: params.editFlags.canCopy,
+            },
+            {
+              role: "paste",
+              label: m(msg({ context: "Edit menu item" })`Paste`),
+              enabled: params.editFlags.canPaste,
+            },
+            {
+              role: "selectAll",
+              label: m(msg({ context: "Edit menu item" })`Select All`),
+              enabled: params.editFlags.canSelectAll,
+            },
+          );
+        } else if (menuTemplate.at(-1)?.type === "separator") {
+          menuTemplate.pop();
+        }
 
         void runPromise(
           electronMenu.popupTemplate({
@@ -903,6 +931,24 @@ export const make = Effect.gen(function* () {
         void runPromise(electronApp.quit);
       },
     });
+    const handleCloseTabShortcut = (
+      target: Electron.BrowserWindow,
+      event: Electron.Event,
+      input: Electron.Input,
+    ) => {
+      if (target.isDestroyed()) return;
+      const isCloseTab =
+        (environment.platform === "darwin" ? input.meta : input.control) &&
+        !input.alt &&
+        !input.shift &&
+        input.key.toLowerCase() === "w";
+      // Cmd/Ctrl+W reaches the renderer; DevTools uses the native menu shortcut.
+      target.webContents.setIgnoreMenuShortcuts(isCloseTab);
+      // A held Cmd/Ctrl+W closes one tab or terminal, not each one behind it.
+      if (input.type === "keyDown" && input.isAutoRepeat && isCloseTab) {
+        event.preventDefault();
+      }
+    };
     window.webContents.on("did-create-window", (popout, { frameName }) => {
       threadPopouts.set(frameName, popout);
       // The app runs in this window's page. A covered or minimized page stops its frames,
@@ -930,8 +976,12 @@ export const make = Effect.gen(function* () {
         });
       }
       popout.webContents.setWindowOpenHandler(openWebLink);
-      // A focused pop-out must not let the quit shortcut skip its confirmation.
-      popout.webContents.on("before-input-event", quitShortcutHandler);
+      // A focused pop-out must not let the quit shortcut skip its confirmation, and
+      // Cmd/Ctrl+W must reach its renderer instead of the hidden DevTools menu item.
+      popout.webContents.on("before-input-event", (event, input) => {
+        quitShortcutHandler(event, input);
+        handleCloseTabShortcut(popout, event, input);
+      });
       // The document must stay the empty one the app draws into.
       popout.webContents.on("will-navigate", (event, url) => {
         event.preventDefault();
@@ -968,37 +1018,29 @@ export const make = Effect.gen(function* () {
           });
     if (altMenuTap) {
       window.on("blur", altMenuTap.reset);
-      // A focused Browser page receives the keys instead of the app page.
-      window.webContents.on("did-attach-webview", (_event, contents) => {
-        contents.on("before-input-event", (_inputEvent, input) => {
-          // Agent input reaches unfocused pages too; only a page holding keyboard focus counts.
-          if (window.isDestroyed() || !contents.isFocused() || contents.focusedFrame === null) {
-            return;
-          }
-          altMenuTap.onKey(input);
-        });
+    }
+    // A focused Browser page receives the keys instead of the app page.
+    window.webContents.on("did-attach-webview", (_event, contents) => {
+      contents.on("before-input-event", (inputEvent, input) => {
+        // Agent input reaches unfocused pages too; only a page holding keyboard focus counts.
+        if (window.isDestroyed() || !contents.isFocused() || contents.focusedFrame === null) {
+          return;
+        }
+        quitShortcutHandler(inputEvent, input);
+        if (window.isDestroyed()) return;
+        altMenuTap?.onKey(input);
+      });
+      if (altMenuTap) {
         contents.on("input-event", (_inputEvent, input) => {
           if (input.type === "mouseDown" || input.type === "mouseWheel") altMenuTap.disarm();
         });
-      });
-    }
+      }
+    });
     window.webContents.on("before-input-event", (event, input) => {
       quitShortcutHandler(event, input);
       if (window.isDestroyed()) return;
       altMenuTap?.onKey(input);
-      // Cmd/Ctrl+W reaches the renderer; DevTools uses the native menu shortcut.
-      window.webContents.setIgnoreMenuShortcuts(
-        (environment.platform === "darwin" ? input.meta : input.control) &&
-          !input.alt &&
-          !input.shift &&
-          input.key.toLowerCase() === "w",
-      );
-      // A held Cmd/Ctrl+W closes one tab or terminal, not each one behind it.
-      if (input.type !== "keyDown" || !input.isAutoRepeat) return;
-      const modifier = environment.platform === "darwin" ? input.meta : input.control;
-      if (modifier && !input.alt && !input.shift && input.key.toLowerCase() === "w") {
-        event.preventDefault();
-      }
+      handleCloseTabShortcut(window, event, input);
     });
     window.webContents.on("input-event", (_event, input) => {
       if (window.isDestroyed()) return;
@@ -1033,7 +1075,14 @@ export const make = Effect.gen(function* () {
     if (environment.platform === "darwin") {
       // Mouse drivers can deliver Back/Forward as macOS swipe gestures instead of buttons.
       window.on("swipe", (_event, direction) => {
-        const history = window.webContents.navigationHistory;
+        const guest = Electron.webContents
+          .getAllWebContents()
+          .find(
+            (contents) =>
+              contents.hostWebContents === window.webContents &&
+              PreviewManager.previewHoldsKeyboardFocus(contents),
+          );
+        const history = guest?.navigationHistory ?? window.webContents.navigationHistory;
         if (direction === "left" && history.canGoBack()) history.goBack();
         else if (direction === "right" && history.canGoForward()) history.goForward();
       });

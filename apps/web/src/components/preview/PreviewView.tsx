@@ -44,6 +44,7 @@ import { type ComposerImageAttachment, useComposerDraftStore } from "~/composerD
 import { capturePreviewAnnotationScreenshot } from "~/lib/previewAnnotation";
 import { readComposerImageBytes } from "../chat/composerAttachmentFiles";
 import { ensureLocalApi } from "~/localApi";
+import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { getClientSettings } from "~/hooks/useSettings";
 import {
   previewNavStatus,
@@ -54,6 +55,7 @@ import {
 import {
   resolveDiscoveredServerUrl,
   resolveExternalServerUrl,
+  systemBrowserPreviewUrl,
 } from "~/browser/browserTargetResolver";
 import { useEnvironmentSupportsServerBrowser } from "~/state/entities";
 import {
@@ -274,7 +276,9 @@ export function PreviewView({
   const canGoForward = desktopOverlay?.canGoForward ?? snapshot?.canGoForward ?? false;
   const refreshDisabled = navStatus._tag === "Idle";
   const isUnreachable = navStatus._tag === "LoadFailed";
-  const showEmptyState = navStatus._tag === "Idle";
+  // A first page waiting on a sign-in has committed nothing, but its card must stay on screen.
+  const showEmptyState =
+    navStatus._tag === "Idle" && !desktopOverlay?.authChallenge && !desktopOverlay?.dialog;
   const serverStreamPending =
     isServerTab && !showEmptyState && !isUnreachable && serverStreamSettledTabId !== runtimeTabId;
   const controller = desktopOverlay?.controller ?? "none";
@@ -476,9 +480,9 @@ export function PreviewView({
 
   const handleOpenInBrowser = () => {
     if (!localApi || !url) return;
-    // A desktop tab's localhost is the environment's; the system browser needs its own route there.
-    const externalUrl = isServerTab ? url : resolveExternalServerUrl(threadRef.environmentId, url);
-    void localApi.shell.openExternal(externalUrl).catch(() => undefined);
+    // Every tab's localhost is the environment's; the system browser needs its own route there.
+    const externalUrl = resolveExternalServerUrl(threadRef.environmentId, url);
+    void localApi.shell.openExternal(systemBrowserPreviewUrl(externalUrl)).catch(() => undefined);
   };
 
   const moveTarget = alternatePreviewRuntime(
@@ -722,12 +726,9 @@ export function PreviewView({
               : gt`Unable to copy recording path`,
           description,
         });
-      if (!navigator.clipboard?.writeText) {
-        reportCopyFailure(gt`Clipboard API unavailable.`);
-        return;
-      }
-      void navigator.clipboard.writeText(artifact.path).then(
-        () => {
+      void writeTextToClipboard(artifact.path).then(
+        (copied) => {
+          if (!copied) return;
           pathCopied = true;
           renderCaptureToast();
           window.setTimeout(() => {

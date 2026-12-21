@@ -128,6 +128,11 @@ it("advertises instanceId as a required string wherever an agent picks a model",
   }
 });
 
+it("keeps a merged union branch's description, such as schedule_task's webhook prompt templates", () => {
+  const advertised = JSON.stringify(advertisedJsonSchema(OrchestratorToolkit.tools.schedule_task));
+  expect(advertised).toContain("{{body.path}}");
+});
+
 it("advertises null for t3_queue beforeRunId, which moves a queued message to the end", () => {
   const schema = advertisedJsonSchema(ThreadToolkit.tools.t3_queue) as {
     properties: Record<string, unknown>;

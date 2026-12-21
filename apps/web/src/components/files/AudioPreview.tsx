@@ -112,10 +112,11 @@ function AudioChip(props: AudioPreviewProps) {
   const gt = useGT();
   const audio = useRef<HTMLAudioElement | null>(null);
   const onUnmount = useContext(AudioPreviewUnmountContext);
-  const [loadedSource, setLoadedSource] = useState<string | null>(null);
-  const src = loadedSource ?? props.src;
-  const [playing, setPlaying] = useState(false);
-  const [ready, setReady] = useState(false);
+  const [playingSrc, setPlayingSrc] = useState<string | null>(null);
+  const playing = playingSrc !== null;
+  const src = playingSrc ?? props.src;
+  const [readySrc, setReadySrc] = useState<string | null>(null);
+  const ready = readySrc === src;
   const [duration, setDuration] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const audioRef = useStableCallback((element: HTMLAudioElement | null) => {
@@ -138,10 +139,13 @@ function AudioChip(props: AudioPreviewProps) {
     const element = audio.current;
     if (!element) return;
     if (!element.paused) element.pause();
-    else
+    else {
+      if (src) setPlayingSrc(src);
       void element.play().catch((error: unknown) => {
+        if (element.paused) setPlayingSrc(null);
         if (!(error instanceof DOMException && error.name === "AbortError")) props.onError?.();
       });
+    }
   };
   const player =
     props.src && !props.failed ? (
@@ -152,27 +156,25 @@ function AudioChip(props: AudioPreviewProps) {
         src={src}
         aria-label={props.name}
         onLoadedMetadata={(event) => {
-          setLoadedSource(src);
-          setReady(true);
+          setReadySrc(src);
           const value = event.currentTarget.duration;
           setDuration(Number.isFinite(value) ? value : 0);
         }}
-        onLoadedData={() => setReady(true)}
-        onCanPlay={() => setReady(true)}
+        onLoadedData={() => setReadySrc(src)}
+        onCanPlay={() => setReadySrc(src)}
         onDurationChange={(event) => {
           const value = event.currentTarget.duration;
           setDuration(Number.isFinite(value) ? value : 0);
         }}
         onTimeUpdate={(event) => setElapsed(event.currentTarget.currentTime)}
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        onEnded={() => setPlaying(false)}
+        onPlay={() => setPlayingSrc(src)}
+        onPause={() => setPlayingSrc(null)}
+        onEnded={() => setPlayingSrc(null)}
         onError={() => {
           if (src === props.src) props.onError?.();
           else {
-            setPlaying(false);
-            setReady(false);
-            setLoadedSource(null);
+            setPlayingSrc(null);
+            setReadySrc(null);
           }
         }}
       />
@@ -194,7 +196,7 @@ function AudioChip(props: AudioPreviewProps) {
             ? "w-60 bg-message-action py-2 pr-4 pl-2 text-message-action-foreground"
             : remove
               ? "mx-1 w-60 bg-info/10 py-1 pr-1.5 pl-1 text-info-foreground"
-              : "w-full min-w-48 max-w-72 text-info-foreground",
+              : "w-full min-w-48 max-w-72",
         )}
       >
         {player}
@@ -333,16 +335,27 @@ function AudioChip(props: AudioPreviewProps) {
           middleTruncateAttachmentName(props.name)
         )}
       </ContextChipLabel>
-      <span dir="ltr" className="shrink-0 self-baseline text-3xs text-current">
-        {props.failed
-          ? gt`Unavailable`
-          : loading
-            ? "..."
-            : duration > 0
-              ? elapsed > 0 || playing
-                ? `${audioTime(elapsed)} / ${audioTime(duration)}`
-                : audioTime(duration)
-              : audioTime(elapsed)}
+      <span
+        dir="ltr"
+        className="grid shrink-0 self-baseline text-right text-3xs tabular-nums text-current"
+      >
+        {/* Reserves the widest playing readout so starting playback does not resize the bubble. */}
+        {!props.failed && !loading && duration > 0 ? (
+          <span aria-hidden className="invisible col-start-1 row-start-1">
+            {`${audioTime(duration)} / ${audioTime(duration)}`}
+          </span>
+        ) : null}
+        <span className="col-start-1 row-start-1">
+          {props.failed
+            ? gt`Unavailable`
+            : loading
+              ? "..."
+              : duration > 0
+                ? elapsed > 0 || playing
+                  ? `${audioTime(elapsed)} / ${audioTime(duration)}`
+                  : audioTime(duration)
+                : audioTime(elapsed)}
+        </span>
       </span>
       {player}
     </ContextChip>

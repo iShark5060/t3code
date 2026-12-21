@@ -1,4 +1,8 @@
-import type { OrchestrationProjectShell, SourceControlProviderKind } from "@t3tools/contracts";
+import type {
+  OrchestrationProjectShell,
+  RepositoryIdentity,
+  SourceControlProviderKind,
+} from "@t3tools/contracts";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -93,10 +97,33 @@ function hasKnownForge(host: string, project: OrchestrationProjectShell | undefi
   return projectHost.kind !== "unknown" && projectHost.host?.toLowerCase() === host;
 }
 
+/** A project as the pull request tools address it. */
+export interface AddressedProject extends OrchestrationProjectShell {
+  /** Each repository the project tracks, for a pull request that names one of them. */
+  readonly trackedRepositories?: ReadonlyArray<RepositoryIdentity>;
+}
+
 export const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(function* (
   input: PullRequestTarget,
-  project: OrchestrationProjectShell | undefined,
+  addressed: AddressedProject | undefined,
 ) {
+  const named = input.repository?.toLowerCase();
+  const namedHost = input.host?.toLowerCase();
+  // The root's own remote, when it has one, stays the host: a selector carries no host.
+  const tracked =
+    named === undefined || addressed?.repositoryIdentity != null
+      ? undefined
+      : addressed?.trackedRepositories?.find(
+          (identity) =>
+            sourceControlDefinitions.repositorySelector(identity)?.toLowerCase() === named &&
+            (namedHost === undefined ||
+              sourceControlDefinitions.changeRequestHost(identity, identity.provider) ===
+                namedHost),
+        );
+  const project =
+    addressed === undefined || tracked === undefined
+      ? addressed
+      : { ...addressed, repositoryIdentity: tracked };
   if (input.url !== undefined) {
     const parsed = sourceControlDefinitions.parseChangeRequestUrl(input.url)?.link;
     if (parsed === undefined) {

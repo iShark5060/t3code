@@ -138,6 +138,8 @@ export class SessionTokenNotRenewableError extends Schema.TaggedError<SessionTok
   "SessionTokenNotRenewableError",
   {
     sessionId: AuthSessionId,
+    /** The token is renewable but bound to another key, as after a client lost its key. */
+    proofKeyMismatch: Schema.optionalKey(Schema.Boolean),
   },
 ) {
   override get message(): string {
@@ -434,6 +436,10 @@ export class SessionStore extends Context.Service<
       SessionCredentialError | ServerAuthInvalidCredentialError | ServerAuthInternalError
     >;
     readonly verify: (token: string) => Effect.Effect<VerifiedSession, SessionCredentialError>;
+    /** Checks that a session row is still present, unrevoked, and unexpired. */
+    readonly verifyActive: (
+      sessionId: AuthSessionId,
+    ) => Effect.Effect<void, SessionCredentialError>;
     /**
      * Moves a live session's expiry to `expiresAt` unless it is already within `step` of it, and
      * returns the expiry it now has. None when it is revoked, expired or missing.
@@ -735,6 +741,12 @@ const make = Effect.gen(function* () {
       const expiresAt = DateTime.add(issuedAt, {
         milliseconds: Duration.toMillis(input?.ttl ?? DEFAULT_SESSION_TTL),
       });
+      if (Number.isNaN(expiresAt.epochMilliseconds)) {
+        return yield* new SessionCredentialIssueError({
+          sessionId,
+          cause: new RangeError("The TTL puts the expiry date out of range."),
+        });
+      }
       const sessionExpiresAt = input?.renewalWindow
         ? DateTime.add(issuedAt, { milliseconds: Duration.toMillis(input.renewalWindow) })
         : expiresAt;
@@ -932,6 +944,33 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const verifyActive: SessionStore["Service"]["verifyActive"] = Effect.fn(
+    "SessionStore.verifyActive",
+  )(function* (sessionId) {
+    const row = yield* authSessions
+      .getById({ sessionId })
+      .pipe(
+        Effect.mapError((cause) => new SessionCredentialVerificationError({ sessionId, cause })),
+      );
+    if (Option.isNone(row)) {
+      return yield* new UnknownSessionTokenError({ sessionId });
+    }
+    if (row.value.revokedAt !== null) {
+      return yield* new SessionTokenRevokedError({
+        sessionId,
+        revokedAt: row.value.revokedAt,
+      });
+    }
+    const observedAt = yield* DateTime.now;
+    if (row.value.expiresAt.epochMilliseconds <= observedAt.epochMilliseconds) {
+      return yield* new SessionTokenExpiredError({
+        sessionId,
+        expiresAt: row.value.expiresAt,
+        observedAt,
+      });
+    }
+  });
+
   const extend: SessionStore["Service"]["extend"] = Effect.fn("SessionStore.extend")(
     function* (sessionId, expiresAt, step) {
       const now = yield* DateTime.now;
@@ -975,8 +1014,14 @@ const make = Effect.gen(function* () {
         Effect.mapError((cause) => new InvalidSessionTokenPayloadError({ cause })),
       );
       // The token's own expiry is ignored here: the session row's expiry is the renewal window.
-      if (claims.rnw !== 1 || claims.jkt !== input.proofKeyThumbprint) {
+      if (claims.rnw !== 1) {
         return yield* new SessionTokenNotRenewableError({ sessionId: claims.sid });
+      }
+      if (claims.jkt !== input.proofKeyThumbprint) {
+        return yield* new SessionTokenNotRenewableError({
+          sessionId: claims.sid,
+          proofKeyMismatch: true,
+        });
       }
       const row = yield* authSessions
         .getById({ sessionId: claims.sid })
@@ -1342,6 +1387,7 @@ const make = Effect.gen(function* () {
     renew,
     extend,
     verify,
+    verifyActive,
     issueWebSocketToken,
     verifyWebSocketToken,
     listActive,

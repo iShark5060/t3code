@@ -14,11 +14,12 @@ export class LoopbackClaimError extends Schema.TaggedError<LoopbackClaimError>()
 }
 
 /**
- * Windows lets another process bind 127.0.0.1 on a port this server holds on every interface,
- * and that process then receives all loopback traffic. WSL localhost forwarding does this.
+ * Windows and macOS let another process bind 127.0.0.1 on a port this server holds on every
+ * interface, and that process then receives loopback traffic. WSL forwarding and Remote SSH
+ * port forwards do this.
  */
 export const needsLoopbackClaim = (platform: NodeJS.Platform, bindHost: string): boolean =>
-  platform === "win32" && (bindHost === "" || isWildcardHost(bindHost));
+  (platform === "win32" || platform === "darwin") && (bindHost === "" || isWildcardHost(bindHost));
 
 /** Holds 127.0.0.1 on the server's port and hands its connections to `server`. */
 export const claimLoopback = Effect.fn("loopbackClaim.claimLoopback")(function* (

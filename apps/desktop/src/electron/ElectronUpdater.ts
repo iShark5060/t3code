@@ -5,6 +5,7 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
@@ -51,6 +52,18 @@ interface DebUpdaterInternals {
   doInstall: (options: { readonly isForceRunAfter: boolean }) => boolean;
 }
 
+class SudoCommandError extends Schema.TaggedError<SudoCommandError>()("SudoCommandError", {
+  command: Schema.String,
+  exitCode: Schema.NullOr(Schema.Number),
+  stderr: Schema.String,
+}) {
+  override get message(): string {
+    const detail = this.stderr.trim();
+    return `Command ${this.command} exited with code ${this.exitCode}${detail ? `: ${detail}` : ""}`;
+  }
+}
+const isSudoCommandError = Schema.is(SudoCommandError);
+
 // DebUpdater runs pkexec/sudo and dpkg through spawnSync, which freezes the main thread for the
 // whole polkit prompt and install. This resolves the exact command it would run (sudo choice,
 // quoting, PATH sanitizing) and runs it asynchronously instead.
@@ -82,7 +95,7 @@ const runWithSudoInBackground = (updater: DebUpdaterInternals, commandWithArgs: 
     child.once("close", (status) => {
       if (status === 0) return resolve();
       updater._logger.error(stderr);
-      reject(new Error(`Command ${cmd} exited with code ${status}`));
+      reject(new SudoCommandError({ command: cmd, exitCode: status, stderr }));
     });
   });
 };
@@ -114,6 +127,11 @@ const installDebInBackground = async (
   try {
     await runWithSudoInBackground(updater, install!).catch((error) => {
       if (install![0] !== "dpkg") throw error;
+      // dpkg exits 0-2; 126/127 come from pkexec (dismissed, not authorized) or the shell,
+      // so dpkg never ran and apt-get would only prompt again and relaunch the old version.
+      if (isSudoCommandError(error) && (error.exitCode === 126 || error.exitCode === 127)) {
+        throw error;
+      }
       updater._logger.warn(String(error instanceof Error ? error.message : error));
       updater._logger.warn(
         "dpkg installation failed, trying to fix broken dependencies with apt-get",
@@ -136,6 +154,15 @@ const installDebInBackground = async (
 };
 
 export type ElectronUpdaterFeedUrl = Parameters<AutoUpdater["setFeedURL"]>[0];
+
+export interface ElectronUpdaterOfferedFiles {
+  readonly version: string;
+  readonly files: ReadonlyArray<{
+    readonly pathname: string;
+    readonly infoUrl: string;
+    readonly sha512: string;
+  }>;
+}
 
 export class ElectronUpdaterCheckForUpdatesError extends Schema.TaggedError<ElectronUpdaterCheckForUpdatesError>()(
   "ElectronUpdaterCheckForUpdatesError",
@@ -194,6 +221,8 @@ export class ElectronUpdater extends Context.Service<
     readonly setAllowDowngrade: (value: boolean) => Effect.Effect<void>;
     readonly setFullChangelog: (value: boolean) => Effect.Effect<void>;
     readonly setDisableDifferentialDownload: (value: boolean) => Effect.Effect<void>;
+    readonly pendingDownloadDirectory: Effect.Effect<Option.Option<string>>;
+    readonly offeredUpdateFiles: Effect.Effect<Option.Option<ElectronUpdaterOfferedFiles>>;
     readonly checkForUpdates: (
       manualInstall: boolean,
     ) => Effect.Effect<void, ElectronUpdaterCheckForUpdatesError>;
@@ -327,6 +356,47 @@ export const make = ElectronUpdater.of({
       });
     },
   ),
+  // The private helper resolves the same directory as downloads, including updaterCacheDirName.
+  pendingDownloadDirectory: Effect.tryPromise({
+    try: () =>
+      (
+        autoUpdater as unknown as {
+          getOrCreateDownloadHelper: () => Promise<{ readonly cacheDirForPendingUpdate: string }>;
+        }
+      ).getOrCreateDownloadHelper(),
+    catch: () => undefined,
+  }).pipe(
+    Effect.map((helper) => helper.cacheDirForPendingUpdate),
+    Effect.option,
+  ),
+  // downloadUpdate selects from these resolved URLs, not from the raw manifest file names.
+  offeredUpdateFiles: Effect.try({
+    try: () => {
+      const offered = (
+        autoUpdater as unknown as {
+          readonly updateInfoAndProvider: {
+            readonly info: { readonly version: string };
+            readonly provider: {
+              resolveFiles: (info: { readonly version: string }) => Array<{
+                readonly url: URL;
+                readonly info: { readonly url: URL; readonly sha512: string };
+              }>;
+            };
+          } | null;
+        }
+      ).updateInfoAndProvider;
+      if (offered == null) return Option.none();
+      return Option.some({
+        version: offered.info.version,
+        files: offered.provider.resolveFiles(offered.info).map((file) => ({
+          pathname: file.url.pathname,
+          infoUrl: String(file.info.url),
+          sha512: file.info.sha512,
+        })),
+      });
+    },
+    catch: () => undefined,
+  }).pipe(Effect.option, Effect.map(Option.flatten)),
   checkForUpdates: Effect.fn("ElectronUpdater.checkForUpdates")(function (manualInstall) {
     const channel = autoUpdater.channel;
     return Effect.tryPromise({

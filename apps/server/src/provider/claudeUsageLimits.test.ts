@@ -91,7 +91,82 @@ describe("claudeUsageResponseToLimits", () => {
     kind: "monthly",
     label: "Monthly spend",
     usedPercent: expect.closeTo(9.262, 10),
+    resetsAt: "2026-08-01T00:00:00.000Z",
+    windowDurationMins: 31 * 24 * 60,
   };
+
+  it("reports a zero cap instead of a percentage unless spend supplies a usable budget", () => {
+    const rate_limits = {
+      five_hour: { utilization: 12, resets_at: null },
+      seven_day: null,
+      extra_usage: { is_enabled: true, monthly_limit: 0, used_credits: 0, utilization: 0 },
+    };
+    const response = { rate_limits_available: true, rate_limits };
+    const zero = claudeUsageResponseToLimits({ checkedAt, response }).limits;
+    expect(zero.zeroSpendCap).toBe(true);
+    expect(zero.windows.map((window) => window.id)).toEqual(["five_hour"]);
+    const paid = claudeUsageResponseToLimits({
+      checkedAt,
+      response: { ...response, rate_limits: { ...enterpriseResponse.rate_limits, ...rate_limits } },
+    }).limits;
+    expect(paid.zeroSpendCap).toBeUndefined();
+    expect(paid.windows).toContainEqual(monthlyWindow);
+  });
+
+  it("gives an unstarted session the weekly reset while the weekly limit is spent", () => {
+    const windows = (fiveHourUtilization: number, fiveHourResetsAt: string | null = null) =>
+      claudeUsageResponseToLimits({
+        checkedAt,
+        response: {
+          rate_limits_available: true,
+          rate_limits: {
+            five_hour: { utilization: fiveHourUtilization, resets_at: fiveHourResetsAt },
+            seven_day: { utilization: 100, resets_at: "2026-07-24T08:59:00Z" },
+          },
+        },
+      }).limits.windows;
+
+    expect(windows(0)[0]).toEqual({
+      id: "five_hour",
+      kind: "session",
+      label: "Session",
+      usedPercent: 0,
+      windowDurationMins: 300,
+      resetsAt: "2026-07-24T08:59:00.000Z",
+    });
+    expect(windows(12)[0]).not.toHaveProperty("resetsAt");
+    expect(windows(0, "2026-07-18T14:39:00Z")[0]).toHaveProperty(
+      "resetsAt",
+      "2026-07-18T14:39:00.000Z",
+    );
+  });
+
+  it("leaves an unstarted session without a reset while weekly usage remains", () => {
+    expect(
+      claudeUsageResponseToLimits({
+        checkedAt,
+        response: {
+          rate_limits_available: true,
+          rate_limits: {
+            five_hour: { utilization: 0, resets_at: null },
+            seven_day: { utilization: 99, resets_at: "2026-07-24T08:59:00Z" },
+          },
+        },
+      }).limits.windows[0],
+    ).not.toHaveProperty("resetsAt");
+  });
+
+  it("waits for a streamed reading from a setup token the probe cannot read, not from an API key", () => {
+    const response = { rate_limits_available: false, rate_limits: null };
+    expect(
+      claudeUsageResponseToLimits({ checkedAt, response, tokenSource: "CLAUDE_CODE_OAUTH_TOKEN" })
+        .limits.unavailable?.reason,
+    ).toBe("probeFailed");
+    expect(
+      claudeUsageResponseToLimits({ checkedAt, response, tokenSource: "none" }).limits.unavailable
+        ?.reason,
+    ).toBe("unsupported");
+  });
 
   it("maps the captured Enterprise budget precisely, preferring spend beside rolling windows", () => {
     expect(claudeUsageResponseToLimits({ checkedAt, response: enterpriseResponse }).limits).toEqual(
@@ -100,6 +175,20 @@ describe("claudeUsageResponseToLimits", () => {
         windows: [monthlyWindow],
       },
     );
+    expect(
+      claudeUsageResponseToLimits({
+        checkedAt: "2027-12-31T23:59:00.000Z",
+        response: enterpriseResponse,
+      }).limits.windows,
+    ).toEqual([{ ...monthlyWindow, resetsAt: "2028-01-01T00:00:00.000Z" }]);
+    expect(
+      claudeUsageResponseToLimits({
+        checkedAt: "2028-02-10T08:00:00.000Z",
+        response: enterpriseResponse,
+      }).limits.windows,
+    ).toEqual([
+      { ...monthlyWindow, resetsAt: "2028-03-01T00:00:00.000Z", windowDurationMins: 29 * 24 * 60 },
+    ]);
     const response = {
       ...enterpriseResponse,
       rate_limits: {
@@ -148,6 +237,76 @@ describe("claudeRateLimitEventToUpdate", () => {
           resetsAt: "2026-07-14T03:33:20.000Z",
         },
       ],
+    });
+  });
+
+  it("reads every window from a setup-token event that has no top-level utilization", () => {
+    const event = {
+      status: "allowed",
+      rateLimitType: "five_hour",
+      unifiedWindows: {
+        five_hour: { utilization: 0.2, resetsAt: 1_792_759_800 },
+        seven_day: { utilization: 0.59, resetsAt: 1_792_760_400 },
+      },
+    } as const;
+    expect(claudeRateLimitEventToUpdate(event, noNames)).toEqual({
+      clearsProbeFailure: true,
+      windows: [
+        {
+          id: "five_hour",
+          kind: "session",
+          label: "Session",
+          usedPercent: 20,
+          windowDurationMins: 300,
+          resetsAt: "2026-10-23T12:50:00.000Z",
+        },
+        {
+          id: "seven_day",
+          kind: "weekly",
+          label: "Weekly",
+          usedPercent: 59,
+          windowDurationMins: 10080,
+          resetsAt: "2026-10-23T13:00:00.000Z",
+        },
+      ],
+    });
+  });
+
+  it("prefers the event's own window over the per-window snapshot, which can lag it", () => {
+    const event = {
+      status: "allowed",
+      rateLimitType: "five_hour",
+      utilization: 0.75,
+      resetsAt: 1_792_759_810,
+      unifiedWindows: {
+        five_hour: { utilization: 0.25, resetsAt: 1_792_759_800 },
+        seven_day: { utilization: 0.5, resetsAt: 1_792_760_400 },
+      },
+    } as const;
+    expect(
+      claudeRateLimitEventToUpdate(event, noNames)?.windows.map(({ id, usedPercent, resetsAt }) => [
+        id,
+        usedPercent,
+        resetsAt,
+      ]),
+    ).toEqual([
+      ["five_hour", 75, "2026-10-23T12:50:10.000Z"],
+      ["seven_day", 50, "2026-10-23T13:00:00.000Z"],
+    ]);
+  });
+
+  it("skips a malformed snapshot window and keeps the rest", () => {
+    const event = {
+      status: "allowed",
+      unifiedWindows: {
+        five_hour: { utilization: 0.3, resetsAt: 1_792_759_800 },
+        seven_day: { utilization: Number.NaN },
+        seven_day_overage_included: null,
+      },
+    } as never;
+    expect(claudeRateLimitEventToUpdate(event, noNames)).toMatchObject({
+      clearsProbeFailure: true,
+      windows: [{ id: "five_hour", usedPercent: 30 }],
     });
   });
 });

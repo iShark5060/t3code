@@ -521,11 +521,24 @@ export function filterNonRolledBackSubagentShells(
   });
 }
 
+/** Whether the thread keeps a settled delegated child that only a settled family read can prove gone. */
+export function hasSettledDelegatedChild(
+  projection: Pick<Projection, "runs" | "subagents"> | null | undefined,
+): boolean {
+  return partitionProjectionSubagents(projection).eligible.some(
+    (subagent) =>
+      subagent.childThreadId !== null &&
+      !isOrchestrationV2WorkActive(normalizeSubagentStatus(subagent.status)),
+  );
+}
+
 /** Lightweight check for whether a thread has any non-rolled-back subagents across all turns. */
 export function hasAnyThreadSubagents(input: {
   readonly currentThreadId: ThreadId;
   readonly projection: Pick<Projection, "runs" | "subagents"> | null | undefined;
   readonly shells: ReadonlyArray<OrchestrationV2ThreadShell>;
+  /** True once a settled family read backs `shells`, so a missing child shell means it is gone. */
+  readonly childShellsComplete?: boolean | undefined;
 }): boolean {
   const projection = input.projection;
   let rolledBackRunIds: Set<RunId> | null = null;
@@ -536,14 +549,20 @@ export function hasAnyThreadSubagents(input: {
         rolledBackRunIds.add(run.id);
       }
     }
+    let shellIds: Set<ThreadId> | null = null;
     for (const subagent of projection.subagents) {
+      if (subagent.runId !== null && rolledBackRunIds?.has(subagent.runId) === true) continue;
+      // Matches deriveThreadSubagentsOverview: a settled child missing from a settled family read
+      // was archived or deleted.
       if (
-        subagent.runId === null ||
-        rolledBackRunIds === null ||
-        !rolledBackRunIds.has(subagent.runId)
+        input.childShellsComplete === true &&
+        subagent.childThreadId !== null &&
+        !isOrchestrationV2WorkActive(normalizeSubagentStatus(subagent.status))
       ) {
-        return true;
+        shellIds ??= new Set(input.shells.map((shell) => shell.id));
+        if (!shellIds.has(subagent.childThreadId)) continue;
       }
+      return true;
     }
   }
   if (input.shells.length === 0) return false;
@@ -817,8 +836,19 @@ export function deriveThreadSubagentsOverview(input: {
         : projected === null
           ? null
           : (workflowGroupsById.get(projected.id) ?? null);
-    const reconciled =
+    const shellReconciled =
       projected === null ? null : reconcileProjectedSubagentWithShell(projected, childShell);
+    const currentSelection =
+      shellReconciled?.origin === "app_owned" ? childShell?.modelSelection : undefined;
+    const reconciled =
+      shellReconciled !== null && currentSelection !== undefined
+        ? {
+            ...shellReconciled,
+            model: currentSelection.model,
+            modelSelection: currentSelection,
+            providerInstanceId: currentSelection.instanceId,
+          }
+        : shellReconciled;
     const status = workflowGroup
       ? normalizeSubagentStatus(workflowGroup.workflow.status)
       : reconciled !== null

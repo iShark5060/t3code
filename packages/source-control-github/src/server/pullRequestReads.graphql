@@ -41,6 +41,7 @@ fragment CheckContext on StatusCheckRollupContext {
     detailsUrl
     isRequired(pullRequestNumber: $number) @include(if: $required)
     checkSuite {
+      id
       workflowRun {
         event
         runNumber
@@ -162,6 +163,9 @@ fragment PullRequestCoreFields on PullRequest {
     }
   }
   labels(first: 100) {
+    pageInfo {
+      hasNextPage
+    }
     nodes {
       name
       color

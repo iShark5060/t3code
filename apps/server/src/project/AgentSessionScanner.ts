@@ -34,7 +34,11 @@ import * as Stream from "effect/Stream";
 
 import { isBareGitConfig, parseOriginUrlFromGitConfig } from "@t3tools/shared/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { isAbsolutePath, normalizeProjectPathForComparison } from "@t3tools/shared/path";
+import {
+  isAbsolutePath,
+  isWindowsDrivePath,
+  normalizeProjectPathForComparison,
+} from "@t3tools/shared/path";
 import { repositoryPathFromRemoteUrl } from "@t3tools/source-control-core/server/SourceControlProvider";
 
 import * as ServerConfig from "../config.ts";
@@ -91,6 +95,9 @@ const RECENT_THREAD_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_IMPORTED_TRANSCRIPT_BYTES = 4 * 1024 * 1024 * 1024;
 const MAX_IMPORTED_MESSAGES = 200;
 const MAX_IMPORT_HISTORY_BYTES = 32 * 1024 * 1024;
+// Past this many bytes of uuid links a Claude import keeps file order.
+const MAX_CLAUDE_BRANCH_BYTES = 16 * 1024 * 1024;
+const CLAUDE_BRANCH_LINK_OVERHEAD_BYTES = 96;
 const MAX_IMPORT_BYTES = 4 * 1024 * 1024 * 1024;
 const MAX_IMPORT_TRANSCRIPTS = 100;
 const MAX_IMPORT_RECORDS = 100_000;
@@ -102,6 +109,8 @@ const MAX_IMPORT_RECORDS = 100_000;
  * arbitrary transcript cwds are read by a `cat` child we can kill instead.
  */
 const GIT_FILE_READ_DEADLINE = "2 seconds";
+const WSL_SHARE_PATH_PATTERN =
+  /^[\\/]{2}(?:[?.][\\/]UNC[\\/])?wsl(?:\.localhost|\$)[\\/]([^\\/]+)(.*)$/i;
 const MAX_GIT_FILE_BYTES = 1024 * 1024;
 // Reads run concurrently, so each phase waits one deadline per batch of this
 // many blocked files rather than one per blocked file.
@@ -130,6 +139,10 @@ const TranscriptRecord = Schema.Struct({
   // Pi entries form a tree through id/parentId; session_info entries carry its name.
   id: Schema.optional(Schema.String),
   parentId: Schema.optional(Schema.NullOr(Schema.String)),
+  // Claude entries form a tree through uuid/parentUuid, crossing compactions by logicalParentUuid.
+  uuid: Schema.optional(Schema.String),
+  parentUuid: Schema.optional(Schema.NullOr(Schema.String)),
+  logicalParentUuid: Schema.optional(Schema.NullOr(Schema.String)),
   name: Schema.optional(Schema.String),
   timestamp: Schema.optional(Schema.String),
   cwd: Schema.optional(Schema.String),
@@ -872,8 +885,6 @@ function parseAgentSessionRecords(
     ({ codexResponseUser: _codexResponseUser, ...message }) => message,
   );
   if (
-    providerSessionId.trim().length === 0 ||
-    firstUserMessage === undefined ||
     // A Claude session of bare commands such as `/clear` that no reply followed did nothing.
     (input.source === "claudeAgent" && derivedTitle === undefined && !hasAssistantMessage) ||
     // Nor did one whose only replies are Claude Code's own errors.
@@ -882,6 +893,9 @@ function parseAgentSessionRecords(
       hasClaudeSyntheticReply &&
       !hasClaudeModelReply)
   ) {
+    return "empty";
+  }
+  if (providerSessionId.trim().length === 0 || firstUserMessage === undefined) {
     return null;
   }
   const firstUserMessageRetained = messages.includes(firstUserMessage);
@@ -938,10 +952,33 @@ function shouldRetainDecodedRecord(
 
 // The import shows only the first user message and the latest messages, so a
 // long Claude session holds just those and counts the rest as dropped.
+// A rewind leaves the abandoned turns in the file; Claude Code resumes along the newest turn's chain.
+// Undefined keeps every record: a chain that leaves the file cannot tell abandoned turns from kept ones.
+function activeClaudeBranch(
+  parents: ReadonlyMap<string, string | undefined> | undefined,
+  head: string | undefined,
+): ReadonlySet<string> | undefined {
+  if (parents === undefined) return undefined;
+  const branch = new Set<string>();
+  for (let uuid = head; uuid !== undefined && !branch.has(uuid); uuid = parents.get(uuid)) {
+    if (!parents.has(uuid)) return undefined;
+    branch.add(uuid);
+  }
+  return branch;
+}
+
+const onClaudeBranch = (branch: ReadonlySet<string> | undefined, uuid: string | undefined) =>
+  branch === undefined || uuid === undefined || branch.has(uuid);
+
+// Decoded strings can be slices of the whole JSON line; a copy lets that line be collected.
+const detachClaudeId = (id: string) => Buffer.from(id, "utf8").toString("utf8");
+
 function createClaudeHistoryWindow() {
   const recent: Array<{ readonly record: DecodedTranscriptRecord; readonly bytes: number }> = [];
   let firstUser: DecodedTranscriptRecord | undefined;
-  let droppedMessageCount = 0;
+  // Evicted uuids while the active branch may still filter them; a plain count once it cannot.
+  let droppedUuids: Array<string | undefined> | undefined = [];
+  let droppedCount = 0;
   return {
     // Takes a record shouldRetainDecodedRecord kept; returns the bytes it released.
     push: (record: DecodedTranscriptRecord, bytes: number): number => {
@@ -950,13 +987,125 @@ function createClaudeHistoryWindow() {
       if (recent.length <= MAX_IMPORTED_MESSAGES) return 0;
       const evicted = recent.shift();
       if (evicted === undefined || evicted.record === firstUser) return 0;
-      droppedMessageCount += 1;
+      const uuid = evicted.record.uuid;
+      if (droppedUuids === undefined) droppedCount += 1;
+      else droppedUuids.push(uuid === undefined ? undefined : detachClaudeId(uuid));
       return evicted.bytes;
     },
-    records: () => {
+    records: (branch: ReadonlySet<string> | undefined) => {
       const held = recent.map((entry) => entry.record);
-      return firstUser === undefined || held.includes(firstUser) ? held : [firstUser, ...held];
+      const all = firstUser === undefined || held.includes(firstUser) ? held : [firstUser, ...held];
+      return all.filter((record) => onClaudeBranch(branch, record.uuid));
     },
+    stopTrackingBranch: () => {
+      droppedCount += droppedUuids?.length ?? 0;
+      droppedUuids = undefined;
+    },
+    droppedMessageCount: (branch: ReadonlySet<string> | undefined) => {
+      let count = droppedCount;
+      for (const uuid of droppedUuids ?? []) if (onClaudeBranch(branch, uuid)) count += 1;
+      return count;
+    },
+  };
+}
+
+// Codex records a prompt as an event plus response copies (the prompt and generated
+// context under its turn ID), so the window drops whole turns (an assistant message
+// and the user records after it) and counts a completed turn the way the parser does.
+function createCodexHistoryWindow() {
+  type Turn = {
+    readonly indices: Array<number>;
+    bytes: number;
+    assistantMessages: number;
+    readonly events: Array<string>;
+    readonly responses: Array<{ readonly text: string; readonly turnId: string | null }>;
+  };
+  const newTurn = (): Turn => ({
+    indices: [],
+    bytes: 0,
+    assistantMessages: 0,
+    events: [],
+    responses: [],
+  });
+  // Mirrors parseAgentSessionRecords' Codex dedupe within one turn.
+  const messageCount = (turn: Turn) => {
+    const eventTexts = new Set(turn.events);
+    const canonicalTurnIds = new Set(
+      turn.responses.flatMap((response) =>
+        response.turnId !== null && eventTexts.has(response.text) ? [response.turnId] : [],
+      ),
+    );
+    return (
+      turn.assistantMessages +
+      turn.events.length +
+      turn.responses.filter(
+        (response) =>
+          !eventTexts.has(response.text) &&
+          (response.turnId === null || !canonicalTurnIds.has(response.turnId)),
+      ).length
+    );
+  };
+  const held: Array<DecodedTranscriptRecord | undefined> = [];
+  const completed: Array<{ readonly turn: Turn; readonly messageCount: number }> = [];
+  let current: Turn | undefined;
+  let pinningFirstTurn = true;
+  let seenUser = false;
+  let completedMessageCount = 0;
+  let droppedMessageCount = 0;
+  return {
+    // Takes a record shouldRetainDecodedRecord kept; returns the bytes it released.
+    push: (record: DecodedTranscriptRecord, bytes: number): number => {
+      const index = held.push(record) - 1;
+      const isEvent = record.type === "event_msg" && record.payload?.type === "user_message";
+      const role =
+        record.type === "response_item" && record.payload?.type === "message"
+          ? record.payload.role
+          : undefined;
+      if (!isEvent && role !== "user" && role !== "assistant") return 0;
+      if (pinningFirstTurn && role === "assistant" && seenUser) pinningFirstTurn = false;
+      seenUser ||= isEvent || role === "user";
+      if (pinningFirstTurn) return 0;
+      let released = 0;
+      if (role === "assistant") {
+        if (current !== undefined) {
+          const count = messageCount(current);
+          completed.push({ turn: current, messageCount: count });
+          completedMessageCount += count;
+        }
+        current = newTurn();
+        for (
+          let oldest = completed[0];
+          oldest !== undefined &&
+          completedMessageCount - oldest.messageCount >= MAX_IMPORTED_MESSAGES;
+          oldest = completed[0]
+        ) {
+          completed.shift();
+          for (const heldIndex of oldest.turn.indices) held[heldIndex] = undefined;
+          completedMessageCount -= oldest.messageCount;
+          droppedMessageCount += oldest.messageCount;
+          released += oldest.turn.bytes;
+        }
+      }
+      if (current === undefined) return released;
+      current.indices.push(index);
+      current.bytes += bytes;
+      const text = (
+        isEvent ? (record.payload?.message ?? "") : extractText(record.payload?.content)
+      ).trim();
+      if (text.length === 0) return released;
+      if (role === "assistant") current.assistantMessages += 1;
+      else if (isEvent) current.events.push(text);
+      else {
+        current.responses.push({
+          text,
+          turnId: codexTurnId(record.payload?.internal_chat_message_metadata_passthrough),
+        });
+      }
+      return released;
+    },
+    // Counts dropped records too, so the record cap applies as it did before the window.
+    size: () => held.length,
+    records: () => held.filter((record) => record !== undefined),
     droppedMessageCount: () => droppedMessageCount,
   };
 }
@@ -1100,6 +1249,58 @@ export const make = Effect.gen(function* () {
     ) || isT3ManagedWorktree(candidatePath, t3Dirs.worktreesDir, foldWorktreeCase);
   const isExcludedProjectPath = (candidatePath: string, t3Dirs = configuredT3Dirs) =>
     isScratchPath(candidatePath) || isT3OwnedPath(candidatePath, t3Dirs);
+
+  const runWslTool = Effect.fnUntraced(function* (command: string, args: ReadonlyArray<string>) {
+    const result = yield* processRunner
+      .run({ command, args, timeout: GIT_FILE_READ_DEADLINE, timeoutBehavior: "timedOutResult" })
+      .pipe(Effect.option);
+    return Option.isSome(result) && result.value.code === 0 ? result.value.stdout.trim() : "";
+  });
+
+  // Services started by systemd lack WSL_DISTRO_NAME, so wslpath names the distro instead.
+  let wslDistroName: string | null = null;
+  const resolveWslDistroName = Effect.fnUntraced(function* () {
+    if (wslDistroName !== null || platform !== "linux") return wslDistroName;
+    const fromEnvironment = hostEnvironment.WSL_DISTRO_NAME?.trim();
+    const name = fromEnvironment
+      ? fromEnvironment
+      : (WSL_SHARE_PATH_PATTERN.exec(yield* runWslTool("wslpath", ["-w", "/"]))?.[1] ?? "");
+    wslDistroName = name.length > 0 ? name.toLowerCase() : null;
+    return wslDistroName;
+  });
+
+  // On WSL, sessions from Claude Code for Windows record Windows paths: this distro's share path or a drive path.
+  const wslDrivePaths = new Map<string, string | null>();
+  const hostCwdPath = Effect.fnUntraced(function* (cwd: string) {
+    const expanded = expandHomePath(cwd, homeDir);
+    if (path.isAbsolute(expanded)) return path.resolve(expanded);
+    const share = WSL_SHARE_PATH_PATTERN.exec(expanded);
+    if (share !== null) {
+      const distroName = yield* resolveWslDistroName();
+      return distroName !== null && share[1]?.toLowerCase() === distroName
+        ? path.resolve("/", (share[2] ?? "").replaceAll("\\", "/"))
+        : null;
+    }
+    if (platform !== "linux" || !isWindowsDrivePath(expanded) || expanded.includes("\0")) {
+      return null;
+    }
+    const known = wslDrivePaths.get(expanded);
+    if (known !== undefined) return known;
+    // The automount root is configurable, so only wslpath knows where a drive is mounted.
+    const linuxPath = yield* runWslTool("wslpath", ["-u", expanded]);
+    const mapped = path.isAbsolute(linuxPath) ? path.resolve(linuxPath) : null;
+    wslDrivePaths.set(expanded, mapped);
+    return mapped;
+  });
+
+  // Claude Code for Windows keeps its sessions in the Windows profile, which only Windows can name.
+  let windowsProfile: string | null = null;
+  const resolveWindowsProfile = Effect.fnUntraced(function* () {
+    if (windowsProfile !== null || (yield* resolveWslDistroName()) === null) return windowsProfile;
+    const profile = yield* runWslTool("cmd.exe", ["/d", "/c", "echo", "%USERPROFILE%"]);
+    windowsProfile = isWindowsDrivePath(profile) ? yield* hostCwdPath(profile) : null;
+    return windowsProfile;
+  });
 
   const listDirectory = (directory: string, contents: "folders" | "files" | "pi" = "files") =>
     fileSystem.readDirectoryEntries(directory).pipe(
@@ -1520,8 +1721,12 @@ export const make = Effect.gen(function* () {
             const readChunk = yield* transcriptChunkReader(file, filePath);
             const records: Array<DecodedTranscriptRecord> = [];
             const claudeHistory = createClaudeHistoryWindow();
+            const codexHistory = createCodexHistoryWindow();
             let cwd = Option.none<string>();
             let claudeFields = emptyClaudeFields;
+            let claudeParents: Map<string, string | undefined> | undefined = new Map();
+            let claudeHead: string | undefined;
+            let claudeBranchBytes = 0;
             let historyBytes = prefix?.historyBytes ?? 0;
             let recordBytes = 0;
             let bytesRead = 0;
@@ -1553,10 +1758,28 @@ export const make = Effect.gen(function* () {
                 }
                 if (source === "claudeAgent") {
                   claudeFields = foldClaudeFields(claudeFields, decoded.value);
+                  const { uuid, parentUuid, logicalParentUuid, isSidechain } = decoded.value;
+                  if (claudeParents !== undefined && uuid !== undefined && isSidechain !== true) {
+                    const id = detachClaudeId(uuid);
+                    const parent = parentUuid ?? logicalParentUuid ?? undefined;
+                    claudeParents.set(
+                      id,
+                      parent === undefined ? undefined : detachClaudeId(parent),
+                    );
+                    if (claudeRole(decoded.value) !== undefined) claudeHead = id;
+                    claudeBranchBytes +=
+                      CLAUDE_BRANCH_LINK_OVERHEAD_BYTES + id.length + (parent?.length ?? 0);
+                    if (claudeBranchBytes > MAX_CLAUDE_BRANCH_BYTES) {
+                      claudeParents = undefined;
+                      claudeHistory.stopTrackingBranch();
+                    }
+                  }
                 }
                 if (shouldRetainDecodedRecord(source, decoded.value)) {
                   if (source === "claudeAgent") {
                     historyBytes += recordBytes - claudeHistory.push(decoded.value, recordBytes);
+                  } else if (source === "codex") {
+                    historyBytes += recordBytes - codexHistory.push(decoded.value, recordBytes);
                   } else if (
                     source === "pi" &&
                     decoded.value.type === "message" &&
@@ -1575,7 +1798,9 @@ export const make = Effect.gen(function* () {
               reader = createTranscriptJsonReader(reserve, selectTranscriptPath);
               decoder = new TextDecoder();
               recordStarted = false;
-              return records.length <= MAX_IMPORT_RECORDS;
+              return (
+                (source === "codex" ? codexHistory.size() : records.length) <= MAX_IMPORT_RECORDS
+              );
             };
 
             while (bytesRead < readBytes) {
@@ -1622,10 +1847,19 @@ export const make = Effect.gen(function* () {
               }))
             )
               return null;
+            const claudeBranch = activeClaudeBranch(claudeParents, claudeHead);
             return sameTranscriptIdentity(expected, transcriptIdentity(filePath, yield* file.stat))
               ? {
-                  records: source === "claudeAgent" ? claudeHistory.records() : records,
-                  droppedMessageCount: claudeHistory.droppedMessageCount(),
+                  records:
+                    source === "claudeAgent"
+                      ? claudeHistory.records(claudeBranch)
+                      : source === "codex"
+                        ? codexHistory.records()
+                        : records,
+                  droppedMessageCount:
+                    source === "codex"
+                      ? codexHistory.droppedMessageCount()
+                      : claudeHistory.droppedMessageCount(claudeBranch),
                   cwd,
                   claudeFields,
                   historyBytes,
@@ -1671,7 +1905,7 @@ export const make = Effect.gen(function* () {
     if (configured.length > 0) {
       return path.resolve(expandHomePath(configured, homeDir));
     }
-    const fromEnvironment = environmentHome?.trim() ?? "";
+    const fromEnvironment = environmentHome ?? "";
     if (fromEnvironment.length > 0) {
       return path.resolve(expandHomePath(fromEnvironment, homeDir));
     }
@@ -2047,6 +2281,7 @@ export const make = Effect.gen(function* () {
         };
 
         let homePath: string;
+        const instanceHomes: Array<string> = [];
         if (source === "pi") {
           const environment = yield* mergeProviderInstanceEnvironment(
             instance.environment,
@@ -2066,6 +2301,13 @@ export const make = Effect.gen(function* () {
             config.value.homePath,
             environmentHome("CLAUDE_CONFIG_DIR"),
           );
+          const usesDefaultHome =
+            config.value.homePath.trim().length === 0 &&
+            !environmentHome("CLAUDE_CONFIG_DIR")?.trim();
+          const windowsProfilePath = usesDefaultHome ? yield* resolveWindowsProfile() : null;
+          if (windowsProfilePath !== null) {
+            instanceHomes.push(path.join(windowsProfilePath, ".claude"));
+          }
         } else {
           const config = decodeCodexSettings(instance.config ?? {});
           if (Option.isNone(config)) continue;
@@ -2082,10 +2324,12 @@ export const make = Effect.gen(function* () {
           homePath = layout.sharedHomePath;
         }
 
-        const homeKey = `${source}\0${yield* directoryIdentity(homePath)}`;
-        if (seenHomes.has(homeKey)) continue;
-        seenHomes.add(homeKey);
-        homes.push({ homePath, providerInstanceId: instanceId });
+        for (const instanceHome of [homePath, ...instanceHomes]) {
+          const homeKey = `${source}\0${yield* directoryIdentity(instanceHome)}`;
+          if (seenHomes.has(homeKey)) continue;
+          seenHomes.add(homeKey);
+          homes.push({ homePath: instanceHome, providerInstanceId: instanceId });
+        }
       }
 
       bySource.set(source, homes);
@@ -2205,17 +2449,15 @@ export const make = Effect.gen(function* () {
         git: AgentSessionProjectGit | null;
       }
     >();
+    const candidatePaths = yield* Effect.forEach(raw, (candidate) => hostCwdPath(candidate.cwd));
     const directoryProjects = yield* resolveDirectoryProjects(
-      raw.flatMap((candidate) => {
-        const expanded = expandHomePath(candidate.cwd, homeDir);
-        return path.isAbsolute(expanded) ? [path.resolve(expanded)] : [];
-      }),
+      candidatePaths.filter((candidatePath) => candidatePath !== null),
     );
 
-    for (const candidate of raw) {
-      const expanded = expandHomePath(candidate.cwd, homeDir);
-      if (!path.isAbsolute(expanded)) continue;
-      const project = directoryProjects.get(path.resolve(expanded));
+    for (const [index, candidate] of raw.entries()) {
+      const candidatePath = candidatePaths[index];
+      if (candidatePath === null || candidatePath === undefined) continue;
+      const project = directoryProjects.get(candidatePath);
       if (project === undefined || project === null) continue;
 
       const existing = merged.get(project.key);
@@ -2328,11 +2570,12 @@ export const make = Effect.gen(function* () {
     }
 
     // The scan counts a linked worktree's sessions toward its main checkout, so import them with it.
-    const candidateDirectories = candidates.flatMap((candidate) => {
-      const expanded = expandHomePath(candidate.cwd, homeDir);
-      return path.isAbsolute(expanded) ? [path.resolve(expanded)] : [];
-    });
-    const directoryProjects = yield* resolveDirectoryProjects(candidateDirectories);
+    const candidatePaths = yield* Effect.forEach(candidates, (candidate) =>
+      hostCwdPath(candidate.cwd),
+    );
+    const directoryProjects = yield* resolveDirectoryProjects(
+      candidatePaths.filter((candidatePath) => candidatePath !== null),
+    );
     const belongsToRoot = Effect.fn("AgentSessionScanner.belongsToRoot")(function* (
       resolved: string,
     ) {
@@ -2385,10 +2628,9 @@ export const make = Effect.gen(function* () {
       readonly candidate: RawCandidate;
       readonly transcript: RawCandidate["transcripts"][number] & { readonly mtimeMs: number };
     }> = [];
-    for (const candidate of candidates) {
-      const expanded = expandHomePath(candidate.cwd, homeDir);
-      if (!path.isAbsolute(expanded)) continue;
-      const resolved = path.resolve(expanded);
+    for (const [index, candidate] of candidates.entries()) {
+      const resolved = candidatePaths[index];
+      if (resolved === null || resolved === undefined) continue;
       if (!(yield* belongsToRoot(resolved))) continue;
 
       for (const transcript of candidate.transcripts) {
@@ -2472,6 +2714,7 @@ export const make = Effect.gen(function* () {
       historyBytes: number,
     ) {
       const prefixes: Array<ReadonlyArray<DecodedTranscriptRecord>> = [];
+      let droppedMessageCount = 0;
       const visited = new Set<string>();
       for (let base = codexHistoryBase(records); base !== undefined;) {
         const filePath = visited.has(base.thread_id)
@@ -2497,11 +2740,12 @@ export const make = Effect.gen(function* () {
         );
         if (inherited === null) return null;
         historyBytes = inherited.historyBytes;
+        droppedMessageCount += inherited.droppedMessageCount;
         // The rollout's own session_meta names the thread; inherited ones may name a fork parent.
         prefixes.unshift(inherited.records.filter((record) => record.type !== "session_meta"));
         base = codexHistoryBase(inherited.records);
       }
-      return prefixes.flat();
+      return { records: prefixes.flat(), droppedMessageCount };
     });
     return Stream.fromIteratorSucceed(eligibleTranscripts.values(), 1).pipe(
       Stream.mapEffect(({ candidate, transcript }) =>
@@ -2553,14 +2797,13 @@ export const make = Effect.gen(function* () {
           if (Option.isNone(snapshot.cwd)) {
             return Option.some<AgentSessionRecentThread>({ _tag: "Skipped" });
           }
-          const expandedCwd = expandHomePath(
+          const resolvedCwd = yield* hostCwdPath(
             yield* projectCwd(snapshot.cwd.value, transcript.projectRoots),
-            homeDir,
           );
-          if (!path.isAbsolute(expandedCwd) || !(yield* belongsToRoot(path.resolve(expandedCwd)))) {
+          if (resolvedCwd === null || !(yield* belongsToRoot(resolvedCwd))) {
             return Option.some<AgentSessionRecentThread>({ _tag: "Skipped" });
           }
-          const worktree = yield* rootWorktree(path.resolve(expandedCwd));
+          const worktree = yield* rootWorktree(resolvedCwd);
 
           const inheritedRecords =
             candidate.source === "codex"
@@ -2585,9 +2828,9 @@ export const make = Effect.gen(function* () {
             },
             inheritedRecords === null
               ? snapshot.records
-              : [...inheritedRecords, ...snapshot.records],
+              : [...inheritedRecords.records, ...snapshot.records],
             snapshot.claudeFields,
-            snapshot.droppedMessageCount,
+            snapshot.droppedMessageCount + (inheritedRecords?.droppedMessageCount ?? 0),
           );
           if (parsedThread === "empty") {
             // null means an unreadable history base, which may hold the conversation.

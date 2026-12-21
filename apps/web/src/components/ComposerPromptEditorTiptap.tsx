@@ -133,6 +133,7 @@ import {
   COMPOSER_UNDO_GROUP_DELAY,
   type ComposerChangeKind,
   groupUndoByChangeKind,
+  isPasteOrDropTransaction,
   markAsClipboardEdit,
   markAsCompositionReplace,
 } from "@t3tools/client-runtime/composer-editor/undo-grouping";
@@ -251,6 +252,8 @@ export interface ComposerPromptEditorProps {
     textChanged: boolean,
     /** True when the change came from undo or redo. */
     fromHistory?: boolean,
+    /** Pasted or dropped text; any trigger it ends in should start dismissed. */
+    fromPaste?: boolean,
   ) => void;
   onVisibleSelectionChange?: () => void;
   onCommandKeyDown?: (key: string, event: KeyboardEvent, isTaskItem?: boolean) => boolean;
@@ -1530,14 +1533,17 @@ function ComposerPromptEditorTiptapInner(
       contextIds,
       previousSnapshot.value !== nextValue,
       isHistoryTransaction(transaction),
+      isPasteOrDropTransaction(transaction),
     );
   };
 
   const editorAttributes = {
     // Two relaxed lines are a fractional height; rounded up so the composer, and the banners
     // stacked above it, sit on whole pixels where icons and text render crisp and aligned.
+    // The cap is at most 33% of the window, so a long draft leaves room for the thread in a
+    // short one. It is not rounded: a browser without `round()` would drop the cap altogether.
     class: cn(
-      "composer-tiptap -m-1 block max-h-52 min-h-[round(up,calc(2lh+--spacing(2)),1px)] overflow-y-auto p-1 whitespace-pre-wrap wrap-break-word bg-transparent leading-relaxed text-foreground focus:outline-none data-idle-caret:[caret-animation:manual]",
+      "composer-tiptap -m-1 block max-h-[min(13rem,33dvh)] min-h-[round(up,calc(2lh+--spacing(2)),1px)] overflow-y-auto p-1 whitespace-pre-wrap wrap-break-word bg-transparent leading-relaxed text-foreground focus:outline-none data-idle-caret:[caret-animation:manual]",
       className,
     ),
     "data-testid": "composer-editor",
@@ -1609,22 +1615,32 @@ function ComposerPromptEditorTiptapInner(
       token?.type === "mention" ||
       (token?.type === "skill" && skillLabelFor(token.value) !== null) ||
       (token?.type === "model" && isKnownModel(token.instanceId, token.model));
-    const lastToken = tokens.at(-1);
-    if (isChip(lastToken) && lastToken?.end === text.length) {
-      text += " ";
-    }
-    if (!onNewLine && isChip(tokens[0]) && tokens[0]?.start === 0) {
-      const map = serializeEditorDoc(view.state.doc);
-      const offset = flatToMarkdown(map, pmToFlat(map, view.state.selection.from));
-      if (offset > 0 && !/\s/.test(map.value[offset - 1]!)) text = ` ${text}`;
-    }
-    const { $from } = view.state.selection;
+    const { $from, $to } = view.state.selection;
     const lineBefore = onNewLine
       ? ""
       : $from.parent.textBetween(0, $from.parentOffset, undefined, "\uFFFC");
+    const lineAfter = onNewLine
+      ? ""
+      : $to.parent.textBetween($to.parentOffset, $to.parent.content.size, undefined, "\uFFFC");
+    const gluedAfter = /^\S/.test(lineAfter);
+    // A reference pasted against a word continues that word, as typing it there would.
+    const first = tokens[0];
+    const gluedLength =
+      first?.start === 0 &&
+      isChip(first) &&
+      (/\S$/.test(lineBefore) || (gluedAfter && first.end === text.length))
+        ? first.end
+        : 0;
+    const lastToken = tokens.at(-1);
+    if (isChip(lastToken) && lastToken?.end === text.length && !gluedAfter) {
+      if (lastToken.end > gluedLength) text += " ";
+    }
     const literalLength = literalText
       ? 0
-      : pastedPathQueryLength(lineBefore, text, readCallbacks().isPathQueryActive?.());
+      : Math.max(
+          gluedLength,
+          pastedPathQueryLength(lineBefore, text, readCallbacks().isPathQueryActive?.()),
+        );
     const editorInstance = (view.dom as TiptapEditorHTMLElement).editor;
     if (editorInstance) {
       const $paste = onNewLine ? view.state.doc.resolve(newLineAt) : view.state.selection.$from;

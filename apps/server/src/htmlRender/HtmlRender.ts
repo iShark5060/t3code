@@ -6,10 +6,10 @@ import { isNetworkPath } from "@t3tools/shared/path";
 import {
   clampHtmlRenderHeight,
   HTML_RENDER_COLUMN_WIDTH,
-  HTML_RENDER_MAX_TITLE_LENGTH,
   HTML_RENDER_MEASURE_FONTS,
   HTML_RENDER_MEASURE_WIDTHS,
   htmlRenderTheme,
+  htmlRenderTitle,
   htmlRenderThemeFragment,
   injectHtmlRenderBootstrap,
   type HtmlRenderReference,
@@ -125,12 +125,25 @@ export class HtmlRenderViewportHeightError extends Schema.TaggedError<HtmlRender
 }
 
 // Check stylesheets, style attributes, and scripts (which may write either); skip comments whole.
+// End tags are consumed whole so a `<` in their attributes does not open a tag.
 // Consume unclosed comments, tags, or quotes through EOF to keep every pattern linear.
 // A start tag's attributes, where a quoted value may hold `>`, as in `media="(width > 400px)"`.
 const TAG_BODY = String.raw`(?:=[\t\n\f\r ]*(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s>]*)|[^>])*`;
+const TEXT_TAG_BODY = String.raw`(?:=[\t\n\f\r ]*(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s>]*)|/(?!>)|[^>/])*`;
 const HTML_CSS_SOURCE = new RegExp(
-  String.raw`<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<script(?=[\s/>])(${TAG_BODY})(?:>|$)([\s\S]*?)(?:<\/script\s*>|$)|<style(?=[\s/>])${TAG_BODY}(?:>|$)([\s\S]*?)(?:<\/style\s*>|$)|<[a-z](${TAG_BODY})`,
+  String.raw`<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<\?[^>]*(?:>|$)|<!\[(CDATA)\[|<![^>]*(?:>|$)` +
+    String.raw`|<script(?=[\s/>])(${TAG_BODY})(?:>|$)([\s\S]*?)(?:<\/script\s*>|$)` +
+    String.raw`|<style(?=[\s/>])${TAG_BODY}(?:>|$)([\s\S]*?)(?:<\/style\s*>|$)` +
+    String.raw`|</([a-z][^\t\n\f\r />]*)${TAG_BODY}(?:>|$)` +
+    String.raw`|<([a-z][^\t\n\f\r />]*)(${TEXT_TAG_BODY})(\/?)(?:>|$)`,
   "gi",
+);
+// Text-only elements whose body the browser never parses as markup in HTML content.
+const HTML_TEXT_END_PATTERNS = new Map(
+  ["textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript"].map((tag) => [
+    tag,
+    new RegExp(String.raw`</${tag}(?=[\t\n\f\r />])${TAG_BODY}(?:>|$)`, "gi"),
+  ]),
 );
 // Inside a tag, skip other attributes' quoted values, such as a title that mentions style=.
 // A quote opens a value only right after `=`; an unquoted value such as `it's` or `a="b` runs to a space.
@@ -181,15 +194,55 @@ const findInScript = (script: string) => {
   return undefined;
 };
 
+// Inside inline SVG or MathML a textarea or title body is markup, so it is checked like any other.
+// Leaving foreign content only on its own end tag errs towards checking more.
 const rejectViewportHeight = (html: string) => {
-  for (const [, scriptTag, script, sheet, tag] of html.matchAll(HTML_CSS_SOURCE)) {
+  const pattern = new RegExp(HTML_CSS_SOURCE.source, HTML_CSS_SOURCE.flags);
+  const foreign: Array<string> = [];
+  // HTML content nested in SVG ends a `<![CDATA[` at the first `>`, so its body is still checked;
+  // it only stops tags from changing the scanner's state.
+  let cdataEnd = -1;
+  for (let match = pattern.exec(html); match !== null; match = pattern.exec(html)) {
+    const [, cdata, scriptTag, script, sheet, closeTag, tagName, tagAttributes, selfClosing] =
+      match;
+    const inCdata = match.index < cdataEnd;
+    if (cdata !== undefined) {
+      if (inCdata) continue;
+      if (cdata === "CDATA" && foreign.length > 0) {
+        const endIndex = html.indexOf("]]>", pattern.lastIndex);
+        cdataEnd = endIndex === -1 ? html.length : endIndex;
+        continue;
+      }
+      const endIndex = html.indexOf(">", pattern.lastIndex);
+      if (endIndex === -1) break;
+      pattern.lastIndex = endIndex + 1;
+      continue;
+    }
+    if (closeTag !== undefined) {
+      const index = foreign.lastIndexOf(closeTag.toLowerCase());
+      if (index !== -1 && !inCdata) foreign.length = index;
+      continue;
+    }
     const found =
       script !== undefined
         ? (findInStyleAttributes(scriptTag ?? "") ?? findInScript(script))
-        : tag !== undefined
-          ? findInStyleAttributes(tag)
+        : tagAttributes !== undefined
+          ? findInStyleAttributes(tagAttributes)
           : findInCss(sheet ?? "");
     if (found !== undefined) return Effect.fail(new HtmlRenderViewportHeightError({ found }));
+    const tag = tagName?.toLowerCase();
+    if (tag === undefined || inCdata) continue;
+    if (tag === "svg" || tag === "math") {
+      if (!selfClosing) foreign.push(tag);
+      continue;
+    }
+    if (foreign.length > 0) continue;
+    if (tag === "plaintext") break;
+    const endPattern = HTML_TEXT_END_PATTERNS.get(tag);
+    if (endPattern === undefined) continue;
+    endPattern.lastIndex = pattern.lastIndex;
+    if (endPattern.exec(html) === null) break;
+    pattern.lastIndex = endPattern.lastIndex;
   }
   return Effect.void;
 };
@@ -293,6 +346,16 @@ const isStartTag = (source: string) => /^<(?!plaintext(?=[\s/>]))[a-z]/i.test(so
 const HTML_TAG_ATTR = /([^\s"'<>/=]+)(?:\s*=\s*("[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s>]*))?/g;
 const PLAIN_TEXT_ATTR = /^(?:title|alt|placeholder|aria-label|aria-description)$/i;
 const blank = (source: string) => source.replace(/[^\r\n]+/g, (run) => " ".repeat(run.length));
+const CSS_COMMENT_CONTEXT = new RegExp(
+  String.raw`\\[\s\S]|(?<![\w-])url\((?!\s*["'])\s*(?:\\[\s\S]|[^)\\\r\n\f])*\)?|"(?:\\(?:\r\n|[\s\S])|[^"\\\r\n\f])*"?|'(?:\\(?:\r\n|[\s\S])|[^'\\\r\n\f])*'?|(\/\*[\s\S]*?(?:\*\/|$))`,
+  "gi",
+);
+const blankCssComments = (css: string) =>
+  css.includes("/*")
+    ? css.replace(CSS_COMMENT_CONTEXT, (source, comment?: string) =>
+        comment === undefined ? source : blank(comment),
+      )
+    : css;
 const blankPlainTextAttrs = (tag: string) =>
   tag.replace(HTML_TAG_ATTR, (attr, name: string, value: string | undefined) =>
     value && PLAIN_TEXT_ATTR.test(name) ? attr.slice(0, -value.length) + blank(value) : attr,
@@ -309,7 +372,10 @@ const findLocalImages = (html: string) => {
         source.startsWith("<!--")
           ? blank(source)
           : openTag
-            ? blankPlainTextAttrs(openTag) + source.slice(openTag.length)
+            ? blankPlainTextAttrs(openTag) +
+              (/^<style(?=[\s/>])/i.test(openTag)
+                ? blankCssComments(source.slice(openTag.length))
+                : source.slice(openTag.length))
             : isStartTag(source)
               ? blankPlainTextAttrs(source)
               : source,
@@ -320,8 +386,17 @@ const findLocalImages = (html: string) => {
     if (!span) return [];
     const [start, end] = span;
     const rawPath = html.slice(start, end);
-    while (context && context.index + context[0].length <= start) context = contexts.next().value;
-    if (!context || start < context.index) return [];
+    let textStart = 0;
+    while (context && context.index + context[0].length <= start) {
+      textStart = context.index + context[0].length;
+      context = contexts.next().value;
+    }
+    if (!context || start < context.index) {
+      // A paragraph whose only content is a quoted absolute image path is a local image reference.
+      const textNode = html.slice(textStart, context?.index ?? html.length).trim();
+      if (textNode !== match[0]) return [];
+      return [{ start, end, path: rawPath }];
+    }
     const [source, , rawText] = context;
     const path =
       !rawText && isStartTag(source) && end <= context.index + source.length
@@ -696,7 +771,7 @@ const make = Effect.gen(function* () {
     }
     const baseReference: HtmlRenderReference = {
       attachmentId,
-      title: input.title.trim().slice(0, HTML_RENDER_MAX_TITLE_LENGTH) || "HTML",
+      title: htmlRenderTitle(input.title),
       height: clampHtmlRenderHeight(input.height),
     };
     return yield* fileSystem.writeFileString(filePath, html).pipe(

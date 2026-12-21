@@ -10,6 +10,7 @@ import {
   IsoDateTime,
   MessageId,
   NodeId,
+  NonBlankString,
   NonNegativeInt,
   PositiveInt,
   ProjectId,
@@ -43,6 +44,7 @@ import {
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2FileOperation,
+  OrchestrationV2ProviderFailureClass,
   OrchestrationV2RunStatus,
   OrchestrationV2TurnItemStatus,
   isProviderNativeSubagentThread,
@@ -194,7 +196,7 @@ export type OrchestratorMcpTerminalDelegatedTaskStatus =
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.
-  target: Schema.optional(
+  target: Schema.optionalKey(
     Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
   ),
   title: Schema.optional(OrchestratorMcpTitle),
@@ -294,6 +296,13 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   model: Schema.NullOr(Schema.String),
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
+  configured: Schema.optional(
+    Schema.Struct({
+      instanceId: ProviderInstanceId,
+      model: Schema.String,
+      options: Schema.optional(Schema.Array(ProviderOptionSelection)),
+    }),
+  ),
   summary: Schema.NullOr(Schema.String),
   resultContextTransferId: Schema.NullOr(ContextTransferId),
   hasPendingQuestion: Schema.Boolean.annotate({
@@ -533,6 +542,21 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   status: OrchestratorMcpThreadStatus,
   latestRunId: Schema.NullOr(RunId),
   activeRunId: Schema.NullOr(RunId),
+  /** Absent from linked environments that predate it. */
+  queueHeld: Schema.optional(Schema.Boolean),
+  lastErrorClass: Schema.optional(
+    Schema.NullOr(
+      Schema.Literals([
+        "usage_limit",
+        "provider_error",
+        "transport_error",
+        "permission_error",
+        "validation_error",
+        "unknown",
+      ]),
+    ),
+  ),
+  usageLimitResetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
   runtimeMode: RuntimeMode,
@@ -582,7 +606,16 @@ export const OrchestratorMcpThreadRun = Schema.Struct({
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
   requestedAt: IsoDateTime,
   startedAt: Schema.NullOr(IsoDateTime),
+  workStartedAt: Schema.optional(IsoDateTime),
   completedAt: Schema.NullOr(IsoDateTime),
+  /** What the provider reported when a failed run ended. Absent from older servers. */
+  failure: Schema.optional(
+    Schema.Struct({
+      class: OrchestrationV2ProviderFailureClass,
+      message: Schema.String,
+      resetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+    }),
+  ),
 });
 export type OrchestratorMcpThreadRun = typeof OrchestratorMcpThreadRun.Type;
 
@@ -611,6 +644,8 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   textTruncated: Schema.Boolean,
   nextTextOffset: Schema.optional(Schema.NullOr(NonNegativeInt)),
   updatedAt: IsoDateTime,
+  failureClass: Schema.optional(Schema.String),
+  failureResetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
 });
 export type OrchestratorMcpThreadTimelineItem = typeof OrchestratorMcpThreadTimelineItem.Type;
 
@@ -787,6 +822,23 @@ export type OrchestratorMcpImportedMessage = typeof OrchestratorMcpImportedMessa
 
 export const MAX_HANDOFF_SUBAGENT_BRANCHES = 500;
 
+/** Asks the machine a thread would move to about the branch the thread is on, before the move. */
+export const OrchestratorMcpHandoffBranchCheckInput = Schema.Struct({
+  projectId: ProjectId,
+  branch: GitRefName,
+});
+export type OrchestratorMcpHandoffBranchCheckInput =
+  typeof OrchestratorMcpHandoffBranchCheckInput.Type;
+
+export const OrchestratorMcpHandoffBranchCheckResult = Schema.Struct({
+  /** The branch's commit there, or null when it has no such branch. */
+  commit: Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
+  /** Whether a checkout there has the branch checked out. */
+  checkedOut: Schema.Boolean,
+});
+export type OrchestratorMcpHandoffBranchCheckResult =
+  typeof OrchestratorMcpHandoffBranchCheckResult.Type;
+
 export const OrchestratorMcpThreadImportInput = Schema.Struct({
   group: Schema.optional(ThreadGroup),
   /** Where the conversation comes from; with `handoffId`, this names the import. */
@@ -803,7 +855,7 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
   runtimeMode: Schema.optional(RuntimeMode),
   interactionMode: Schema.optional(ProviderInteractionMode),
   /** The checkout the thread works in here, already prepared. Omit for the project root. */
-  worktreePath: Schema.optional(TrimmedNonEmptyString),
+  worktreePath: Schema.optional(NonBlankString),
   branch: Schema.optional(GitRefName),
   /**
    * The thread's git work, uploaded with t3_attachment_prepare_upload: a
@@ -910,6 +962,9 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   inheritedProviderInstanceId: Schema.NullOr(ProviderInstanceId),
   inheritedModel: Schema.NullOr(Schema.String),
   inheritedOptions: Schema.optional(Schema.Array(ProviderOptionSelection)),
+  /** The user's default model: the caller's project default, else the global one. Omitted when a child task could not run it. */
+  defaultProviderInstanceId: Schema.optional(ProviderInstanceId),
+  defaultModel: Schema.optional(Schema.String),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   providers: Schema.Array(OrchestratorMcpProviderCapability),

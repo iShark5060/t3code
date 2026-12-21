@@ -15,6 +15,7 @@ import {
   MCP_APP_COLOR_SCHEME_PARAM,
   MCP_APP_DEFAULT_HEIGHT,
   MCP_APP_MAX_HEIGHT,
+  MCP_APP_MIN_HEIGHT,
   mcpAppAllowAttribute,
   mcpAppFileName,
   type McpAppReference,
@@ -112,6 +113,7 @@ export function McpAppFrame(props: {
   const [displayMode, setDisplayMode] = useState<McpAppDisplayMode>("inline");
   const [closed, setClosed] = useState(false);
   const [documentId, setDocumentId] = useState(randomUUID);
+  const [revealed, setRevealed] = useState(false);
   // Closing and reopening replaces the box, which re-attaches this.
   const attachBox = (box: HTMLDivElement) => {
     boxRef.current = box;
@@ -291,6 +293,7 @@ export function McpAppFrame(props: {
         setDisplayMode("inline");
       },
     );
+    setRevealed(false);
     const host = makeMcpAppHost({
       app,
       hostVersion: APP_VERSION,
@@ -304,6 +307,11 @@ export function McpAppFrame(props: {
         if (!info.value.callable)
           throw new McpAppHostRefusal({ message: "This app cannot call that tool." });
         if (!info.value.readOnly) {
+          if (document.activeElement !== frameRef.current || !navigator.userActivation?.isActive) {
+            throw new McpAppHostRefusal({
+              message: "This tool runs only from a click in the app.",
+            });
+          }
           const approved = await ask(
             `${m(msg`Allow ${{ server: app.server }} to run ${{ tool: info.value.title ?? name }}?`)}\n${JSON.stringify(args, null, 2)}`,
           );
@@ -432,6 +440,7 @@ export function McpAppFrame(props: {
         if (readLive().displayMode === "fullscreen") return;
         if (size.height !== undefined) setHeight(clampMcpAppHeight(size.height));
       },
+      onInitialized: () => setRevealed(true),
     });
     hostRef.current = host;
     return () => {
@@ -503,7 +512,7 @@ export function McpAppFrame(props: {
           ? "box-content overflow-hidden rounded-lg border border-border"
           : undefined
       }
-      style={{ height }}
+      style={{ height: navigatedAway ? Math.max(height, MCP_APP_MIN_HEIGHT) : height }}
     >
       <div
         ref={attachBox}
@@ -552,7 +561,11 @@ export function McpAppFrame(props: {
             // Omitting allow-same-origin isolates the app from the session.
             sandbox="allow-scripts allow-forms"
             allow={mcpAppAllowAttribute(app.permissions)}
-            className={cn("block w-full border-0", fullscreen ? "min-h-0 flex-1" : "h-full")}
+            className={cn(
+              "block w-full border-0",
+              fullscreen ? "min-h-0 flex-1" : "h-full",
+              revealed ? undefined : "opacity-0",
+            )}
             style={{ colorScheme: theme.appearance }}
           />
         ) : asset._tag === "Failure" ? (

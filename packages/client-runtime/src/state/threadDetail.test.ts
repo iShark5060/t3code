@@ -952,3 +952,43 @@ it("keeps pending requests through streamed text and follows an edit to the pend
   ]);
   registry.dispose();
 });
+
+describe("behindShellAtom", () => {
+  const ref = { environmentId: EnvironmentId.make("environment-1"), threadId: v2ThreadId };
+  const threadState = (
+    projection: OrchestrationV2ThreadProjection,
+    status: "cached" | "live",
+    resuming?: boolean,
+  ) =>
+    AsyncResult.success({
+      ...EMPTY_ENVIRONMENT_THREAD_STATE,
+      data: Option.some(projection),
+      status,
+      ...(resuming === undefined ? {} : { resuming }),
+    });
+
+  it("marks a saved copy the shell shows is behind until the thread catches up", () => {
+    const sourceAtom = Atom.make(threadState(v2Projection, "cached"));
+    const shellAtom = Atom.make<{ readonly updatedAt: string } | null>({
+      updatedAt: "2026-06-20T00:05:00.000Z",
+    });
+    const details = createEnvironmentThreadDetailAtoms(
+      () => sourceAtom,
+      () => shellAtom,
+    );
+    const registry = AtomRegistry.make();
+    registry.mount(details.behindShellAtom(ref));
+
+    expect(registry.get(details.threadAtom(ref))?.projection).toBe(v2Projection);
+    expect(registry.get(details.behindShellAtom(ref))).toBe(true);
+
+    const caughtUp = { ...v2Projection, updatedAt: DateTime.makeUnsafe("2026-06-20T00:05:00Z") };
+    registry.set(sourceAtom, threadState(caughtUp, "cached"));
+    expect(registry.get(details.behindShellAtom(ref))).toBe(false);
+
+    registry.set(sourceAtom, threadState(caughtUp, "live"));
+    registry.set(shellAtom, { updatedAt: "2026-06-20T00:06:00.000Z" });
+    expect(registry.get(details.behindShellAtom(ref))).toBe(false);
+    registry.dispose();
+  });
+});

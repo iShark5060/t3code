@@ -998,6 +998,22 @@ if (context.update?.status === "pending") {
     }),
   );
 
+  it.effect("drops systemd directives the updated runtime no longer renders", () =>
+    Effect.gen(function* () {
+      // Units from older templates carry ManagedOOMPreference=avoid, which sets off uresourced's loop.
+      const olderTemplate = (plan: Parameters<typeof renderBootServiceUnit>[0]) =>
+        renderBootServiceUnit(plan).replace(
+          "OOMScoreAdjust=100\n",
+          "OOMScoreAdjust=100\nManagedOOMPreference=avoid\n",
+        );
+      const { fs, root, unit } = yield* commitUpdate(olderTemplate, false, true);
+      const updated = yield* fs.readFileString(unit.path);
+      assert.include(updated, "/runtime/versions/1.1.0/t3");
+      assert.notInclude(updated, "ManagedOOMPreference=avoid");
+      assert.equal(updated, renderBootServiceUnit(unitPlan(root, "1.1.0")));
+    }),
+  );
+
   // regression: #17225 the launch agent's program path must outlive a remote update
   it.effect("moves the launch agent's fixed launcher to the committed runtime", () =>
     Effect.gen(function* () {
@@ -1041,6 +1057,102 @@ if (context.update?.status === "pending") {
         assert.equal(unit.loadedContents, expected);
         assert.equal(unit.reloads, 2);
       }),
+  );
+
+  // regression: #59919 a trial still migrating at the prepared deadline was rolled back
+  it.effect("keeps waiting past the prepared deadline while the trial reports migrating", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-migrating-" });
+      const statePath = path.join(root, "runtime", "service-state.json");
+      const databasePath = path.join(root, "userdata", "statev2.sqlite");
+      yield* fs.makeDirectory(path.dirname(databasePath), { recursive: true });
+      yield* fs.writeFileString(databasePath, "before trial");
+      const childSource = `
+const context = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
+const updateId = context.update?.id;
+if (context.update?.status === "pending") {
+  process.on("message", (message) => {
+    if (message === "tick") {
+      process.send({ type: "migrating", updateId });
+      process.send("ticked");
+    }
+    if (message === "finish") process.send({ type: "prepared", updateId });
+    if (message.type === "committed") process.send("ready");
+  });
+  process.send("trial");
+} else {
+  process.send("rolled back");
+}
+setInterval(() => {}, 1_000);
+`;
+      for (const version of ["1.0.0", "1.1.0"]) {
+        yield* writeFakeRuntime(
+          fs,
+          path,
+          path.join(root, "runtime", "versions", version),
+          childSource,
+        );
+      }
+      yield* Effect.promise(() =>
+        writeServiceState(statePath, {
+          protocol: SERVICE_LAUNCHER_PROTOCOL,
+          activeVersion: "1.0.0",
+          update: {
+            id: "slow-migration",
+            fromVersion: "1.0.0",
+            targetVersion: "1.1.0",
+            dbPath: databasePath,
+            status: "pending",
+          },
+        }),
+      );
+      yield* Effect.acquireRelease(
+        Effect.sync(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })),
+        () => Effect.sync(() => vi.useRealTimers()),
+      );
+      let trial: { send: (message: string) => boolean } | undefined;
+      let next = Promise.withResolvers<string>();
+      const launcher = new Launcher(
+        root,
+        yield* Effect.promise(() => readServiceState(statePath)),
+        {
+          backupSpaceProbe: { readFreeBytes: () => Promise.resolve(1024 ** 4) },
+          readStartFreeBytes: () => Promise.resolve(1024 ** 4),
+          onChildSpawn: (child) => {
+            trial ??= child;
+            child.on("message", (message) => {
+              if (typeof message === "string") next.resolve(message);
+            });
+          },
+        },
+      );
+      const running = launcher.run();
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(async () => {
+          await launcher.stop("SIGTERM");
+          await running;
+        }),
+      );
+      const receive = async () => {
+        const message = await next.promise;
+        next = Promise.withResolvers<string>();
+        return message;
+      };
+      assert.equal(yield* Effect.promise(receive), "trial");
+      for (let round = 0; round < 3; round += 1) {
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(20 * 60_000));
+        trial!.send("tick");
+        assert.equal(yield* Effect.promise(receive), "ticked");
+      }
+      trial!.send("finish");
+      assert.equal(yield* Effect.promise(receive), "ready");
+      yield* Effect.promise(() => launcher.stop("SIGTERM"));
+      const state = yield* Effect.promise(() => readServiceState(statePath));
+      assert.equal(state.activeVersion, "1.1.0");
+      assert.equal(state.update?.status, "committed");
+    }),
   );
 
   it.effect("rolls back invalid trials with the startup environment", () =>

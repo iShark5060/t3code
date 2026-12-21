@@ -2069,12 +2069,22 @@ it.effect("an invoked run reports how it ended, and cancelling the parent cancel
           (yield* workflows.waitFor(finished.runId, status("completed"))).result,
           "grown",
         );
+        const parent = yield* workflows.get(finished.runId, true);
         assert.deepStrictEqual(
-          (yield* workflows.get(finished.runId)).children?.map(
-            ({ workflow, status, parentStep }) => ({ workflow, status, parentStep }),
-          ),
+          parent.children?.map(({ workflow, status, parentStep }) => ({
+            workflow,
+            status,
+            parentStep,
+          })),
           [{ workflow: "kid", status: "completed", parentStep: "kid" }],
         );
+        const childRunId = parent.children![0]!.runId;
+        assert.isNull(parent.parent);
+        assert.isUndefined((yield* workflows.get(childRunId)).parent);
+        assert.deepStrictEqual((yield* workflows.get(childRunId, true)).parent, {
+          runId: finished.runId,
+          title: parent.run.title,
+        });
         assert.equal(
           (yield* workflows.waitFor(stopped.runId, status("completed"))).result,
           "stopped: nothing to do",
@@ -2083,6 +2093,7 @@ it.effect("an invoked run reports how it ended, and cancelling the parent cancel
         const held = yield* workflows.start("parent", { mode: "hold" }, { idempotencyKey: "h" });
         yield* workflows.waitFor(held.runId, (run) => run.detail === "kid");
         const child = yield* heldKid;
+        assert.isUndefined((yield* workflows.get(child.runId, true)).parent);
         yield* workflows.cancel(held.runId, "not needed");
         assert.equal((yield* workflows.get(child.runId)).run.status, "cancelled");
 
@@ -3572,6 +3583,26 @@ it.effect("a workflow can take an agent's failure as an answer and go on", () =>
             ["first", "failed"],
             ["second", "completed"],
           ],
+        );
+
+        // A usage limit ends a second try the same way: the step fails with it at once.
+        const limited = yield* workflows.start(
+          "fallback",
+          { project: "p1" },
+          { idempotencyKey: "limit" },
+        );
+        yield* agents.started(limited.runId, "first/0");
+        yield* agents.end(limited.runId, "first/0", {
+          ending: "failed",
+          detail: "failed: You've hit your usage limit.",
+          usageLimited: true,
+        });
+        yield* agents.started(limited.runId, "second/0");
+        yield* agents.end(limited.runId, "second/0", { output: { head: "xyz" } });
+        const waited = yield* workflows.waitFor(limited.runId, status("completed", "paused"));
+        assert.equal(
+          waited.result,
+          "xyz after: the agent's turn was cut short: failed: You've hit your usage limit.",
         );
 
         // An agent that cannot be started at all is an answer too.

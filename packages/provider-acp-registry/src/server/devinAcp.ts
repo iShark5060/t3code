@@ -1,6 +1,14 @@
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import type * as AcpSchema from "effect-acp/compat";
+import * as EffectAcpErrors from "effect-acp/errors";
 import type { AcpToolCallState } from "@t3tools/provider-acp/server/runtimeModel";
-import type { AcpAdapterSubagentUpdate } from "@t3tools/provider-acp/server/adapter";
+import type {
+  AcpAdapterFlavor,
+  AcpAdapterSubagentUpdate,
+} from "@t3tools/provider-acp/server/adapter";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -63,9 +71,52 @@ export function rewriteDevinSkillMentions(text: string, skillNames: ReadonlySet<
   );
 }
 
-// Devin's plan exit offers several allow_once options in no promised order; T3 never answers with bypass.
+// Devin's plan exit offers several allow_once options in no promised order, and it marks project,
+// global and bypass grants allow_always too. T3 answers only with options scoped to this session.
 export function devinAnswerablePermissionOptions(
   request: AcpSchema.RequestPermissionRequest,
 ): ReadonlyArray<AcpSchema.PermissionOption> {
-  return request.options.filter((option) => option.optionId.trim() !== "plan_bypass");
+  return request.options.filter((option) => {
+    const optionId = option.optionId.trim();
+    return (
+      optionId !== "plan_bypass" && (option.kind !== "allow_always" || optionId === "allow_session")
+    );
+  });
 }
+
+const DevinCompactionNotice = Schema.Struct({ sessionId: Schema.String, status: Schema.String });
+
+/**
+ * Devin answers `/compact` before it summarizes and reports the outcome through
+ * `_cognition.ai/compaction`, so the turn waits for that notice and the next message queues behind
+ * it instead of cancelling it. No notice within 2 seconds means there was nothing to compact.
+ */
+export const devinCompactSession: NonNullable<AcpAdapterFlavor["compactSession"]> = {
+  supported: () => true,
+  compact: Effect.fn("devinCompactSession")(function* (runtime, sessionId) {
+    const statuses = yield* Queue.unbounded<string>();
+    yield* runtime.handleExtNotification("_cognition.ai/compaction", DevinCompactionNotice, (n) =>
+      n.sessionId === sessionId ? Effect.asVoid(Queue.offer(statuses, n.status)) : Effect.void,
+    );
+    const terminal = (status: string): Effect.Effect<string> =>
+      status === "started"
+        ? Effect.flatMap(Queue.take(statuses), terminal)
+        : Effect.succeed(status);
+    const { stopReason } = yield* runtime.prompt({ prompt: [{ type: "text", text: "/compact" }] });
+    const first =
+      stopReason === "end_turn"
+        ? Option.getOrElse(
+            yield* Effect.timeoutOption(Queue.take(statuses), "2 seconds"),
+            () => "completed",
+          )
+        : stopReason;
+    const outcome = yield* Effect.timeoutOption(terminal(first), "10 minutes");
+    if (Option.getOrElse(outcome, () => "timeout") !== "completed") {
+      return yield* new EffectAcpErrors.AcpRequestError({
+        code: -32603,
+        errorMessage: "Devin could not compact the conversation.",
+        method: "_cognition.ai/compaction",
+      });
+    }
+  }),
+};

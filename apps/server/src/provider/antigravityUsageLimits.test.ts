@@ -65,6 +65,7 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
   readonly version?: string | null;
   readonly signedIn?: boolean;
   readonly unified?: boolean;
+  readonly userHome?: string;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -88,7 +89,11 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
   const usage = yield* makeAntigravityUsageProbe({
     profileDirectory,
     authMethod: "oauth-personal",
-    environment: { PATH: "/usr/bin:/bin", HOME: USER_HOME },
+    environment: {
+      PATH: "/usr/bin:/bin",
+      HOME: input.userHome ?? USER_HOME,
+      SSH_CONNECTION: "203.0.113.7 50000 10.0.0.2 22",
+    },
     executable: Effect.succeed({
       executablePath,
       version: input.version === undefined ? "1.5.22" : input.version,
@@ -105,8 +110,9 @@ describe("Antigravity usage limits", () => {
         if (yield* HostProcess.isWindows) return;
         const usage = yield* probeWith({
           script: [
-            `[ "$1 $3 $4" = "--log-file usage --json" ] || exit 9`,
+            `[ "$1 $3 $5 $6" = "--log-file --settings usage --json" ] || exit 9`,
             `[ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = "1" ] || exit 7`,
+            `[ -z "\${SSH_CONNECTION+set}" ] || exit 6`,
             `[ "$(cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token")" = instance-token ] || exit 8`,
             writeLoginLog,
             `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
@@ -187,6 +193,150 @@ describe("Antigravity usage limits", () => {
       }).pipe(Effect.scoped),
     );
 
+    it.effect(
+      "treats a disabled 5-hour bucket as exhausted and inherits its group's weekly reset",
+      () =>
+        Effect.gen(function* () {
+          if (yield* HostProcess.isWindows) return;
+          const payload = {
+            status: "SUCCESS",
+            command: {
+              name: "usage",
+              data: {
+                groups: [
+                  {
+                    name: "Gemini Models",
+                    buckets: [
+                      {
+                        id: "gemini-weekly",
+                        name: "Weekly Limit Remaining",
+                        window: "weekly",
+                        remaining_fraction: 0,
+                        reset_time: "2026-12-08T11:55:08Z",
+                      },
+                      {
+                        id: "gemini-5h",
+                        name: "Five Hour Limit Remaining",
+                        window: "5h",
+                        disabled: true,
+                        remaining_fraction: 0.9899866580963135,
+                      },
+                    ],
+                  },
+                  {
+                    name: "Claude and GPT models",
+                    buckets: [
+                      {
+                        id: "3p-weekly",
+                        name: "Weekly Limit Remaining",
+                        window: "weekly",
+                        remaining_fraction: 0.1,
+                        reset_time: "2026-12-04T16:32:52Z",
+                      },
+                      {
+                        id: "3p-5h",
+                        name: "Five Hour Limit Remaining",
+                        window: "5h",
+                        remaining_fraction: 1,
+                        reset_time: "1970-01-01T00:00:00Z",
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          };
+          const limits = yield* (yield* probeWith({
+            script: `printf '%s' ${shellQuote(JSON.stringify(payload))}`,
+          })).probe;
+          expect(limits.unavailable).toBeUndefined();
+          expect(limits.windows).toEqual([
+            {
+              id: "gemini-5h",
+              kind: "session",
+              label: "Session",
+              usedPercent: 100,
+              resetsAt: "2026-12-08T11:55:08.000Z",
+            },
+            {
+              id: "gemini-weekly",
+              kind: "weekly",
+              label: "Weekly",
+              usedPercent: 100,
+              resetsAt: "2026-12-08T11:55:08.000Z",
+              windowDurationMins: 10080,
+            },
+            {
+              id: "3p-5h",
+              kind: "session",
+              label: "Claude and GPT session",
+              usedPercent: 0,
+              windowDurationMins: 300,
+            },
+            {
+              id: "3p-weekly",
+              kind: "weekly",
+              label: "Claude and GPT weekly",
+              usedPercent: 90,
+              resetsAt: "2026-12-04T16:32:52.000Z",
+              windowDurationMins: 10080,
+            },
+          ]);
+
+          const withoutFraction = {
+            status: "SUCCESS",
+            command: {
+              name: "usage",
+              data: {
+                groups: [
+                  {
+                    name: "Claude and GPT models",
+                    buckets: [
+                      {
+                        id: "3p-5h",
+                        name: "Five Hour Limit Remaining",
+                        window: "5h",
+                        disabled: true,
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          };
+          const standalone = yield* (yield* probeWith({
+            script: `printf '%s' ${shellQuote(JSON.stringify(withoutFraction))}`,
+          })).probe;
+          expect(standalone.windows).toEqual([
+            {
+              id: "3p-5h",
+              kind: "session",
+              label: "Claude and GPT session",
+              usedPercent: 100,
+            },
+          ]);
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect(
+      "ignores the standalone CLI's Gemini API key provider when reading Google limits",
+      () =>
+        Effect.gen(function* () {
+          if (yield* HostProcess.isWindows) return;
+          const usage = yield* probeWith({
+            script: [
+              `case "$*" in *'"modelProvider":""'*) ;; *) echo 'modelProvider is set to "gemini" in settings.json, but the GEMINI_API_KEY environment variable is not set.' >&2; exit 1 ;; esac`,
+              `while [ "$1" != --log-file ]; do shift; done`,
+              writeLoginLog,
+              `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+            ].join("\n"),
+          });
+          const limits = yield* usage.probe;
+          expect(limits.unavailable).toBeUndefined();
+          expect(limits.windows).toHaveLength(3);
+        }).pipe(Effect.scoped),
+    );
+
     // mise 2026.12 resolves a shim's tool from its data dir under $HOME and exits 1 when it is missing.
     it.effect("reads usage when agy is a mise shim that needs the user's home", () =>
       Effect.gen(function* () {
@@ -200,7 +350,7 @@ describe("Antigravity usage limits", () => {
           installed,
           [
             "#!/bin/sh",
-            `[ "$1 $3 $4" = "--log-file usage --json" ] || exit 9`,
+            `[ "$1 $3 $5 $6" = "--log-file --settings usage --json" ] || exit 9`,
             `[ "$(cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token")" = instance-token ] || exit 8`,
             `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
           ].join("\n"),
@@ -243,6 +393,43 @@ describe("Antigravity usage limits", () => {
         const limits = yield* usage.probe;
         expect(limits.unavailable).toBeUndefined();
         expect(limits.windows).toHaveLength(3);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("runs the installer's launcher, which finds agy through $HOME", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const userHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-home-" });
+        const binary = path.join(userHome, ".local", "libexec", "agy");
+        yield* fs.makeDirectory(path.dirname(binary), { recursive: true });
+        yield* fs.writeFileString(
+          binary,
+          `#!/bin/sh\nprintf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}\n`,
+        );
+        yield* fs.chmod(binary, 0o755);
+        const usage = yield* probeWith({
+          userHome,
+          script: `exec "$HOME/.local/libexec/agy" "$@"`,
+        });
+        expect((yield* usage.probe).windows).toHaveLength(3);
+        // Removing the private home must leave the linked folder alone.
+        expect(yield* fs.exists(binary)).toBe(true);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("reports Google's reason when the account is not eligible", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const usage = yield* probeWith({
+          script: `printf 'Error: Eligibility check failed: You must be 18 or older.\\r\\n' >&2; exit 1`,
+        });
+        expect(yield* usage.probe).toMatchObject({
+          windows: [],
+          unavailable: { reason: "unsupported", message: "You must be 18 or older." },
+          ineligible: "You must be 18 or older.",
+        });
       }).pipe(Effect.scoped),
     );
 
@@ -313,6 +500,33 @@ describe("Antigravity usage limits", () => {
 
     it.effect.each([
       {
+        name: "a managed account whose CLI directs the user to their administrator",
+        script: `printf '%s' ${shellQuote(
+          JSON.stringify({
+            status: "SUCCESS",
+            command: {
+              name: "usage",
+              data: {
+                groups: [
+                  {
+                    name: "Gemini Models",
+                    description: "Contact your administrator for usage details.",
+                    buckets: [],
+                  },
+                  { name: "Third-Party Models", buckets: [] },
+                ],
+              },
+            },
+          }),
+        )}`,
+        expected: { reason: "unsupported", message: expect.stringContaining("administrator") },
+      },
+      {
+        name: "an unexplained empty quota response",
+        script: `echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}'`,
+        expected: { reason: "probeFailed" },
+      },
+      {
         name: "a runtime older than 1.5.22",
         version: "1.5.21",
         script: "exit 9",
@@ -330,6 +544,21 @@ describe("Antigravity usage limits", () => {
         expected: { reason: "unsupported", message: expect.stringContaining("Sign in") },
       },
       {
+        name: "an account in an unsupported location",
+        script:
+          "echo 'Error: Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.' >&2; exit 1",
+        expected: {
+          reason: "unsupported",
+          message:
+            "Your current account is not eligible for Antigravity, because it is not currently available in your location.",
+        },
+      },
+      {
+        name: "an account without a quota summary",
+        script: "echo 'Error: no quota summary is available for this account' >&2; exit 1",
+        expected: { reason: "unsupported" },
+      },
+      {
         name: "a failed read",
         script: "echo 'Error: network unreachable' >&2; exit 1",
         expected: { reason: "probeFailed" },
@@ -338,6 +567,11 @@ describe("Antigravity usage limits", () => {
         name: "an unexpected payload",
         script: `echo '{"status":"SUCCESS","command":{"name":"usage","data":{}}}'`,
         expected: { reason: "probeFailed" },
+      },
+      {
+        name: "full per-model buckets without a window or reset",
+        script: `echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-a","remaining_fraction":1},{"id":"gemini-b","remaining_fraction":1}]}]}}}'`,
+        expected: { reason: "unsupported" },
       },
     ])("reports $name as unavailable", ({ script, version, expected }) =>
       Effect.gen(function* () {

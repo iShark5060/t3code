@@ -37,8 +37,17 @@ const NO_AX_ATOM = Atom.make(AsyncResult.initial<ReadonlyArray<DeviceAxElement>,
 );
 const CONTROLS_RAIL_WIDTH = 56;
 
-function screenAspect(platform: DevicePlatform, screen: DeviceScreenSize | null): number {
+function screenAspect(
+  platform: DevicePlatform,
+  screen: DeviceScreenSize | null,
+  deviceName: string,
+): number {
   if (!screen) return platform === "ios" ? 9 / 19.5 : 9 / 20;
+  // A Duo panel reports the inner or outer display; the flat view keeps the inner shape.
+  if (deviceModel(platform, deviceName)?.id === "iphone-duo") {
+    const inner = Math.max(screen.width, screen.height) / Math.min(screen.width, screen.height);
+    if (inner < 1.2) return 466 / 678;
+  }
   const landscape =
     screen.orientation === "landscape_left" || screen.orientation === "landscape_right";
   const w = landscape
@@ -88,6 +97,8 @@ export function DeviceStreamView(props: {
   readonly platform: DevicePlatform;
   readonly deviceId: string;
   readonly deviceName?: string;
+  /** Hardware product name, which picks the 3D body when the simulator was renamed. */
+  readonly deviceModel?: string | undefined;
   readonly deviceDescription?: string;
   readonly visible: boolean;
   readonly hostId: string;
@@ -99,7 +110,8 @@ export function DeviceStreamView(props: {
   /** The host serves only serve-sim's stream and input socket (Simlock). */
   readonly serveSimOnly?: boolean;
 }) {
-  const model = deviceModel(props.platform, props.deviceName ?? "");
+  const hardwareName = props.deviceModel ?? props.deviceName ?? "";
+  const model = deviceModel(props.platform, hardwareName);
   const isDuo = model?.id === "iphone-duo";
   const gt = useGT();
   // The Duo's fold and stand controls exist only in 3D view, so it still opens there.
@@ -152,7 +164,7 @@ export function DeviceStreamView(props: {
     return () => canvas.remove();
   };
 
-  const aspect = screenAspect(props.platform, screen);
+  const aspect = screenAspect(props.platform, screen, props.deviceName ?? "");
 
   const retainingFrame =
     status === "connecting" && hasFrame && inputState.connected && screen !== null;
@@ -249,7 +261,7 @@ export function DeviceStreamView(props: {
             ? gt`Turn off accessibility frames to use 3D`
             : null;
 
-  const keyboardSource = deviceKeyboard(props.platform, props.deviceName ?? "");
+  const keyboardSource = deviceKeyboard(props.platform, hardwareName);
   const resetView = () => {
     if (!isDuo) {
       const orientation = keyboardAttached ? "landscape_right" : "portrait";
@@ -259,7 +271,7 @@ export function DeviceStreamView(props: {
   };
   const profile = resolveDeviceShape({
     platform: props.platform,
-    name: props.deviceName ?? "",
+    name: hardwareName,
     portraitAspect: Math.min(aspect, 1 / aspect),
   });
 
@@ -446,7 +458,7 @@ export function DeviceStreamView(props: {
         ) : session && showPhone ? (
           <DevicePhoneViewport
             profile={profile}
-            model={deviceModel(props.platform, props.deviceName ?? "")}
+            model={model}
             accessory={keyboardAttached ? keyboardSource : null}
             source={session.canvas}
             onFrameListener={session.setFrameListener}

@@ -65,6 +65,7 @@ import {
   useRef,
   useState,
   type ComponentRef,
+  type CSSProperties,
   type ReactNode,
   type Ref,
   type SyntheticEvent,
@@ -128,7 +129,6 @@ import { type TimestampFormat } from "@t3tools/contracts/settings";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
 
-import { forwardWheelToTimeline } from "./timelineMinimapWheel";
 import { TimelineMinimap } from "./TimelineMinimap";
 import {
   type TimelineRowSharedState,
@@ -291,7 +291,8 @@ interface MessagesTimelineProps {
   worktreeSetup?: WorktreeSetupSnapshot | null;
   onCancelWorktreeSetup?: () => void;
   retryableWorkspacePreparationRunIds?: ReadonlySet<RunId>;
-  onRetryWorkspacePreparation?: (runId: RunId) => void;
+  onRetryWorkspacePreparation?: (runId: RunId, workLocally?: boolean) => void;
+  localRetryWorkspacePreparationRunId?: RunId | null;
   onWorktreeSetupWorkLocally?: () => void;
   onOpenWorktreeSetupTerminal?: (terminalId: string) => void;
   isPreparingWorktree?: boolean;
@@ -310,6 +311,8 @@ interface MessagesTimelineProps {
   announcedRun?: { readonly runId: RunId; readonly status: TimelineLatestRun["status"] } | null;
   /** See isDetailBehindShell. */
   detailBehindShell?: boolean;
+  /** Fades the rows: they are an older copy that the thread is still catching up from. */
+  behind?: boolean;
   runningRunId?: RunId | null;
   turnDiffSummaries: ReadonlyArray<TurnDiffSummary>;
   routeThreadKey: string;
@@ -325,6 +328,7 @@ interface MessagesTimelineProps {
     intent?: SideThreadOpenIntent,
   ) => void;
   renderHtmlRender?: TimelineRowSharedState["renderHtmlRender"];
+  renderMcpApp?: TimelineRowSharedState["renderMcpApp"];
   turnItemSource?: TimelineRowSharedState["turnItemSource"];
   /**
    * The thread this one is a subagent or side chat of; `open` is absent when it cannot be
@@ -438,6 +442,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onCancelWorktreeSetup,
   retryableWorkspacePreparationRunIds = EMPTY_RUN_IDS,
   onRetryWorkspacePreparation,
+  localRetryWorkspacePreparationRunId = null,
   onWorktreeSetupWorkLocally,
   onOpenWorktreeSetupTerminal,
   isPreparingWorktree = false,
@@ -455,6 +460,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   latestRun,
   announcedRun = null,
   detailBehindShell = false,
+  behind = false,
   runningRunId = null,
   turnDiffSummaries,
   routeThreadKey,
@@ -464,6 +470,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onOpenThread,
   subagentRequests,
   renderHtmlRender,
+  renderMcpApp,
   turnItemSource,
   parentThreadLink = null,
   workflowOpening = null,
@@ -814,6 +821,21 @@ const ConversationTimeline = memo(function ConversationTimeline({
     });
   }
   const insetSettling = insetShrink.rows === rows;
+  // An animated end follow skips Legend's visible-content anchoring on data changes, so
+  // earlier history would scroll in from above; the end follows instantly until it lays out.
+  const [observedRows, setObservedRows] = useState({
+    identity: listIdentityKey,
+    rows,
+    prepended: null as ReadonlyArray<MessagesTimelineRow> | null,
+  });
+  if (observedRows.rows !== rows || observedRows.identity !== listIdentityKey) {
+    const prepended =
+      observedRows.identity === listIdentityKey &&
+      observedRows.rows.length > 0 &&
+      observedRows.rows[0]?.id !== rows[0]?.id;
+    setObservedRows({ identity: listIdentityKey, rows, prepended: prepended ? rows : null });
+  }
+  const historyPrepended = observedRows.prepended === rows;
   const readAloudSettings = useClientSettings((settings) => settings.readAloud);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lends the read-aloud player a way back to a reply that virtualization unmounted.
   useEffect(
@@ -973,6 +995,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const [timelineViewportElement, setTimelineViewportElement] = useState<HTMLDivElement | null>(
     null,
   );
+  const [timelineScrollNode, setTimelineScrollNode] = useState<HTMLElement | null>(null);
   const {
     target: readyCitationRequest,
     positioning: citationPositioning,
@@ -1382,6 +1405,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     // frame the previous thread scheduled laid out the previous thread's rows.
     if (laidOutData === rows) {
       setSettlingListIdentity((current) => (current === listIdentityKey ? null : current));
+      setObservedRows((current) =>
+        current.prepended === null ? current : { ...current, prepended: null },
+      );
       if (historyAutoLoadRef.current.phase === "settling") {
         cancelAutoLoadSettleFrame();
         dispatchHistoryAutoLoad("layout-settled");
@@ -1400,9 +1426,34 @@ const ConversationTimeline = memo(function ConversationTimeline({
           !syncing &&
           !prefersReducedMotion &&
           settlingListIdentity === null &&
-          !insetSettling
+          !insetSettling &&
+          !historyPrepended
         ? TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH
         : TIMELINE_MAINTAIN_SCROLL_AT_END;
+  const finishLongScroll = useEffectEvent(() => {
+    const list = listRef.current;
+    if (!list || restoringThreadPosition || findActive) return;
+    const state = list.getState();
+    if (state.data !== rows || !state.isFollowingEnd || state.scrollLength <= 0) return;
+    // A reader may have scrolled up before Legend processes the scroll event.
+    const viewport = list.getScrollableNode();
+    if (!viewport || !viewport.clientHeight || viewport.scrollTop < state.scroll - 1) return;
+    // Leave short glides alone. A large last chunk can put the answer several screens away.
+    if (state.distanceFromEnd > state.scrollLength) void list.scrollToEnd({ animated: false });
+  });
+  const smoothThreadRef = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Legend queues the final pin behind a smooth scroll even after animation is turned off.
+  useLayoutEffect(() => {
+    const wasSmooth = smoothThreadRef.current === listIdentityKey;
+    const smooth = maintainScrollAtEnd === TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH;
+    smoothThreadRef.current =
+      isWorking && maintainScrollAtEnd && (wasSmooth || smooth) ? listIdentityKey : null;
+    if (!isWorking && wasSmooth && maintainScrollAtEnd) {
+      // The final chunk may arrive with completion. Let Legend measure it first.
+      const frame = requestAnimationFrame(finishLongScroll);
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [isWorking, listIdentityKey, maintainScrollAtEnd]);
   // Legend animates every end pin of an animated list and queues resize pins behind a running
   // smooth scroll, so narrowing the timeline or shrinking its height pushes the live end away.
   // The scroll observer fires before Legend's item ResizeObserver, so also pin after rewrapped
@@ -1444,6 +1495,18 @@ const ConversationTimeline = memo(function ConversationTimeline({
       flushSync(() => void list.scrollToEnd({ animated: false }));
     });
   });
+  // A smooth follow already in flight still makes Legend skip anchoring the prepend and leave
+  // the end behind; supersede it.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Legend's in-flight end scroll is external state that must be replaced before paint.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const state = historyPrepended ? list?.getState() : undefined;
+    if (!list || !state?.isFollowingEnd || state.distanceFromEnd <= 1) return;
+    queueMicrotask(() => {
+      if (listRef.current !== list) return;
+      flushSync(() => void list.scrollToEnd({ animated: false }));
+    });
+  }, [historyPrepended, listRef]);
   const pinEndOnViewportResize = useStableCallback(
     (event: { nativeEvent: { layout: { width: number; height: number } } }) => {
       const { width, height } = event.nativeEvent.layout;
@@ -1512,6 +1575,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     timestampFormat,
     routeThreadKey,
     threadRef: citationThreadRef,
+    readAloudEnabled: readAloudSettings.provider !== "off",
     markdownCwd,
     resolvedTheme,
     workspaceRoot,
@@ -1533,6 +1597,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onOpenThread,
     subagentRequests,
     renderHtmlRender,
+    renderMcpApp,
     turnItemSource,
     workflowOpening,
     onForkFromRun,
@@ -1543,6 +1608,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onCancelWorktreeSetup: onCancelWorktreeSetup ?? null,
     retryableWorkspacePreparationRunIds,
     onRetryWorkspacePreparation: onRetryWorkspacePreparation ?? null,
+    localRetryWorkspacePreparationRunId,
     onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocally ?? null,
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
@@ -1649,6 +1715,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     listRef.current = list;
     const scrollNode: HTMLElement | null = list?.getScrollableNode() ?? null;
     registerTimeline?.(scrollNode);
+    setTimelineScrollNode(scrollNode);
     const viewport = scrollNode
       ? attachTimelineViewport(scrollNode, (frame) => {
           const rowId = frame.closest<HTMLElement>("[data-timeline-row-id]")?.dataset.timelineRowId;
@@ -1724,6 +1791,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       layoutResizedRef.current = false;
       listRef.current = null;
       registerTimeline?.(null);
+      setTimelineScrollNode(null);
     };
   });
 
@@ -1812,7 +1880,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     <TimelineRowCtx value={sharedState}>
       {gapControls(item.id)}
       <div
-        className="messages-timeline-row-frame"
+        className={cn(
+          "messages-timeline-row-frame transition-opacity delay-150 motion-reduce:duration-0",
+          behind && "opacity-50",
+        )}
         onPlayCapture={(event) => onAudioPlaybackChange(item.id, event)}
         onPauseCapture={(event) => onAudioPlaybackChange(item.id, event)}
         onEndedCapture={(event) => onAudioPlaybackChange(item.id, event)}
@@ -1834,6 +1905,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     identity: listIdentityKey,
     rowCount: rows.length,
     sharedState,
+    behind,
     gapRowsKey,
     gapLoading: gapSeamsByRow.size > 0 && historyLoading,
   };
@@ -1860,11 +1932,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
       ) : null}
     </TimelineListFooter>
   );
-
-  const forwardMinimapWheel = (event: WheelEvent) => {
-    const scrollNode = listRef.current?.getScrollableNode();
-    if (scrollNode) forwardWheelToTimeline(event, scrollNode);
-  };
 
   if (showsEmptyState) {
     return (
@@ -1908,12 +1975,17 @@ const ConversationTimeline = memo(function ConversationTimeline({
         <TimelineRowActivityCtx value={activityState}>
           <TooltipScrollDismissArea
             ref={attachTimelineViewportElement}
-            className="relative h-full min-h-0"
+            className="relative h-full min-h-0 @container-size"
             data-assistant-citation-viewport="true"
             data-thread-find-key={listIdentityKey}
             data-timeline-loading={loading ? "true" : undefined}
             // Scopes the find ::highlight rules in index.css to a timeline that is searching.
             data-thread-find-highlights={findActive ? "" : undefined}
+            style={
+              {
+                "--timeline-composer-inset": `${contentInsetEndAdjustment}px`,
+              } as CSSProperties
+            }
           >
             {(onCiteAssistantText || onAskAssistantTextInSideChat || readFromHere) &&
             citationThreadRef ? (
@@ -1975,22 +2047,24 @@ const ConversationTimeline = memo(function ConversationTimeline({
               ListHeaderComponent={listHeader}
               ListFooterComponent={timelineListFooter}
             />
-            <TimelineMinimap
-              ref={minimapRef}
-              items={minimapItems}
-              hasPersistentGutter={minimapHasPersistentGutter}
-              hitStrip={minimapHitStrip}
-              stripMap={minimapStripMap}
-              onWheel={forwardMinimapWheel}
-              onSelect={(item) => {
-                navigateTimeline();
-                void listRef.current?.scrollToIndex({
-                  index: item.rowIndex,
-                  animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-                  viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
-                });
-              }}
-            />
+            {timelineScrollNode ? (
+              <TimelineMinimap
+                ref={minimapRef}
+                scrollNode={timelineScrollNode}
+                items={minimapItems}
+                hasPersistentGutter={minimapHasPersistentGutter}
+                hitStrip={minimapHitStrip}
+                stripMap={minimapStripMap}
+                onSelect={(item) => {
+                  navigateTimeline();
+                  void listRef.current?.scrollToIndex({
+                    index: item.rowIndex,
+                    animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+                    viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
+                  });
+                }}
+              />
+            ) : null}
           </TooltipScrollDismissArea>
         </TimelineRowActivityCtx>
       </MarkdownFindContext>
@@ -2255,9 +2329,7 @@ function WorktreeSetupTimelineRow({
       projectRoot={ctx.workspaceRoot}
       embedded={row.embedded}
       onCancel={row.embedded ? null : ctx.onCancelWorktreeSetup}
-      onWorkLocally={
-        !row.embedded && row.snapshot.phase === "running" ? ctx.onWorktreeSetupWorkLocally : null
-      }
+      onWorkLocally={row.embedded ? null : ctx.onWorktreeSetupWorkLocally}
       onOpenTerminal={onOpenTerminal}
     />
   );

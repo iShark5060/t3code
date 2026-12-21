@@ -5,6 +5,7 @@ import {
   extractDevinSubagentUpdate,
   devinAnswerablePermissionOptions,
   rewriteDevinSkillMentions,
+  devinCompactSession,
 } from "./devinAcp.ts";
 import { extractDroidElicitationForm } from "./droidAcp.ts";
 import { makeKimiPromptOutcomeWatch } from "./kimiAcp.ts";
@@ -69,6 +70,17 @@ export const ACP_REGISTRY_PROVIDER = ProviderDriverKind.make("acpRegistry");
 export const ACP_REGISTRY_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(ACP_REGISTRY_PROVIDER);
 
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
+const urlAuthMessageGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+const truncateUrlAuthMessage = (message: string, maxLength: number): string => {
+  if (message.length <= maxLength) return message;
+  let end = 0;
+  for (const { index, segment } of urlAuthMessageGraphemes.segment(message)) {
+    if (index + segment.length > maxLength) break;
+    end = index + segment.length;
+  }
+  return message.slice(0, end);
+};
 
 export interface AcpRegistryAdapterOptions {
   readonly instanceId: Parameters<typeof makeAcpAdapter>[0]["instanceId"];
@@ -195,7 +207,10 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
   const registryAgentId = options.settings.source === "local" ? "" : options.settings.agentId;
   const startupKey =
     options.settings.source === "local" ? `local:${options.instanceId}` : registryAgentId;
-  const isDevin = registryAgentId === "devin";
+  const isDevin =
+    registryAgentId === "devin" ||
+    (options.settings.source === "local" &&
+      /^devin(\.exe|\.cmd)?$/i.test(options.settings.commandPath.split(/[\\/]/).pop() ?? ""));
   const isAntigravityCli =
     options.settings.source === "local" &&
     /^(?:agy|antigravity)(?:\.(?:exe|cmd|bat))?$/i.test(
@@ -244,6 +259,12 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
       /^(?:mistral-)?vibe(?:-acp)?(\.exe|\.cmd)?$/i.test(
         options.settings.commandPath.split(/[\\/]/).pop() ?? "",
       ));
+  const isKilo =
+    registryAgentId === "kilo" ||
+    (options.settings.source === "local" &&
+      /^kilo(?:code)?(\.exe|\.cmd)?$/i.test(
+        options.settings.commandPath.split(/[\\/]/).pop() ?? "",
+      ));
   const runtimeOptions = isClaude
     ? {
         ...options,
@@ -253,7 +274,17 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
             options.environment.CLAUDE_AGENT_ACP_EXPERIMENTAL_V2 ?? "1",
         },
       }
-    : options;
+    : isKilo
+      ? {
+          ...options,
+          // Kilo (7.8.32) reads its client at startup, before `kilo acp` sets it, so it offers
+          // its question tool over ACP, which never asks the client and hangs the turn.
+          environment: {
+            ...options.environment,
+            KILO_CLIENT: options.environment.KILO_CLIENT ?? "acp",
+          },
+        }
+      : options;
   const watchKimiPromptOutcome = isKimi
     ? yield* makeKimiPromptOutcomeWatch(options.environment.KIMI_CODE_HOME)
     : undefined;
@@ -326,6 +357,7 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
             "cognition.ai/subagentSupport": true,
             "cognition.ai/messageGrouping": true,
           },
+          compactSession: devinCompactSession,
           normalizeSessionUpdate: normalizeDevinSessionUpdate,
           normalizeToolCall: normalizeDevinToolCall,
           extractSubagentUpdate: extractDevinSubagentUpdate,
@@ -420,7 +452,7 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
             return runtimeCoordinator.requestUrlAuthentication(options.instanceId, {
               elicitationId: elicitationId.trim().slice(0, 256),
               url: normalizedUrl,
-              message: message.trim().slice(0, 1_024),
+              message: truncateUrlAuthMessage(message.trim(), 1_024),
             });
           },
           withRuntimeStartup: <A, E, R>(effect: Effect.Effect<A, E, R>) =>

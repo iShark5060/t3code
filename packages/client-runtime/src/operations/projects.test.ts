@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, SourceControlProviderKind } from "@t3tools/contracts";
 
 import {
   findExistingAddProject,
@@ -8,7 +8,9 @@ import {
   getCloneDirectoryLeafName,
   getCloneDirectoryName,
   getCloneDirectoryPath,
+  getDefaultCloneUrl,
   normalizePastedCloneUrl,
+  projectSubdirectory,
   resolveAddProjectEnvironment,
 } from "./projects.ts";
 import type { EnvironmentProject } from "../state/models.ts";
@@ -20,6 +22,23 @@ describe("add project shared logic", () => {
     );
     expect(normalizePastedCloneUrl("  pingdotgg/t3code  ")).toBe(
       "https://github.com/pingdotgg/t3code.git",
+    );
+  });
+
+  it("keeps a clone URL the user pasted into a provider lookup", () => {
+    const repository = {
+      provider: SourceControlProviderKind.make("forgejo"),
+      url: "https://forgejo.example.test/owner/repo.git",
+      sshUrl: "ssh://git@forgejo.example.test/owner/repo.git",
+    };
+    expect(
+      getDefaultCloneUrl(repository, " ssh://forgejo@forgejo.example.test:2222/owner/repo.git "),
+    ).toBe("ssh://forgejo@forgejo.example.test:2222/owner/repo.git");
+    expect(getDefaultCloneUrl(repository, "forgejo@forgejo.example.test:owner/repo.git")).toBe(
+      "forgejo@forgejo.example.test:owner/repo.git",
+    );
+    expect(getDefaultCloneUrl(repository, "owner/repo")).toBe(
+      "https://forgejo.example.test/owner/repo.git",
     );
   });
 
@@ -116,6 +135,9 @@ describe("add project shared logic", () => {
     expect(getCloneDirectoryName("../firmware#2.git")).toBe("firmware#2");
     expect(getCloneDirectoryName("C:\\src\\firmware#2.git")).toBe("firmware#2");
     expect(getCloneDirectoryName("github.com:owner/repo.git?ref=main")).toBe("repo");
+    expect(getCloneDirectoryName("demo::team/repo?v2.git")).toBe("repo?v2");
+    expect(getCloneDirectoryName("demo::team/spec#2026.git")).toBe("spec#2026");
+    expect(getCloneDirectoryName("demo::https://host.example/team/repo.git?ref=main")).toBe("repo");
   });
 
   it("lays clone folders out like ghq only when asked, and only when the URL is safe", () => {
@@ -193,11 +215,25 @@ describe("add project shared logic", () => {
         defaultModelSelection: null,
         scripts: [],
       },
+      {
+        environmentId: env,
+        id: ProjectId.make("unc-project"),
+        title: "Share",
+        workspaceRoot: "\\\\server\\share\\repo",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        repositoryIdentity: null,
+        defaultModelSelection: null,
+        scripts: [],
+      },
     ];
 
     expect(findExistingAddProject({ projects, environmentId: env, path: "/repo" })?.id).toBe(
       "project",
     );
+    expect(
+      findExistingAddProject({ projects, environmentId: env, path: "//server/share/repo" })?.id,
+    ).toBe("unc-project");
   });
 });
 
@@ -213,5 +249,22 @@ describe("resolveAddProjectEnvironment", () => {
     };
     expect(resolveAddProjectEnvironment([offline, connected], offline.environmentId)).toBeNull();
     expect(resolveAddProjectEnvironment([offline, connected], null)).toBe(connected);
+  });
+});
+
+describe("projectSubdirectory", () => {
+  it("finds a nested project's folder", () => {
+    expect(projectSubdirectory("/Users/me/repo/", "/Users/me/repo/apps/web")).toBe("apps/web");
+    expect(projectSubdirectory("/Users/me/repo", "/Users/me/repo")).toBe("");
+    expect(projectSubdirectory("/Users/me/repo", "/Users/me/repo-other/app")).toBe("");
+  });
+
+  it("matches Git's forward-slash Windows root against a backslash project folder, ignoring case", () => {
+    expect(projectSubdirectory("c:/users/me/Repo", "C:\\Users\\me\\repo\\Apps\\Web")).toBe(
+      "Apps/Web",
+    );
+    expect(projectSubdirectory("//server/share/repo", "\\\\server\\share\\repo\\pkg")).toBe("pkg");
+    expect(projectSubdirectory("C:/Users/me/repo", "C:\\Users\\me\\repo")).toBe("");
+    expect(projectSubdirectory("C:/Users/me/repo", "D:\\Users\\me\\repo\\app")).toBe("");
   });
 });

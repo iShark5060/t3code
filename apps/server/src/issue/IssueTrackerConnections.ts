@@ -65,6 +65,8 @@ const make = Effect.gen(function* () {
   // between a check and the write that relied on it.
   const accountLock = yield* Semaphore.make(1);
   const random = yield* SecureRandom.SecureRandom;
+  // Primary accounts have no DB row, so track disconnects to reject stale probes.
+  const primaryDisconnectEpochs = new Map<IssueTrackerKind, number>();
 
   const requireTracker = (
     tracker: IssueTrackerKind,
@@ -120,13 +122,19 @@ const make = Effect.gen(function* () {
     });
   });
 
-  /** The tracker's view of a stored credential; a refusal is status, not a failure. */
+  /**
+   * The tracker's view of a stored credential; a refusal is status, not a failure, and a probe
+   * that fails for any other reason leaves the credential unverified, not refused.
+   */
   const status = (
     api: StandaloneIssueTrackerApi,
     accountId: IssueTrackerAccountId | null,
     credential: IssueTrackerCredential,
   ) =>
-    api.probeCredential(credential).pipe(
+    Effect.suspend(() => api.probeCredential(credential)).pipe(
+      // A first connection after idle can time out with a valid credential; ask once more
+      // before a transport failure is shown as a rejected one.
+      Effect.retry({ times: 1, while: (error) => error.reason === "failed" }),
       Effect.map((probe): IssueTrackerConnection => ({
         ...api.standalone,
         ...accountFields(accountId),
@@ -143,6 +151,7 @@ const make = Effect.gen(function* () {
           ...accountFields(accountId),
           connected: true,
           account: null,
+          ...(error.reason === "unauthenticated" ? {} : { unverified: true }),
           detail: IssueService.trackerDetail(error),
           scopes: [],
           fields: credential.fields,
@@ -205,13 +214,23 @@ const make = Effect.gen(function* () {
     api: StandaloneIssueTrackerApi,
     accountId: IssueTrackerAccountId | null,
   ) {
+    const secretName = issueTrackerSecretName(api.kind, accountId);
+    const previous = yield* secrets.get(secretName).pipe(Effect.catch(() => Effect.succeedNone));
     yield* secrets
-      .remove(issueTrackerSecretName(api.kind, accountId))
+      .remove(secretName)
       .pipe(Effect.mapError(secretFailure(api.kind, "The credential could not be removed.")));
     // Bindings to an account nobody is signed into would only produce errors in every listing.
-    yield* bindings
-      .removeAccount({ tracker: api.kind, accountId })
-      .pipe(Effect.mapError(secretFailure(api.kind, "The project bindings could not be cleared.")));
+    yield* bindings.removeAccount({ tracker: api.kind, accountId }).pipe(
+      Effect.tapError(() =>
+        Option.isSome(previous)
+          ? Effect.ignore(secrets.set(secretName, previous.value))
+          : Effect.void,
+      ),
+      Effect.mapError(secretFailure(api.kind, "The project bindings could not be cleared.")),
+    );
+    if (accountId === null) {
+      primaryDisconnectEpochs.set(api.kind, (primaryDisconnectEpochs.get(api.kind) ?? 0) + 1);
+    }
     return disconnected(api, accountId);
   });
 
@@ -273,6 +292,10 @@ const make = Effect.gen(function* () {
       token,
       fields: Object.fromEntries(wanted.map((field) => [field.key, input.fields![field.key]!])),
     };
+    const disconnectEpoch =
+      input.accountId === undefined && !addAccount
+        ? (primaryDisconnectEpochs.get(api.kind) ?? 0)
+        : undefined;
     // The tracker is asked before the lock, so a slow probe never holds up other settings.
     const probed = yield* api.probeCredential(credential).pipe(
       Effect.mapError(
@@ -296,6 +319,16 @@ const make = Effect.gen(function* () {
                 ),
             )
           : yield* requireAccount(api.kind, input.accountId);
+        if (
+          disconnectEpoch !== undefined &&
+          (primaryDisconnectEpochs.get(api.kind) ?? 0) !== disconnectEpoch
+        ) {
+          return yield* new IssueTrackerConnectionError({
+            tracker: input.tracker,
+            reason: "failed",
+            detail: "This account was disconnected while checking the credential.",
+          });
+        }
         if (yield* heldElsewhere(api, accountId, credential)) {
           return yield* new IssueTrackerConnectionError({
             tracker: input.tracker,

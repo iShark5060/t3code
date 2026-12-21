@@ -477,6 +477,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         if (trigger.kind !== "schedule") continue;
         const id = stateId(definition, trigger);
         const due = yield* store.triggerNext(id);
+        let intervalDueAt: DateTime.DateTime | undefined;
         if (due !== undefined) {
           const dueAt = DateTime.makeUnsafe(due);
           if (DateTime.isLessThan(now, dueAt)) continue;
@@ -505,8 +506,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             // Not moved past a time it has not started: the next sweep tries that one again.
             if (!started) continue;
           }
+          if (!missed) intervalDueAt = dueAt;
         }
-        const next = nextScheduledRunAt(trigger.schedule, now);
+        const next = nextScheduledRunAt(trigger.schedule, now, intervalDueAt);
         if (next === null) continue;
         const nextAt = DateTime.toDateUtc(next);
         if (Number.isNaN(nextAt.getTime())) {
@@ -882,14 +884,21 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     }
     if (Option.isNone(result) || result.value._tag !== "Suspended") return;
     if (result.value.failed !== true) return;
-    if (resuming.has(row.run_id) || (yield* store.placesReturning(row.run_id))) return;
+    if (resuming.has(row.run_id) || (yield* store.placesPending(row.run_id))) return;
     const cause = result.value.cause;
     // Held as it was: a run that waited for a person still does.
-    yield* store.runPaused(
+    const paused = yield* store.runPaused(
       row.run_id,
       cause === undefined ? "A step failed." : text(Cause.squash(cause)),
+      undefined,
+      {
+        pauses: Number(row.pauses),
+        updatedAt: row.updated_at,
+        held: Number(row.held),
+        status: row.status,
+      },
     );
-    yield* placesFreed;
+    if (paused) yield* placesFreed;
   });
 
   // A cancelled run's body is gone, so its `onEnd` runs here, outside the engine. The sweep asks
@@ -1544,7 +1553,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       if (filter.before !== undefined && !(yield* store.runExists(filter.before))) {
         return yield* Effect.die(new Error(`runs' \`before\` names no run: ${filter.before}.`));
       }
-      return (yield* store.runsWhere({ ...filter, omitResult: true })).map((row) => ({
+      // Skips are left out unless asked for, before the limit, so they cannot push out the rest.
+      const where = filter.status === undefined ? { ...filter, skippedTopLevel: false } : filter;
+      return (yield* store.runsWhere({ ...where, omitResult: true })).map((row) => ({
         id: row.run_id,
         workflow: row.workflow,
         key: row.idempotency_key,
@@ -1576,15 +1587,22 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     resume,
     cancel,
     withdraw,
-    get: Effect.fn("Workflows.get")(function* (runId) {
+    get: Effect.fn("Workflows.get")(function* (runId, includeParent) {
       const row = yield* requireRun(runId);
       const steps = yield* store.steps(runId);
       const children = yield* store.children(runId, "all", "preview");
+      const parent =
+        includeParent !== true
+          ? undefined
+          : row.parent_run_id === null
+            ? null
+            : yield* store.finishedRunLink(row.parent_run_id);
       return {
         run: toRun(row),
         references: yield* store.references(runId),
         questions: yield* questionsOf(yield* store.requestsOf([runId])),
         ...(children.length === 0 ? {} : { children: children.map(toRun) }),
+        ...(parent === undefined ? {} : { parent }),
         steps: steps.map((step) => ({
           name: step.name,
           kind: step.kind,

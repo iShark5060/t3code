@@ -75,6 +75,12 @@ const decodeFailure = Schema.decodeUnknownOption(
   ),
 );
 
+const peerToolRefusals = new WeakSet<OrchestratorMcpFailure>();
+
+/** Whether `failure` came from a peer tool handler's `isError` response rather than link, auth, or transport layers. */
+export const isPeerToolRefusal = (failure: OrchestratorMcpFailure): boolean =>
+  peerToolRefusals.has(failure);
+
 const NOTHING_SENT =
   "The call did not run there. Retry once in a moment; if it fails again, tell the user instead of retrying.";
 const OUTCOME_UNKNOWN =
@@ -109,6 +115,11 @@ export const transportFailure = {
       message: `The linked environment's address answered HTTP ${status} instead of T3 Code. That is usually a tunnel or proxy in front of it reporting that T3 Code there is down, restarting, or took too long. ${toolRequestSent ? OUTCOME_UNKNOWN : NOTHING_SENT}`,
     }),
 };
+
+/** A failure after the tool request left: the call may have run there. */
+const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
+export const outcomeUnknown = (error: unknown) =>
+  isOrchestratorMcpFailure(error) && error.message.endsWith(OUTCOME_UNKNOWN);
 
 /** The handshake's own transport failure, kept apart from one after the tool request left. */
 class PeerSessionNotStarted extends Schema.TaggedError<PeerSessionNotStarted>()(
@@ -335,7 +346,7 @@ const make = Effect.gen(function* () {
             // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field; the peer's malformed answer is not relayed to the agent
             new OrchestratorMcpFailure({
               code: "orchestration_error",
-              message: "The linked environment answered in an unexpected shape.",
+              message: `The linked environment answered in an unexpected shape. ${OUTCOME_UNKNOWN}`,
             }),
         ),
       );
@@ -347,23 +358,26 @@ const make = Effect.gen(function* () {
       if (body.result === undefined) {
         return yield* new OrchestratorMcpFailure({
           code: "orchestration_error",
-          message: "The linked environment returned no result.",
+          message: `The linked environment returned no result. ${OUTCOME_UNKNOWN}`,
         });
       }
       const text = body.result.content.map((part) => part.text ?? "").join("");
       if (body.result.isError === true) {
         // A refusal keeps the peer's own code, so the agent sees why it was refused.
         const refused = decodeFailure(text);
+        if (refused._tag === "Some") {
+          const failure = new OrchestratorMcpFailure({
+            code: refused.value.code,
+            message: refused.value.message,
+          });
+          peerToolRefusals.add(failure);
+          return Result.fail(failure);
+        }
         return Result.fail(
-          refused._tag === "Some"
-            ? new OrchestratorMcpFailure({
-                code: refused.value.code,
-                message: refused.value.message,
-              })
-            : new OrchestratorMcpFailure({
-                code: "orchestration_error",
-                message: text || "The linked environment refused the call.",
-              }),
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: text || "The linked environment refused the call.",
+          }),
         );
       }
       const success = Schema.fromJsonString(input.success);
@@ -374,8 +388,7 @@ const make = Effect.gen(function* () {
             // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field; the peer's malformed answer is not relayed to the agent
             new OrchestratorMcpFailure({
               code: "orchestration_error",
-              message:
-                "The linked environment's answer did not match this version. Update both environments.",
+              message: `The linked environment's answer did not match this version. Update both environments. ${OUTCOME_UNKNOWN}`,
             }),
         ),
       );

@@ -18,6 +18,7 @@ import {
   type ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -48,6 +49,7 @@ import * as TaskFolders from "../../workspace/TaskFolders.ts";
 import { projectFolders } from "../../workspace/WorkspaceFolders.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
+import * as PeerMcpClient from "../PeerMcpClient.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 import * as HandoffScratch from "./HandoffScratch.ts";
 
@@ -124,8 +126,10 @@ export class ThreadHandoff extends Context.Service<
   }
 >()("t3/peer/handoff/ThreadHandoff") {}
 
-const STILL_FENCED =
-  "This thread arrived over a limited link. Its user here makes it a normal thread before it can move on.";
+const stillFenced = (threadId: ThreadId) =>
+  isMovedThreadId(threadId)
+    ? "This thread arrived over a limited link. Its user here makes it a normal thread before it can move on."
+    : "This thread was started over a limited link, so it cannot move to another machine.";
 
 const SUBAGENTS_STILL_WORK =
   "Background subagents are still working in this thread. Move it once they finish, or stop them and move it: it brings their reports and, where it can, the files they changed so far.";
@@ -151,6 +155,9 @@ const refusesArgument = (failure: OrchestratorMcpFailure, name: string) =>
     .exec(failure.message)?.[1]
     ?.split(", ")
     .includes(`"${name}"`) === true;
+
+// Older peers returned invalid_request for conflicts that prove the thread already landed.
+const ALREADY_IMPORTED_REFUSAL = /^This handoff was already imported /;
 
 const fromRemote = (cause: OrchestratorMcpFailure) =>
   new ThreadHandoffError({
@@ -393,6 +400,34 @@ const make = Effect.gen(function* () {
     return yield* new ThreadHandoffError({ reason: "project_required", message: match.reason });
   });
 
+  /**
+   * Refuses before anything is packed or sent when the branch there would refuse the move.
+   * Applying it there checks again; a machine too old to answer is not asked.
+   */
+  const checkRemoteBranch = Effect.fn("ThreadHandoff.checkRemoteBranch")(function* (
+    scope: McpInvocationContext.McpThreadInvocationScope,
+    environmentId: EnvironmentId,
+    projectId: ProjectId,
+    cwd: string,
+  ) {
+    const head = yield* git.head(cwd);
+    if (head === null) return;
+    const there = yield* forwarding
+      .call(scope, ProjectToolkit.tools.t3_handoff_branch_check, environmentId, {
+        projectId,
+        branch: head.branch,
+      })
+      .pipe(Effect.option);
+    if (Option.isNone(there)) return;
+    yield* git
+      .checkBranch({ cwd, ...head, there: there.value })
+      .pipe(
+        Effect.mapError(
+          (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
+        ),
+      );
+  });
+
   /** The thread's subagents, newest last, each with the thread it ran in. */
   const subagentsOf = Effect.fn("ThreadHandoff.subagentsOf")(function* (threadId: ThreadId) {
     const { subagents } = yield* threads
@@ -524,7 +559,10 @@ const make = Effect.gen(function* () {
                   continue;
                 const imported = {
                   role: message.role === "user" ? ("user" as const) : ("assistant" as const),
-                  text: message.text.slice(0, 200_000),
+                  text: message.text.slice(
+                    0,
+                    splitsSurrogatePair(message.text, 200_000) ? 199_999 : 200_000,
+                  ),
                   createdAt: DateTime.formatIso(message.createdAt),
                 };
                 bytes += Buffer.byteLength(JSON.stringify(imported)) + 1;
@@ -815,12 +853,22 @@ const make = Effect.gen(function* () {
       }
       const reply = yield* Effect.result(importThere);
       if (reply._tag === "Success") return reply.success;
-      if (reply.failure.code !== "orchestration_error") {
-        // A retried import returns the thread an earlier one created, so a refusal means none landed.
+      const isAlreadyImported = ALREADY_IMPORTED_REFUSAL.test(reply.failure.message);
+      const provesNotImported =
+        !isAlreadyImported &&
+        (handoff.confirmingImport === true
+          ? PeerMcpClient.isPeerToolRefusal(reply.failure) &&
+            reply.failure.code === "invalid_request"
+          : reply.failure.code !== "orchestration_error");
+      if (provesNotImported) {
+        // On a confirming retry, only an invalid_request from the peer's import handler proves none landed.
         uncertain = false;
         return yield* fromRemote(reply.failure);
       }
       uncertain = true;
+      if (reply.failure.code !== "orchestration_error") {
+        return yield* fromRemote(reply.failure);
+      }
       return yield* importThere.pipe(Effect.mapError(() => fromRemote(reply.failure)));
     }).pipe(Effect.scoped, Effect.result);
     if (result._tag === "Failure") {
@@ -937,11 +985,18 @@ const make = Effect.gen(function* () {
                   "This thread's folder is not a Git repository with a commit, so it cannot move.",
               };
             }
+            const scope = scopeFor(records.thread);
             return yield* inspectRemoteProject(
-              scopeFor(records.thread),
+              scope,
               link.environmentId,
               records.thread.projectId,
             ).pipe(
+              // A branch there that would refuse the move disables it before anyone accepts.
+              Effect.tap((match) =>
+                match.projectId === null || cwd === undefined
+                  ? Effect.void
+                  : checkRemoteBranch(scope, link.environmentId, match.projectId, cwd),
+              ),
               Effect.map((match) => ({ ...destination, ...match })),
               Effect.catch((error) =>
                 Effect.succeed({ ...destination, projectId: null, reason: error.message }),
@@ -1038,7 +1093,10 @@ const make = Effect.gen(function* () {
       }
       // Moving on over a broader link would shed the limit this thread arrived with.
       if (thread.linkOrigin !== undefined && linkOriginIsFenced(thread.linkOrigin)) {
-        return yield* new ThreadHandoffError({ reason: "refused", message: STILL_FENCED });
+        return yield* new ThreadHandoffError({
+          reason: "refused",
+          message: stillFenced(thread.id),
+        });
       }
       const current = thread.handoff?.state ?? null;
       if (current === "pending" || current === "departing" || current === "departed") {
@@ -1106,7 +1164,10 @@ const make = Effect.gen(function* () {
       }
       // Moving on over a broader link would shed the limit this thread arrived with.
       if (thread.linkOrigin !== undefined && linkOriginIsFenced(thread.linkOrigin)) {
-        return yield* new ThreadHandoffError({ reason: "refused", message: STILL_FENCED });
+        return yield* new ThreadHandoffError({
+          reason: "refused",
+          message: stillFenced(thread.id),
+        });
       }
       const current = thread.handoff?.state ?? null;
       if (current === "pending" || current === "departing" || current === "departed") {
@@ -1145,7 +1206,31 @@ const make = Effect.gen(function* () {
         thread,
         projectHint,
       );
+      const cwd =
+        thread.worktreePath ??
+        (yield* projects.getById(thread.projectId).pipe(
+          Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot),
+          Effect.orElseSucceed(() => undefined),
+        ));
       const handoffId = (yield* random.uuidV4()).replaceAll("-", "");
+      if (cwd !== undefined && projectId !== undefined) {
+        yield* checkRemoteBranch(scopeFor(thread), input.environmentId, projectId, cwd).pipe(
+          Effect.tapError((error) =>
+            setHandoff(
+              input.threadId,
+              current,
+              {
+                state: "failed",
+                handoffId,
+                environmentId: input.environmentId,
+                label: link.label,
+                lastError: error.message,
+              },
+              "failed",
+            ),
+          ),
+        );
+      }
       const busy = records.runs.some((run) =>
         ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES.some((status) => status === run.status),
       );
@@ -1339,10 +1424,12 @@ const make = Effect.gen(function* () {
         yield* ended.pipe(
           Stream.filter(
             (event) =>
-              event.type === "run.updated" &&
-              ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
-                event.payload.status,
-              ),
+              (event.type === "run.updated" &&
+                ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
+                  event.payload.status,
+                )) ||
+              // The sweep above skips archived threads, so their moves resume once unarchived.
+              event.type === "thread.unarchived",
           ),
           Stream.map((event) => event.threadId),
           Stream.merge(

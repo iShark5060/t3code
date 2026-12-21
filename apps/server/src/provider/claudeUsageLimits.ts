@@ -94,7 +94,7 @@ function readSpendPercent(rateLimits: NonNullable<SDKControlGetUsageResponse["ra
   }
 
   const extra = rateLimits.extra_usage;
-  if (extra?.is_enabled !== true) return undefined;
+  if (extra?.is_enabled !== true || extra.monthly_limit === 0) return undefined;
   const percent = percentFromAmounts(extra.used_credits, extra.monthly_limit) ?? extra.utilization;
   return typeof percent === "number" && Number.isFinite(percent) && percent >= 0
     ? clampPercent(percent)
@@ -134,6 +134,18 @@ function isoFromString(value: string | null | undefined): string | undefined {
   return Option.isSome(dt) ? DateTime.formatIso(dt.value) : undefined;
 }
 
+// get_usage omits the spend reset; Anthropic documents it as 00:00 UTC on the 1st of each month.
+function calendarMonthWindow(checkedAt: string) {
+  const at = DateTime.make(checkedAt);
+  if (Option.isNone(at)) return {};
+  const start = DateTime.startOf(at.value, "month");
+  const end = DateTime.add(start, { months: 1 });
+  return {
+    resetsAt: DateTime.formatIso(end),
+    windowDurationMins: (DateTime.toEpochMillis(end) - DateTime.toEpochMillis(start)) / 60_000,
+  };
+}
+
 function makeWindow(
   id: keyof typeof WINDOWS & string,
   usedPercent: number,
@@ -149,45 +161,131 @@ function makeWindow(
 }
 
 /** Stream utilization is 0-1. Drop unnamed overage buckets until probed to avoid unreconcilable rows. */
-export function claudeRateLimitEventToUpdate(
-  info: SDKRateLimitInfo,
+function streamedWindow(
+  type: string,
+  utilization: number,
+  resetsAtSeconds: number | undefined,
   names: ClaudeScopedLimitNames,
-): ProviderUsageLimitsUpdate | undefined {
-  const type: string | undefined = info.rateLimitType;
-  if (!type || typeof info.utilization !== "number") {
-    return undefined;
-  }
-  const usedPercent = info.utilization * 100;
-  const resetsAt = isoFromEpochSeconds(info.resetsAt);
-  if (type in WINDOWS) {
-    return { windows: [makeWindow(type, usedPercent, resetsAt)] };
-  }
+): ServerProviderUsageWindow | undefined {
+  const usedPercent = utilization * 100;
+  const resetsAt = isoFromEpochSeconds(resetsAtSeconds);
+  if (type in WINDOWS) return makeWindow(type, usedPercent, resetsAt);
   if (type === OVERAGE_INCLUDED_EVENT_TYPE && names.overageIncluded) {
-    return { windows: [scopedWindow(names.overageIncluded, usedPercent, resetsAt)] };
+    return scopedWindow(names.overageIncluded, usedPercent, resetsAt);
   }
   return undefined;
 }
 
+// `unifiedWindows` is an `@internal` CLI field the SDK does not type. It is the
+// only reading a setup-token session gets, since top-level `utilization` is
+// usually absent there.
+const decodeUnifiedWindow = Schema.decodeUnknownOption(
+  Schema.Struct({ utilization: Schema.Finite, resetsAt: Schema.optional(Schema.Number) }),
+);
+
+export function claudeRateLimitEventToUpdate(
+  info: SDKRateLimitInfo,
+  names: ClaudeScopedLimitNames,
+): ProviderUsageLimitsUpdate | undefined {
+  const windows = new Map<string, ServerProviderUsageWindow>();
+  const unified = (info as { readonly unifiedWindows?: unknown }).unifiedWindows;
+  if (typeof unified === "object" && unified !== null) {
+    for (const [type, raw] of Object.entries(unified)) {
+      const window = Option.getOrUndefined(decodeUnifiedWindow(raw));
+      const mapped = window && streamedWindow(type, window.utilization, window.resetsAt, names);
+      if (mapped) windows.set(mapped.id, mapped);
+    }
+  }
+  // The CLI drops a window from this snapshot once its reset passes, so a
+  // complete snapshot can lack the weekly window right after the week resets.
+  const complete = windows.size > 0;
+  // The CLI can skip refreshing its per-window snapshot for a response, so the
+  // event's own window is the newer reading.
+  if (info.rateLimitType && typeof info.utilization === "number") {
+    const mapped = streamedWindow(info.rateLimitType, info.utilization, info.resetsAt, names);
+    if (mapped) windows.set(mapped.id, mapped);
+  }
+  if (windows.size === 0) return undefined;
+  return { windows: [...windows.values()], ...(complete ? { clearsProbeFailure: true } : {}) };
+}
+
+// `claude setup-token` credentials cannot read limits through `get_usage`, but
+// their turns stream them.
+const SETUP_TOKEN_SOURCES = new Set([
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+]);
+
+/**
+ * get_usage returns a `seven_day` window that never counts for Enterprise premium seats.
+ * A real weekly window also counts session usage.
+ */
+function isUncountedWeeklyWindow(
+  rateLimits: NonNullable<SDKControlGetUsageResponse["rate_limits"]>,
+): boolean {
+  const session = rateLimits.five_hour;
+  const weekly = rateLimits.seven_day;
+  if (!session || !weekly || weekly.utilization !== 0) return false;
+  if (typeof session.utilization !== "number" || session.utilization <= 0) return false;
+  const sessionReset = session.resets_at ? DateTime.make(session.resets_at) : Option.none();
+  const weekReset = weekly.resets_at ? DateTime.make(weekly.resets_at) : Option.none();
+  if (Option.isNone(sessionReset) || Option.isNone(weekReset)) return false;
+  const sessionStart = DateTime.toEpochMillis(sessionReset.value) - SESSION_MINS * 60_000;
+  const weekStart = DateTime.toEpochMillis(weekReset.value) - WEEK_MINS * 60_000;
+  return weekStart <= sessionStart;
+}
+
 /** get_usage percentages are already 0-100. */
 export function claudeUsageResponseToLimits(input: {
-  readonly response: Pick<SDKControlGetUsageResponse, "rate_limits_available" | "rate_limits">;
+  readonly response: Pick<SDKControlGetUsageResponse, "rate_limits_available" | "rate_limits"> &
+    Partial<Pick<SDKControlGetUsageResponse, "subscription_type">>;
   readonly checkedAt: string;
+  readonly tokenSource?: string | undefined;
 }): { readonly limits: ServerProviderUsageLimits; readonly names: ClaudeScopedLimitNames } {
   const { response, checkedAt } = input;
-  if (!response.rate_limits_available || !response.rate_limits) {
+  if (!response.rate_limits_available && response.subscription_type) {
+    // The CLI withholds limits from subscription tokens that lack the `user:profile` scope.
     return {
       limits: makeUnavailableUsageLimits({
         checkedAt,
-        reason: response.rate_limits_available ? "probeFailed" : "unsupported",
+        reason: "probeFailed",
+        message:
+          "Claude Code's sign-in can't read plan limits. Run `claude auth login` on the machine running T3 Code, using the Claude config directory from T3 Code's Claude provider settings if one is set, to sign in again.",
+      }),
+      names: { overageIncluded: undefined },
+    };
+  }
+  if (!response.rate_limits_available || !response.rate_limits) {
+    const setupToken =
+      !response.rate_limits_available && SETUP_TOKEN_SOURCES.has(input.tokenSource ?? "");
+    return {
+      limits: makeUnavailableUsageLimits({
+        checkedAt,
+        reason: response.rate_limits_available || setupToken ? "probeFailed" : "unsupported",
+        ...(setupToken ? { message: "Limits appear after this account's next turn." } : {}),
       }),
       names: { overageIncluded: undefined },
     };
   }
   const windows: ServerProviderUsageWindow[] = [];
+  const skipWeekly = isUncountedWeeklyWindow(response.rate_limits);
   for (const id of Object.keys(WINDOWS)) {
     const window = response.rate_limits[id as "five_hour" | "seven_day"];
     if (!window || typeof window.utilization !== "number") continue;
+    if (id === "seven_day" && skipWeekly) continue;
     windows.push(makeWindow(id, window.utilization, isoFromString(window.resets_at)));
+  }
+  // An unstarted session has no clock; while the weekly limit is spent, it opens at the weekly reset.
+  const session = windows.find((window) => window.id === "five_hour");
+  const weekly = windows.find((window) => window.id === "seven_day");
+  if (
+    session &&
+    session.usedPercent === 0 &&
+    !session.resetsAt &&
+    weekly?.resetsAt &&
+    weekly.usedPercent >= 100
+  ) {
+    windows[windows.indexOf(session)] = { ...session, resetsAt: weekly.resetsAt };
   }
   // The CLI's overage allowlist currently has one model; events refer to its first entry.
   let overageIncluded: string | undefined;
@@ -206,12 +304,15 @@ export function claudeUsageResponseToLimits(input: {
       kind: "monthly",
       label: "Monthly spend",
       usedPercent: spendPercent,
+      ...calendarMonthWindow(checkedAt),
     });
   }
   return {
     limits: {
       ...makeUsageLimits({ checkedAt, windows }),
-      ...(extra?.is_enabled && extra.monthly_limit === 0 ? { zeroSpendCap: true } : {}),
+      ...(spendPercent === undefined && extra?.is_enabled && extra.monthly_limit === 0
+        ? { zeroSpendCap: true }
+        : {}),
     },
     names: { overageIncluded },
   };

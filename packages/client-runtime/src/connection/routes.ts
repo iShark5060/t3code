@@ -175,7 +175,10 @@ export function isDirectUploadConnection(
   const tag = connection?.target._tag;
   if (tag !== "PrimaryConnectionTarget" && tag !== "BearerConnectionTarget") return false;
   try {
-    const kind = directAddressKind(new URL(connection!.httpBaseUrl).hostname, tailscalePeer);
+    const hostname = new URL(connection!.httpBaseUrl).hostname;
+    // Browsers resolve every `.localhost` name to loopback (RFC 6761).
+    if (hostname.endsWith(".localhost")) return true;
+    const kind = directAddressKind(hostname, tailscalePeer);
     return kind === "loopback" || kind === "tailnet" || kind === "vpn";
   } catch {
     return false;
@@ -202,16 +205,25 @@ const ROUTE_KIND_RANK: Record<ConnectionRouteKind, number> = {
   relay: 5,
 };
 
+function connectionRouteRank(route: ConnectionRoute): number {
+  const kind = connectionRouteKind(route);
+  const rank = ROUTE_KIND_RANK[kind];
+  return kind === "tailnet" && routeHttpBaseUrl(route)?.startsWith("https:") ? rank - 0.5 : rank;
+}
+
 export function insertRoute(
   routes: ReadonlyArray<ConnectionRoute>,
   route: ConnectionRoute,
   { aheadOfSameKind = false }: { readonly aheadOfSameKind?: boolean } = {},
 ): ReadonlyArray<ConnectionRoute> {
   const kind = connectionRouteKind(route);
-  const rank = ROUTE_KIND_RANK[kind];
+  const rank = aheadOfSameKind ? ROUTE_KIND_RANK[kind] : connectionRouteRank(route);
   const index = routes.findIndex((existing) => {
     const existingKind = connectionRouteKind(existing);
-    return ROUTE_KIND_RANK[existingKind] > rank || (aheadOfSameKind && existingKind === kind);
+    const existingRank = aheadOfSameKind
+      ? ROUTE_KIND_RANK[existingKind]
+      : connectionRouteRank(existing);
+    return existingRank > rank || (aheadOfSameKind && existingKind === kind);
   });
   return index === -1
     ? [...routes, route]
@@ -358,6 +370,9 @@ export function mergeLearnedRoutes(input: {
     }
     if (url === null || !reported.has(normalized(url)) || known.has(normalized(url))) return [];
     if (sendsTokenInClear(saved, route, tailscaleOrigins.has(normalized(url)))) return [];
+    // Older re-pairs left routes borrowing a token no saved route holds; learn them again below.
+    const credentialId = credentialConnectionId(connectionRouteId(route.target));
+    if (!saved.some((other) => connectionRouteId(other.target) === credentialId)) return [];
     known.add(normalized(url));
     return [withNetwork(route, tailscaleOrigins.has(normalized(url)))];
   });
@@ -400,10 +415,11 @@ export function mergeLearnedRoutes(input: {
   }
   const signature = (routes: ReadonlyArray<ConnectionRoute>) =>
     routes
-      .map(
-        (route) =>
-          `${connectionRouteId(route.target)} ${routeHttpBaseUrl(route) ?? ""} ${connectionRouteKind(route)}`,
-      )
+      .map((route) => {
+        const profile = Option.getOrNull(route.profile);
+        const network = profile?._tag === "BearerConnectionProfile" ? (profile.network ?? "") : "";
+        return `${connectionRouteId(route.target)} ${routeHttpBaseUrl(route) ?? ""} ${connectionRouteKind(route)} ${network}`;
+      })
       .join("\n");
   return signature(saved) === signature(next) ? null : next;
 }
@@ -419,8 +435,7 @@ function tokenAllowsPlainHttp(
   return (
     credentialRoute !== undefined &&
     routeHttpBaseUrl(credentialRoute)?.startsWith("http:") === true &&
-    (connectionRouteKind(credentialRoute) === "lan" ||
-      connectionRouteKind(credentialRoute) === "public")
+    ["lan", "vpn", "public"].includes(connectionRouteKind(credentialRoute))
   );
 }
 

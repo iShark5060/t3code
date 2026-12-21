@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- fake systemd binaries live in a temp dir.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -42,10 +43,18 @@ const withFakeSystemd = <A, E>(
     oomPolicy = true,
     leftovers = false,
     liveOwner = false,
+    mountInfo = "",
+    beforeStart,
   }: {
     readonly oomPolicy?: boolean;
     readonly leftovers?: boolean;
     readonly liveOwner?: boolean;
+    readonly mountInfo?: string;
+    readonly beforeStart?: (input: {
+      readonly units: Map<string, FakeUnit>;
+      readonly cgroupRoot: string;
+      readonly stateDir: string;
+    }) => void;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -93,6 +102,7 @@ const withFakeSystemd = <A, E>(
     if (leftovers) {
       units.set(ownedAgentSlice(stateDir), { activeState: "active", result: "success" });
     }
+    beforeStart?.({ units, cgroupRoot, stateDir });
     const scope = yield* make.pipe(
       Effect.provideService(ProviderProcesses.ProviderProcesses, { hasOtherLiveOwner: liveOwner }),
       Effect.provideService(ProcessRunner.ProcessRunner, runner),
@@ -107,7 +117,9 @@ const withFakeSystemd = <A, E>(
         readFileString: (path, encoding) =>
           path === "/proc/meminfo"
             ? Effect.sync(() => `MemTotal:       16384 kB\nSwapTotal:      ${memory.swapKb} kB\n`)
-            : fileSystem.readFileString(path.replace("/sys/fs/cgroup", cgroupRoot), encoding),
+            : path === "/proc/self/mountinfo"
+              ? Effect.succeed(mountInfo)
+              : fileSystem.readFileString(path.replace("/sys/fs/cgroup", cgroupRoot), encoding),
         readDirectory: (path, options) =>
           fileSystem.readDirectory(path.replace("/sys/fs/cgroup", cgroupRoot), options),
         writeFileString: (path, data, options) =>
@@ -304,6 +316,97 @@ describe("AgentScope service", () => {
     ),
   );
 
+  // A VM image's limit on user.slice, or a container's at its cgroup namespace root.
+  it.effect.each(["user.slice", ""])(
+    "treats swap a parent cgroup forbids as no swap (memory.swap.max 0 at /%s)",
+    (forbidding) =>
+      withFakeSystemd(({ scope, calls, units, cgroupRoot, memory }) =>
+        Effect.gen(function* () {
+          memory.total = 16 * GiB;
+          memory.swapKb = 2 * 1024 ** 2;
+          const slice =
+            "/user.slice/user-1.slice/user@1.service/app.slice/app-t3code.slice/app-t3code-agents.slice";
+          NodeFS.mkdirSync(NodePath.join(cgroupRoot, slice), { recursive: true });
+          NodeFS.writeFileSync(NodePath.join(cgroupRoot, slice, "memory.swap.max"), "max\n");
+          NodeFS.writeFileSync(NodePath.join(cgroupRoot, forbidding, "memory.swap.max"), "0\n");
+          units.set("app-t3code-agents.slice", {
+            activeState: "active",
+            result: "success",
+            controlGroup: slice,
+          });
+          yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+          const memoryLimits = calls
+            .filter(
+              ([, verb, , unit]) => verb === "set-property" && unit === "app-t3code-agents.slice",
+            )
+            .map((args) => args.slice(4));
+          expect(memoryLimits.at(-1)).toEqual(["MemoryHigh=infinity", `MemoryMax=${12 * GiB}`]);
+        }),
+      ),
+  );
+
+  it.effect("Force stop kills only a thread's own tool processes in its agent's scope", () =>
+    withFakeSystemd(({ scope, units, cgroupRoot, stateDir }) =>
+      Effect.gen(function* () {
+        const tool = (session: string) =>
+          NodeChildProcess.spawn("sleep", ["30"], {
+            env: { ...process.env, OPENCODE_SESSION_ID: session },
+          });
+        // Two agent processes whose session ids collide, each with its own scope.
+        const mine = tool("ses_same");
+        const sibling = tool("ses_other");
+        const elsewhere = tool("ses_same");
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            for (const child of [mine, sibling, elsewhere]) child.kill("SIGKILL");
+          }),
+        );
+        units.set("app-t3code-agents.slice", {
+          activeState: "active",
+          result: "success",
+          controlGroup: "/agents",
+        });
+        const scopePath = (unit: string, pids: ReadonlyArray<number | undefined>) => {
+          const directory = NodePath.join(cgroupRoot, "agents", ownedAgentSlice(stateDir), unit);
+          NodeFS.mkdirSync(directory, { recursive: true });
+          NodeFS.writeFileSync(
+            NodePath.join(directory, "cgroup.procs"),
+            `${process.pid}\n${pids.join("\n")}\n`,
+          );
+          return `/agents/${ownedAgentSlice(stateDir)}/${unit}`;
+        };
+        const first = scopePath("t3code-opencode-0123abcd.scope", [mine.pid, sibling.pid]);
+        const second = scopePath("t3code-opencode-4567cdef.scope", [elsewhere.pid]);
+        yield* scope.attribute({
+          unit: () => "t3code-opencode-0123abcd.scope",
+          variable: "OPENCODE_SESSION_ID",
+          threadOf: (session) =>
+            session === "ses_same" ? "a" : session === "ses_other" ? "b" : undefined,
+        });
+        yield* scope.attribute({
+          unit: () => "t3code-opencode-4567cdef.scope",
+          variable: "OPENCODE_SESSION_ID",
+          threadOf: (session) => (session === "ses_same" ? "c" : undefined),
+        });
+        expect(yield* scope.threadProcesses(first)).toEqual([
+          { pid: mine.pid, threadId: "a" },
+          { pid: sibling.pid, threadId: "b" },
+        ]);
+        expect(yield* scope.threadProcesses(second)).toEqual([
+          { pid: elsewhere.pid, threadId: "c" },
+        ]);
+
+        const exited = new Promise((resolve) => mine.once("exit", (_, signal) => resolve(signal)));
+        expect(yield* scope.kill("a")).toBe(true);
+        expect(yield* Effect.promise(() => exited)).toBe("SIGKILL");
+        for (const survivor of [sibling, elsewhere]) {
+          expect(survivor.exitCode).toBeNull();
+          expect(survivor.signalCode).toBeNull();
+        }
+      }).pipe(Effect.scoped),
+    ),
+  );
+
   it.effect("stops agents a killed server left before startup completes", () =>
     withFakeSystemd(
       ({ scope, calls, stateDir }) =>
@@ -356,5 +459,82 @@ describe("AgentScope service", () => {
         expect(yield* scope.oomKilled("a")).toBe(false);
       }),
     ),
+  );
+
+  it.effect(
+    "reads, lists, and kills agent scopes under the cgroup v2 mount on a hybrid cgroup host",
+    () =>
+      withFakeSystemd(
+        ({ scope, units, calls, stateDir, cgroupRoot }) =>
+          Effect.gen(function* () {
+            // Startup saw populated 0 under /sys/fs/cgroup/unified and left the empty slice alone.
+            expect(stopsOf(calls)).toEqual([]);
+
+            const ownedSlice = ownedAgentSlice(stateDir);
+            const sliceControlGroup = "/agents";
+            const ownedControlGroup = `${sliceControlGroup}/${ownedSlice}`;
+            units.set("app-t3code-agents.slice", {
+              activeState: "active",
+              result: "success",
+              controlGroup: sliceControlGroup,
+            });
+
+            const agent = yield* scope.wrap({
+              command: "agent",
+              args: [],
+              name: "t",
+              threadId: "a",
+            });
+            const unit = unitOf(agent);
+            const scopeControlGroup = `${ownedControlGroup}/${unit}`;
+            const scopeDir = NodePath.join(cgroupRoot, "unified", scopeControlGroup);
+            NodeFS.mkdirSync(scopeDir, { recursive: true });
+            NodeFS.writeFileSync(
+              NodePath.join(scopeDir, "cgroup.events"),
+              "populated 0\nfrozen 0\n",
+            );
+            units.set(unit, {
+              activeState: "active",
+              result: "success",
+              oomPolicy: "continue",
+              controlGroup: scopeControlGroup,
+            });
+
+            expect(yield* scope.controlGroups).toEqual({
+              slice: sliceControlGroup,
+              scopes: [{ path: scopeControlGroup, threadId: "a", agent: "t" }],
+            });
+
+            // Empty scope under /sys/fs/cgroup/unified needs no systemctl stop.
+            yield* scope.stop(unit);
+            expect(stopsOf(calls)).toEqual([]);
+
+            // Force stop writes cgroup.kill under /sys/fs/cgroup/unified without falling back to systemctl.
+            expect(yield* scope.kill("a")).toBe(true);
+            expect(NodeFS.readFileSync(NodePath.join(scopeDir, "cgroup.kill"), "utf8")).toBe("1");
+            expect(calls.filter(([, verb]) => verb === "kill")).toEqual([]);
+          }),
+        {
+          mountInfo: [
+            "30 29 0:26 / /sys/fs/cgroup/memory rw,relatime - cgroup cgroup rw,memory",
+            "31 29 0:27 / /sys/fs/cgroup/unified rw,relatime - cgroup2 cgroup2 rw,nsdelegate",
+          ].join("\n"),
+          beforeStart: ({ units, cgroupRoot, stateDir }) => {
+            const ownedSlice = ownedAgentSlice(stateDir);
+            const ownedControlGroup = `/agents/${ownedSlice}`;
+            const ownedDir = NodePath.join(cgroupRoot, "unified", ownedControlGroup);
+            NodeFS.mkdirSync(ownedDir, { recursive: true });
+            NodeFS.writeFileSync(
+              NodePath.join(ownedDir, "cgroup.events"),
+              "populated 0\nfrozen 0\n",
+            );
+            units.set(ownedSlice, {
+              activeState: "active",
+              result: "success",
+              controlGroup: ownedControlGroup,
+            });
+          },
+        },
+      ),
   );
 });

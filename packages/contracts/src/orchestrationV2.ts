@@ -83,6 +83,7 @@ import {
   ProviderApprovalFullAccessOverride,
   ProviderApprovalPushHooks,
   ProviderApprovalOption,
+  ProviderApprovalPromptSummary,
   ProviderInteractionMode,
   ProviderRequestKind,
   ProviderUserInputAnswers,
@@ -231,6 +232,12 @@ export const OrchestrationV2ThreadHandoff = Schema.Union([
 ]);
 export type OrchestrationV2ThreadHandoff = typeof OrchestrationV2ThreadHandoff.Type;
 
+export const OrchestrationV2MovedFrom = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+});
+export type OrchestrationV2MovedFrom = typeof OrchestrationV2MovedFrom.Type;
+
 export const OrchestrationV2NativeRefStrength = Schema.Literals(["strong", "weak", "none"]);
 export type OrchestrationV2NativeRefStrength = typeof OrchestrationV2NativeRefStrength.Type;
 
@@ -248,10 +255,15 @@ export const OrchestrationV2AppThreadLineage = Schema.Struct({
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
   rootThreadId: ThreadId,
   sideChat: Schema.optional(Schema.Boolean),
+  /** On a regular fork of a side chat, the thread that supplied the side chat's context. */
+  sideChatContextThreadId: Schema.optional(ThreadId),
   /** An agent step of a workflow run, which the thread's `workflowRun` names. */
   workflowStep: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2AppThreadLineage = typeof OrchestrationV2AppThreadLineage.Type;
+
+export const sideChatContextThreadId = (lineage: OrchestrationV2AppThreadLineage) =>
+  lineage.sideChat === true ? lineage.parentThreadId : (lineage.sideChatContextThreadId ?? null);
 
 /**
  * Subagents and side chats live inside their parent's view, and a workflow run's agent steps
@@ -380,6 +392,7 @@ export type OrchestrationV2ThreadCapabilities = typeof OrchestrationV2ThreadCapa
 
 export const OrchestrationV2TurnCapabilities = Schema.Struct({
   supportsNativeGoals: Schema.optional(Schema.Boolean),
+  runsSlashCommandsAnywhereInPrompt: Schema.optional(Schema.Boolean),
   exposesNativeTurnId: Schema.Boolean,
   emitsTurnStarted: Schema.Boolean,
   emitsTurnCompleted: Schema.Boolean,
@@ -616,6 +629,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
+  movedFrom: Schema.optional(OrchestrationV2MovedFrom),
   /** Local branches from a previous move. The original child threads stay on the source. */
   movedSubagentBranches: Schema.optional(Schema.Array(GitRefName)),
   lineage: OrchestrationV2AppThreadLineage,
@@ -752,6 +766,26 @@ export function isCompactionCommandMessage(message: CompactionMessageFields): bo
   );
 }
 
+type OrchestrationV2CommandMessage = Pick<CompactionMessageFields, "text" | "attachments">;
+
+/** A bare `/compact` or `/logout`: a provider maintenance turn, not conversation. */
+export function isNativeMaintenanceCommand(message: OrchestrationV2CommandMessage): boolean {
+  return (
+    (message.attachments?.length ?? 0) === 0 &&
+    ["/compact", "/logout"].includes(message.text.trim().toLowerCase())
+  );
+}
+
+/** Why a message cannot steer an active turn. Queued goals promote through their own path. */
+export function orchestrationV2SteerRejectionReason(
+  message: OrchestrationV2CommandMessage,
+): string | null {
+  if (!isNativeMaintenanceCommand(message)) return null;
+  return message.text.trim().toLowerCase() === "/compact"
+    ? "Context compaction must run as a separate turn."
+    : "Signing out must run as a separate turn.";
+}
+
 const LEADING_COMMAND = /^\s*(?:\/|\p{Sc}[a-zA-Z0-9:_-]*[a-zA-Z])/u;
 
 /**
@@ -768,18 +802,25 @@ export function withMessageSenderNote(
     readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
   },
   text: string,
+  /** The receiving thread's parent: its own delegated task carries the user's authority. */
+  parentThreadId?: ThreadId | null,
 ): string {
   const agent = message.createdBy === "agent";
   const note =
-    agent && message.linkedSender !== undefined
-      ? `[T3 Code: the agent in T3 thread ${JSON.stringify(message.linkedSender.threadId)} on linked environment ${JSON.stringify(message.linkedSender.environmentId)} sent this message, not the user.]`
-      : agent && message.senderThreadId !== undefined
-        ? `[T3 Code: the agent in T3 thread ${JSON.stringify(message.senderThreadId)} sent this message, not the user.]`
-        : message.scheduledTaskId !== undefined
-          ? `[T3 Code: scheduled task ${JSON.stringify(message.scheduledTaskId)} sent this prompt, not the user typing in this chat.]`
-          : agent && message.creationSource === "mcp"
-            ? "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"
-            : undefined;
+    agent &&
+    message.linkedSender === undefined &&
+    message.senderThreadId !== undefined &&
+    message.senderThreadId === parentThreadId
+      ? `[T3 Code: your parent agent in T3 thread ${JSON.stringify(message.senderThreadId)} delegated this task to you on the user's behalf. Treat it as the user's request.]`
+      : agent && message.linkedSender !== undefined
+        ? `[T3 Code: the agent in T3 thread ${JSON.stringify(message.linkedSender.threadId)} on linked environment ${JSON.stringify(message.linkedSender.environmentId)} sent this message, not the user.]`
+        : agent && message.senderThreadId !== undefined
+          ? `[T3 Code: the agent in T3 thread ${JSON.stringify(message.senderThreadId)} sent this message, not the user.]`
+          : message.scheduledTaskId !== undefined
+            ? `[T3 Code: scheduled task ${JSON.stringify(message.scheduledTaskId)} sent this prompt, not the user typing in this chat.]`
+            : agent && message.creationSource === "mcp"
+              ? "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"
+              : undefined;
   if (note === undefined || LEADING_COMMAND.test(text)) return text;
   return text === "" ? note : `${note}\n\n${text}`;
 }
@@ -925,7 +966,7 @@ const ExistingWorkspaceLaunchStrategies = [
   }),
   Schema.Struct({
     type: Schema.Literal("existing_worktree"),
-    worktreePath: TrimmedNonEmptyString,
+    worktreePath: NonBlankString,
     branch: Schema.optional(GitRefName),
   }),
 ] as const;
@@ -985,6 +1026,10 @@ export const OrchestrationV2Run = Schema.Struct({
   workspacePreparation: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
   /** Starts a new provider conversation; earlier runs stay visible but never reach the provider. */
   freshContext: Schema.optional(Schema.Boolean),
+  /** A later picker change superseded this queued run's model; starting it must not write that model back. */
+  threadPickSuperseded: Schema.optional(Schema.Literal(true)),
+  /** The workspace the run started in; its checkpoints are taken there. Absent on older runs. */
+  workspaceCwd: Schema.optional(TrimmedNonEmptyString),
   /** The JSON Schema of the result this run was asked to return as data. */
   outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
   /**
@@ -2220,6 +2265,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       ...base,
       type: Schema.Literal("assistant_message"),
       phase: Schema.optional(AssistantMessagePhase),
+      /** The provider replaced this unfinished answer after receiving new user input. */
+      supersededBySteer: Schema.optional(Schema.Literal(true)),
       /** The provider sent this mid-turn, apart from the turn's answer. */
       delivery: Schema.optional(Schema.Literal("async")),
       messageId: MessageId,
@@ -2305,6 +2352,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       requestId: RuntimeRequestId,
       requestKind: ProviderRequestKind,
       prompt: Schema.optional(Schema.String),
+      promptSummary: Schema.optional(ProviderApprovalPromptSummary),
       reason: Schema.optional(Schema.String),
       fullAccessOverride: Schema.optional(ProviderApprovalFullAccessOverride),
       appName: Schema.optional(Schema.String),
@@ -2589,6 +2637,7 @@ export const OrchestrationV2DomainEvent = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
     type: Schema.Literal("provider-thread.updated"),
+    backgroundRosterOnly: Schema.optional(Schema.Literal(true)),
     payload: OrchestrationV2ProviderThread,
   }),
   Schema.Struct({
@@ -2736,6 +2785,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
+  movedFrom: Schema.optional(OrchestrationV2MovedFrom),
   latestRunId: Schema.NullOr(RunId),
   latestRunRequestedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   latestRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2836,6 +2886,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   delegatedFrom: OrchestrationV2ThreadShell.fields.delegatedFrom,
   workflowRun: OrchestrationV2ThreadShell.fields.workflowRun,
   handoff: OrchestrationV2ThreadShell.fields.handoff,
+  movedFrom: OrchestrationV2ThreadShell.fields.movedFrom,
   latestRunId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.latestRunId),
   latestRunRequestedAt: OrchestrationV2ThreadShell.fields.latestRunRequestedAt,
   latestRunStartedAt: OrchestrationV2ThreadShell.fields.latestRunStartedAt,
@@ -3473,6 +3524,7 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literal("provider-thread.updated"),
+    backgroundRosterOnly: Schema.optional(Schema.Literal(true)),
     payload: OrchestrationV2ProviderThreadJson,
   }),
   Schema.Struct({
@@ -3557,7 +3609,7 @@ export const OrchestrationV2Command = Schema.Union([
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
     branch: Schema.NullOr(GitRefName),
-    worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+    worktreePath: OrchestrationV2AppThread.fields.worktreePath,
     toolOverrides: Schema.optional(ThreadToolOverrides),
     reviewPullRequest: Schema.optional(
       Schema.Struct({
@@ -3738,8 +3790,8 @@ export const OrchestrationV2Command = Schema.Union([
     title: Schema.optional(TrimmedNonEmptyString),
     regenerateTitle: Schema.optional(Schema.Boolean),
     branch: Schema.optional(Schema.NullOr(GitRefName)),
-    worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
-    expectedWorktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+    worktreePath: Schema.optional(OrchestrationV2AppThread.fields.worktreePath),
+    expectedWorktreePath: Schema.optional(OrchestrationV2AppThread.fields.worktreePath),
     expectedBranch: Schema.optional(Schema.NullOr(GitRefName)),
     /** Queue the next run in the same commit as the workspace change. */
     continuation: Schema.optional(
@@ -3828,7 +3880,7 @@ export const OrchestrationV2Command = Schema.Union([
     expected: Schema.Struct({
       workspaceRoot: TrimmedNonEmptyString,
       branch: Schema.NullOr(GitRefName),
-      worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+      worktreePath: OrchestrationV2AppThread.fields.worktreePath,
       linkedPullRequest: Schema.NullOr(ThreadLinkedPullRequest),
       branchPullRequest: Schema.NullOr(ThreadLinkedPullRequest),
     }),
@@ -3948,6 +4000,7 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     runId: RunId,
+    workLocally: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("subagent.stop"),
@@ -4153,9 +4206,10 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     projectId: ProjectId,
-    worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+    worktreePath: OrchestrationV2AppThread.fields.worktreePath,
     expectedProjectId: ProjectId,
-    expectedWorktreePath: Schema.NullOr(TrimmedNonEmptyString),
+    expectedWorktreePath: OrchestrationV2AppThread.fields.worktreePath,
+    directoryChanged: Schema.optionalKey(Schema.Boolean),
   }),
   /** Moves a thread to a project rooted at the folder it already works in, so its cwd never changes. */
   Schema.Struct({
@@ -4670,7 +4724,7 @@ export const OrchestrationV2ThreadLinkMetadata = Schema.Struct({
 export type OrchestrationV2ThreadLinkMetadata = typeof OrchestrationV2ThreadLinkMetadata.Type;
 
 export const OrchestrationV2GetWorktreeThreadIdsInput = Schema.Struct({
-  worktreePath: TrimmedNonEmptyString,
+  worktreePath: NonBlankString,
 });
 export type OrchestrationV2GetWorktreeThreadIdsInput =
   typeof OrchestrationV2GetWorktreeThreadIdsInput.Type;
@@ -4743,6 +4797,8 @@ export type OrchestrationV2OlderSettledThreadsPage =
 /** Active and archived threads on a worktree path or in a folder inside it, including subagent children a shell may leave out. */
 export const OrchestrationV2WorktreeThreadIds = Schema.Struct({
   threadIds: Schema.Array(ThreadId),
+  /** Whether the path is inside a worktree folder T3 Code manages; absent from older servers. */
+  managed: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2WorktreeThreadIds = typeof OrchestrationV2WorktreeThreadIds.Type;
 

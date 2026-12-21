@@ -33,6 +33,8 @@ export interface SshAskpassHelperDescriptor {
 
 export interface SshAuthOptions {
   readonly authSecret?: string | null;
+  /** File the askpass helper appends each prompt it answers with `authSecret` to. */
+  readonly answeredPromptsPath?: string;
   readonly batchMode?: "yes" | "no";
   readonly interactiveAuth?: boolean;
 }
@@ -58,11 +60,19 @@ export class SshPasswordPrompt extends Context.Service<SshPasswordPrompt, SshPas
   );
 }
 
+/** Opens approval links a server prints mid-login, such as Tailscale SSH check mode's. */
+export class SshAuthUrlOpener extends Context.Reference<{
+  readonly open: (url: string) => Effect.Effect<void>;
+}>("@t3tools/ssh/auth/SshAuthUrlOpener", {
+  defaultValue: () => ({ open: () => Effect.void }),
+}) {}
+
 export interface SshChildEnvironmentOptions {
   readonly interactiveAuth?: boolean;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly askpassDirectory?: string;
   readonly authSecret?: string | null;
+  readonly answeredPromptsPath?: string;
 }
 
 const SSH_ASKPASS_DIR_NAME = "t3code-ssh-askpass";
@@ -80,7 +90,12 @@ const ASKPASS_POSIX_SCRIPT = `#!/bin/sh
 # Invoked by ssh via SSH_ASKPASS when T3 Code re-runs ssh with a cached password
 # from the renderer's in-app prompt. We never expose a native dialog here - if
 # T3_SSH_AUTH_SECRET is missing, that's a caller bug and we fail loudly.
+# ssh passes its prompt as the last argument. It is recorded, never used for the answer.
 if [ "\${T3_SSH_AUTH_SECRET+x}" = "x" ]; then
+  if [ -n "\${T3_SSH_AUTH_ANSWERED_PROMPTS:-}" ]; then
+    for prompt do :; done
+    printf "%s\\n" "\${prompt:-}" >>"$T3_SSH_AUTH_ANSWERED_PROMPTS" 2>/dev/null || :
+  fi
   printf "%s\\n" "$T3_SSH_AUTH_SECRET"
   exit 0
 fi
@@ -90,12 +105,20 @@ exit 1
 
 // Windows has no helper form every ssh can start. Win32-OpenSSH starts `"<node>" "<this file>"`
 // directly; Cygwin/MSYS ssh (Git for Windows) execs ssh-askpass.sh through its own sh. Either
-// way ssh appends the prompt as a plain trailing argument, which the helpers never read.
+// way ssh appends the prompt as a plain trailing argument, which the helpers record and never
+// use for the answer.
 const ASKPASS_WINDOWS_NODE_SCRIPT = `// Invoked by ssh via SSH_ASKPASS when T3 Code re-runs ssh with a cached password
-// from the renderer's in-app prompt. Answers from T3_SSH_AUTH_SECRET only and
-// never reads its arguments; if the secret is missing, that's a caller bug and
-// we fail loudly.
+// from the renderer's in-app prompt. Answers from T3_SSH_AUTH_SECRET only; if
+// the secret is missing, that's a caller bug and we fail loudly.
 if ("T3_SSH_AUTH_SECRET" in process.env) {
+  if (process.env.T3_SSH_AUTH_ANSWERED_PROMPTS) {
+    try {
+      require("node:fs").appendFileSync(
+        process.env.T3_SSH_AUTH_ANSWERED_PROMPTS,
+        (process.argv.length > 2 ? process.argv[process.argv.length - 1] : "") + "\\n",
+      );
+    } catch {}
+  }
   process.stdout.write((process.env.T3_SSH_AUTH_SECRET || "") + "\\n");
   process.exit(0);
 }
@@ -237,8 +260,12 @@ export const buildSshChildEnvironment = Effect.fn("ssh/auth.buildSshChildEnviron
       ? yield* ensureDefaultSshAskpassHelpers()
       : yield* ensureSshAskpassHelpers({ directory: input.askpassDirectory });
 
-  const authSecretEnv =
-    input.authSecret === undefined ? {} : { T3_SSH_AUTH_SECRET: input.authSecret ?? "" };
+  const authSecretEnv = {
+    ...(input.authSecret === undefined ? {} : { T3_SSH_AUTH_SECRET: input.authSecret ?? "" }),
+    ...(input.answeredPromptsPath === undefined
+      ? {}
+      : { T3_SSH_AUTH_ANSWERED_PROMPTS: input.answeredPromptsPath }),
+  };
 
   if (platform === "win32") {
     if (!(yield* isWin32OpenSsh())) {
@@ -275,17 +302,26 @@ export const buildSshChildEnvironment = Effect.fn("ssh/auth.buildSshChildEnviron
   };
 });
 
-export function isSshAuthFailure(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  const normalized = message.toLowerCase();
+const REUSABLE_SECRET_PROMPTS = [
+  /'s password:\s*$/iu,
+  /^(?:\([^)]*\)\s*)?password(?: for [^:]*)?:\s*$/iu,
+  /^enter passphrase(?: for .*)?:\s*$/iu,
+];
+
+/**
+ * Whether a response may be sent to a later connection, from the prompts the askpass helper
+ * recorded answering with it. One prompt for anything but a password or key passphrase (a
+ * verification code, a Duo passcode, a prompt in a form not listed) makes it single-use.
+ */
+export function answeredOnlyReusableSecretPrompts(answeredPrompts: string): boolean {
+  const lines = answeredPrompts.split(/\r?\n/u).filter((line) => line.trim().length > 0);
   return (
-    /permission denied \((?:publickey|password|keyboard-interactive|hostbased|gssapi-with-mic)[^)]*\)/u.test(
-      normalized,
-    ) ||
-    /authentication failed/u.test(normalized) ||
-    /too many authentication failures/u.test(normalized)
+    lines.length > 0 &&
+    lines.every((line) => REUSABLE_SECRET_PROMPTS.some((prompt) => prompt.test(line.trim())))
   );
 }
+
+export { isSshAuthFailure } from "@t3tools/shared/sshAuthFailure";
 
 // A local agent signing failure cannot be remedied by the remote account password.
 export function isSshAgentSigningFailure(error: unknown): boolean {

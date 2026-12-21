@@ -84,10 +84,19 @@ export function readHtmlRenderReference(value: unknown): HtmlRenderReference | u
   const measured = readMeasuredHeights(heights);
   return {
     attachmentId,
-    title: title.trim().slice(0, HTML_RENDER_MAX_TITLE_LENGTH) || "HTML",
+    title: htmlRenderTitle(title),
     height: clampHtmlRenderHeight(height),
     ...(measured === undefined ? {} : { heights: measured }),
   };
+}
+
+export function htmlRenderTitle(title: string) {
+  return (
+    title
+      .trim()
+      .slice(0, HTML_RENDER_MAX_TITLE_LENGTH)
+      .replace(/\p{Surrogate}$/u, "") || "HTML"
+  );
 }
 
 export function htmlRenderReferencesEqual(left: HtmlRenderReference, right: HtmlRenderReference) {
@@ -278,11 +287,11 @@ export function htmlRenderTheme(
 }
 
 export const HTML_RENDER_THEME_GUIDE = [
-  "Use theme CSS variables on :root, not fixed colors:",
-  "--background, --foreground, --muted, --card, --popover, --secondary, --border, --ring, --primary, --accent, --destructive, --warning, --success, --info, --code-background",
-  "(most have a matching -foreground; accent, destructive, and warning also have -surface),",
-  "--chart-1 to --chart-6, --radius, --font-sans, --font-mono.",
-  "The base sheet sets background, text, and font.",
+  "Use theme CSS variables on :root, not fixed colors.",
+  "Text: --foreground, --muted-foreground, or a fill's -foreground.",
+  "Surfaces, never text: --background, --muted, --card, --popover, --secondary, --code-background.",
+  "Fills: --primary, --accent, --destructive, --warning, --success, --info (accent, destructive, warning have -surface).",
+  "Also --border, --ring, --chart-1 to --chart-6, --radius, --font-sans, --font-mono.",
 ].join(" ");
 
 export const HTML_RENDER_LAYOUT_GUIDE = [
@@ -294,6 +303,17 @@ export const HTML_RENDER_LAYOUT_GUIDE = [
 ].join(" ");
 
 export const HTML_RENDER_FULLSCREEN_PARAM = "t3-fullscreen";
+export const HTML_RENDER_PREVENT_DOWNLOAD_DRAG_PARAM = "t3-prevent-download-drag";
+
+// A DownloadURL drag can stall Windows waiting for a file from a sandbox that
+// cannot download. Check on bubble, after the page has populated the drag.
+export const HTML_RENDER_PREVENT_DOWNLOAD_DRAG_SCRIPT = `<script>
+if (window.parent !== window) {
+  window.addEventListener("dragstart", (event) => {
+    if (event.dataTransfer?.types.includes("downloadurl")) event.preventDefault();
+  });
+}
+</script>`;
 
 // Served with the fullscreen document so previously published pages get the bridge too.
 export const HTML_RENDER_ESCAPE_SCRIPT = `<script>${escape}</script>`;
@@ -526,10 +546,19 @@ function bootstrapMarkup(markup: string): string {
 }
 
 // Blank inert content without shifting offsets so it cannot receive the bootstrap.
+const HTML_TAG_END = String.raw`(?:[^"'<>]|"[^"]*(?:"|$)|'[^']*(?:'|$))*(?:>|$)`;
+// Browsers keep `<` and quotes inside unquoted attribute values on raw-text openers.
+const RAW_TEXT_TAG_END = String.raw`(?:[\s/]+|[^\s/>=]+|=\s*(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s>]*))*(?:>|$)`;
+const HTML_NON_MARKUP = new RegExp(
+  String.raw`<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)(?=[\s/>])${RAW_TEXT_TAG_END}[\s\S]*?(?:</\1(?=[\s/>])${RAW_TEXT_TAG_END}|$)|<plaintext(?=[\s/>])[\s\S]*$|(<[a-z!/]${HTML_TAG_END})`,
+  "gi",
+);
+
 const blankNonMarkup = (html: string) => {
-  const scan = html.replace(
-    /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)\b[\s\S]*?(?:<\/\1\s*>|$)|<plaintext\b[\s\S]*$/gi,
-    (match) => " ".repeat(match.length),
+  const scan = html.replace(HTML_NON_MARKUP, (match, _rawTag, tag: string | undefined) =>
+    tag
+      ? tag.replace(/"[^"]*(?:"|$)|'[^']*(?:'|$)/g, (attr) => attr.replace(/[<>]/g, " "))
+      : " ".repeat(match.length),
   );
   const parts: string[] = [];
   let depth = 0;

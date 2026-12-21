@@ -80,6 +80,24 @@ function upsertEntity<T extends { readonly id: unknown }>(
 
 // The server's reasoning preview is the settled text with whitespace collapsed, cut with `…`.
 // A mismatch means the provider corrected the text, so prior streamed text is stale.
+function attributePendingBackgroundTasks(
+  existing: OrchestrationV2ThreadProjection["providerThreads"],
+  next: OrchestrationV2ThreadProjection["providerThreads"][number],
+  runId: OrchestrationV2DomainEvent["runId"],
+) {
+  const tasks = next.pendingBackgroundTasks;
+  if (!tasks?.some((task) => task.runId === undefined)) return next;
+  const prev = existing.find((thread) => thread.id === next.id)?.pendingBackgroundTasks ?? [];
+  const known = new Map(prev.map((task) => [task.taskId, task.runId]));
+  return {
+    ...next,
+    pendingBackgroundTasks: tasks.map((task) => {
+      const owner = task.runId ?? (known.has(task.taskId) ? known.get(task.taskId) : runId);
+      return owner === undefined ? task : { ...task, runId: owner };
+    }),
+  };
+}
+
 function reasoningPreviewMatches(preview: string, text: string): boolean {
   const collapse = (value: string) => value.replace(/\s+/gu, " ").trim();
   return collapse(text).startsWith(
@@ -173,6 +191,16 @@ function shouldDropMissingPartialTurnItem(
   latestLocalTurnOrdinal: number | null | undefined,
 ): boolean {
   if (projection.visibleTurnItems.some((row) => row.sourceItemId === item.id)) {
+    return false;
+  }
+  // A request card waiting for an answer is live, even when a provider asks it
+  // between turns with no run and a low ordinal.
+  if (
+    (item.type === "user_input_request" || item.type === "approval_request") &&
+    projection.runtimeRequests.some(
+      (request) => request.id === item.requestId && request.status === "pending",
+    )
+  ) {
     return false;
   }
   if (item.runId === null) {
@@ -347,6 +375,11 @@ export function applyOrchestrationV2ProjectionEvent(
   const partialTimeline = options?.partialTimeline === true;
   const latestLocalTurnOrdinal = options?.latestLocalTurnOrdinal;
   const base = event.cleanup === true ? projection : { ...projection, updatedAt: event.occurredAt };
+  // After creation only provider-thread.updated moves the link.
+  const keepProviderLink = (thread: OrchestrationV2ThreadProjection["thread"]) => ({
+    ...thread,
+    activeProviderThreadId: projection.thread.activeProviderThreadId,
+  });
   switch (event.type) {
     case "thread.pull-request-link-updated":
       return {
@@ -354,6 +387,7 @@ export function applyOrchestrationV2ProjectionEvent(
         thread: applyThreadPullRequestLinkUpdate(projection.thread, event.payload),
       };
     case "thread.created":
+      return { ...base, thread: event.payload };
     case "thread.archived":
     case "thread.unarchived":
     case "thread.deleted":
@@ -371,18 +405,22 @@ export function applyOrchestrationV2ProjectionEvent(
     case "thread.model-selection-updated":
     case "thread.provider-switched":
     case "thread.guest-share-updated":
-      return { ...base, thread: event.payload };
+      return { ...base, thread: keepProviderLink(event.payload) };
     // Reordering and PR refreshes keep the orchestrator's activity time, as the server does.
     case "thread.active-reordered":
     case "thread.pull-request-synced":
     case "thread.issue-synced":
-      return { ...base, thread: event.payload, updatedAt: event.payload.updatedAt };
+      return {
+        ...base,
+        thread: keepProviderLink(event.payload),
+        updatedAt: event.payload.updatedAt,
+      };
     // Visited tracking, tags and tool overrides are not activity: skip the updatedAt bump.
     case "thread.visited":
     case "thread.tags-updated":
     case "thread.tool-overrides-updated":
     case "thread.marked-unread":
-      return { ...projection, thread: event.payload };
+      return { ...projection, thread: keepProviderLink(event.payload) };
     case "thread.visit-recorded":
       return {
         ...projection,
@@ -390,13 +428,20 @@ export function applyOrchestrationV2ProjectionEvent(
       };
     case "run.created":
     case "run.updated": {
-      // Lifecycle updates carry the run as it was when the turn started. What the run returned
-      // is written by its own event, and an update without it must not take it away.
+      // Lifecycle updates can omit recorded run fields; preserve them to match ProjectionStore.
       const known = base.runs.find((run) => run.id === event.payload.id);
-      const run =
-        event.payload.output === undefined && known?.output !== undefined
-          ? { ...event.payload, output: known.output }
-          : event.payload;
+      const delegatedCompletion = event.payload.delegatedCompletion ?? known?.delegatedCompletion;
+      const restartCancelledBackgroundWork =
+        event.payload.restartCancelledBackgroundWork ?? known?.restartCancelledBackgroundWork;
+      const explicitQueue = event.payload.explicitQueue ?? known?.explicitQueue;
+      const output = known?.output ?? event.payload.output;
+      const run: OrchestrationV2Run = {
+        ...event.payload,
+        ...(delegatedCompletion !== undefined ? { delegatedCompletion } : {}),
+        ...(restartCancelledBackgroundWork !== undefined ? { restartCancelledBackgroundWork } : {}),
+        ...(explicitQueue !== undefined ? { explicitQueue } : {}),
+        ...(output !== undefined ? { output } : {}),
+      };
       const next = { ...base, runs: upsertEntity(base.runs, run) };
       const visible = { ...next, visibleTurnItems: activeVisibleTurnItems(next) };
       const wasQueued = known?.status === "queued";
@@ -460,10 +505,14 @@ export function applyOrchestrationV2ProjectionEvent(
         ...base,
         thread:
           event.payload.appThreadId === base.thread.id &&
+          event.backgroundRosterOnly !== true &&
           !isQueuedProviderThreadPlaceholder(event.payload)
             ? { ...base.thread, activeProviderThreadId: event.payload.id }
             : base.thread,
-        providerThreads: upsertEntity(base.providerThreads, event.payload),
+        providerThreads: upsertEntity(
+          base.providerThreads,
+          attributePendingBackgroundTasks(base.providerThreads, event.payload, event.runId),
+        ),
       };
     case "provider-turn.updated":
       return {
@@ -503,6 +552,7 @@ export function applyOrchestrationV2ProjectionEvent(
       if (
         partialTimeline &&
         itemIndex === -1 &&
+        payload.type !== "secret_request" &&
         shouldDropMissingPartialTurnItem(projection, payload, latestLocalTurnOrdinal)
       ) {
         return projection;

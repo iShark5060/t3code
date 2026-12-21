@@ -36,6 +36,20 @@ const CodexMcpToolApprovalMetadata = Schema.Struct({
   persist: Schema.Array(Schema.String),
 });
 const isCodexMcpToolApprovalMetadata = Schema.is(CodexMcpToolApprovalMetadata);
+export const isCodexAppsReauthentication = Schema.is(
+  Schema.Struct({
+    mode: Schema.Literal("url"),
+    serverName: Schema.Literal("codex_apps"),
+    _meta: Schema.Struct({
+      _codex_apps: Schema.Struct({
+        connector_auth_failure: Schema.Struct({
+          is_auth_failure: Schema.Literal(true),
+          auth_reason: Schema.Literal("reauthentication_required"),
+        }),
+      }),
+    }),
+  }),
+);
 const McpElicitationFormField = Schema.Struct({
   type: Schema.optionalKey(NullableMcpElicitationString),
   title: Schema.optionalKey(NullableMcpElicitationString),
@@ -69,6 +83,17 @@ type McpElicitationPersistenceDecision = Extract<
 function mcpElicitationPersistenceDecision(
   value: string,
 ): McpElicitationPersistenceDecision | null {
+  const words = value
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z]+/);
+  if (
+    words.some(
+      (word) => word === "deny" || word === "never" || word === "block" || word === "reject",
+    )
+  ) {
+    return null;
+  }
   const normalized = value.toLowerCase();
   if (normalized.includes("session")) return "acceptForSession";
   if (

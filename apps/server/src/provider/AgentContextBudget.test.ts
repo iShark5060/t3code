@@ -349,6 +349,7 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
         expect(alwaysLoad).toEqual([
           ["t3_background_wait", { "anthropic/alwaysLoad": true }],
           ["request_secret", { "anthropic/alwaysLoad": true }],
+          ["t3_submit_output", { "anthropic/alwaysLoad": true }],
           ["send_to_user", { "anthropic/alwaysLoad": true }],
         ]);
       }),

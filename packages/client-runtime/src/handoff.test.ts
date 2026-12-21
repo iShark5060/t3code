@@ -1,4 +1,5 @@
 import {
+  ContextHandoffId,
   ProviderInstanceId,
   RunId,
   type OrchestrationV2ThreadProjection,
@@ -26,6 +27,8 @@ const run = (
 });
 
 const projection = {
+  thread: { id: "source-thread" },
+  contextTransfers: [],
   runs: [
     {
       ...run("source", 1, from, "source"),
@@ -93,6 +96,52 @@ describe("pending context handoff", () => {
     expect(resolvePendingHandoff(started, { instanceId: from, model: "source" }, [])?.from).toEqual(
       [{ instanceId: to, model: "first" }],
     );
+  });
+
+  it("compares with the latest started run when an older run's update arrives last", () => {
+    // A windowed snapshot can omit an older run; a later update for it (a delegated task
+    // finishing) is appended after the run that already took the handoff.
+    const handedOff = {
+      ...projection,
+      runs: [
+        {
+          ...projection.runs[0]!,
+          ...run("target", 2, to, "destination"),
+          status: "running" as const,
+          contextHandoffId: ContextHandoffId.make("handoff"),
+        },
+        projection.runs[0]!,
+      ],
+    };
+
+    expect(
+      resolvePendingHandoff(handedOff, { instanceId: to, model: "destination" }, []),
+    ).toBeNull();
+  });
+
+  it("previews a merged-back fork before the next turn consumes it", () => {
+    const merged = {
+      ...projection,
+      contextTransfers: [
+        {
+          type: "merge_back",
+          status: "pending",
+          sourceThreadId: "fork",
+          targetThreadId: "source-thread",
+          sourceProviderInstanceId: from,
+        },
+      ],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const selection = { instanceId: from, model: "source" };
+    expect(resolvePendingHandoff(merged, selection, [])?.to).toEqual(selection);
+    const consumed = {
+      ...merged,
+      contextTransfers: merged.contextTransfers.map((transfer) => ({
+        ...transfer,
+        status: "consumed",
+      })),
+    } as unknown as OrchestrationV2ThreadProjection;
+    expect(resolvePendingHandoff(consumed, selection, [])).toBeNull();
   });
 });
 

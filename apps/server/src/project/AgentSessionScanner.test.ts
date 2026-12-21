@@ -24,6 +24,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -33,6 +34,7 @@ import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSessionScanner from "./AgentSessionScanner.ts";
 
@@ -47,6 +49,9 @@ interface ScannerTestInput {
     readonly cwd: string;
     readonly sources: ReadonlyArray<AgentSessionImportSource>;
   };
+  readonly environment?: NodeJS.ProcessEnv;
+  readonly homeDirectory?: string;
+  readonly processRunner?: Layer.Layer<ProcessRunner.ProcessRunner>;
 }
 
 const layerSeededStores = (input: ScannerTestInput) => {
@@ -106,7 +111,8 @@ const layerSeededStores = (input: ScannerTestInput) => {
 };
 
 const layerScannerTest = (input: ScannerTestInput) =>
-  AgentSessionScanner.layer.pipe(
+  Layer.effect(AgentSessionScanner.AgentSessionScanner, AgentSessionScanner.make).pipe(
+    Layer.provide(input.processRunner ?? ProcessRunner.layer),
     Layer.provideMerge(
       Layer.mergeAll(
         ServerSettings.layerTest({
@@ -149,7 +155,15 @@ const runScan = (input: ScannerTestInput) =>
   Effect.gen(function* () {
     const scanner = yield* AgentSessionScanner.AgentSessionScanner;
     return yield* scanner.scan;
-  }).pipe(Effect.provide(layerScannerTest(input)));
+  }).pipe(
+    Effect.provide(layerScannerTest(input)),
+    input.environment === undefined
+      ? (effect) => effect
+      : Effect.provideService(HostProcess.Environment, input.environment),
+    input.homeDirectory === undefined
+      ? (effect) => effect
+      : Effect.provideService(HostProcess.HomeDirectory, input.homeDirectory),
+  );
 
 const runRecentThreadOutcomes = (input: ScannerTestInput & { readonly workspaceRoot: string }) =>
   Effect.gen(function* () {
@@ -158,7 +172,12 @@ const runRecentThreadOutcomes = (input: ScannerTestInput & { readonly workspaceR
       Stream.runCollect,
       Effect.map((outcomes) => Array.from(outcomes)),
     );
-  }).pipe(Effect.provide(layerScannerTest(input)));
+  }).pipe(
+    Effect.provide(layerScannerTest(input)),
+    input.environment === undefined
+      ? (effect) => effect
+      : Effect.provideService(HostProcess.Environment, input.environment),
+  );
 
 const runRecentThreads = (input: ScannerTestInput & { readonly workspaceRoot: string }) =>
   runRecentThreadOutcomes(input).pipe(
@@ -380,6 +399,84 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
             git: null,
           },
         ]);
+      }),
+    );
+
+    it.effect("reads WSL projects that Claude Code for Windows recorded by share path", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const claudeHomePath = yield* makeTempDir("t3code-claude-windows-profile-");
+        const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+        const workspace = yield* makeTempDir("t3code-workspace-wsl-");
+        const sharePath = `\\\\wsl.localhost\\Ubuntu${workspace.replaceAll("/", "\\")}`;
+
+        yield* writeTranscript({
+          filePath: path.join(claudeHomePath, "projects", "--wsl-localhost-Ubuntu-proj", "a.jsonl"),
+          contents: claudeSessionLine(sharePath),
+          mtimeMs: Date.parse("2026-03-01T00:00:00.000Z"),
+        });
+
+        const result = yield* runScan({
+          claudeHomePath,
+          codexHomePath,
+          environment: { ...process.env, WSL_DISTRO_NAME: "Ubuntu" },
+        });
+
+        expect(result.candidates.map((candidate) => candidate.path)).toEqual([workspace]);
+      }),
+    );
+
+    it.effect("reads Claude Code for Windows sessions by default, without WSL_DISTRO_NAME", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const wslHome = yield* makeTempDir("t3code-wsl-home-");
+        const windowsProfile = yield* makeTempDir("t3code-windows-profile-");
+        const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+        const workspace = yield* makeTempDir("t3code-workspace-wsl-");
+        const sharePath = `\\\\wsl.localhost\\Ubuntu${workspace.replaceAll("/", "\\")}`;
+        yield* writeTranscript({
+          filePath: path.join(windowsProfile, ".claude", "projects", "--wsl-proj", "a.jsonl"),
+          contents: claudeSessionLine(sharePath),
+          mtimeMs: Date.parse("2026-03-01T00:00:00.000Z"),
+        });
+        const output = (stdout: string, code = 0): ProcessRunner.ProcessRunOutput => ({
+          stdout,
+          stderr: "",
+          code: ChildProcessSpawner.ExitCode(code),
+          timedOut: false,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          stdoutInvalidUtf8: false,
+          stderrInvalidUtf8: false,
+        });
+        const { CLAUDE_CONFIG_DIR: _, WSL_DISTRO_NAME: __, ...environment } = process.env;
+
+        const result = yield* runScan({
+          claudeHomePath: wslHome,
+          codexHomePath,
+          homeDirectory: wslHome,
+          environment,
+          providerInstances: {
+            [ProviderInstanceId.make("claudeAgent")]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              config: {},
+            },
+          },
+          processRunner: Layer.succeed(ProcessRunner.ProcessRunner, {
+            run: (input) =>
+              Effect.succeed(
+                input.command === "cmd.exe"
+                  ? output("C:\\Users\\me\r\n")
+                  : input.command === "wslpath" && input.args?.[1] === "/"
+                    ? output("\\\\wsl.localhost\\Ubuntu\\\n")
+                    : input.command === "wslpath" && input.args?.[1] === "C:\\Users\\me"
+                      ? output(`${windowsProfile}\n`)
+                      : output("", 1),
+              ),
+          }),
+        });
+
+        expect(result.candidates.map((candidate) => candidate.path)).toEqual([workspace]);
       }),
     );
 
@@ -1285,6 +1382,74 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
       }),
     );
 
+    it.effect("imports a rewound Claude session along its active branch", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+        yield* TestClock.setTime(nowMs);
+        const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
+        const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+        const workspace = yield* makeTempDir("t3code-workspace-");
+        const record = (
+          uuid: string,
+          parentUuid: string | null,
+          message?: { readonly role: string; readonly content: unknown },
+        ) =>
+          encodeTranscriptRecord({
+            type: message?.role ?? "system",
+            uuid,
+            parentUuid,
+            cwd: workspace,
+            sessionId: "claude-rewound",
+            timestamp: "2026-08-24T11:00:00.000Z",
+            ...(message ? { message } : {}),
+          });
+        const reply = (text: string) => ({
+          role: "assistant",
+          content: [{ type: "text", text }],
+        });
+        // Rewinding the long "pear" branch links the next prompt to its parent; the abandoned
+        // replies outnumber the history window, so they also must not count as omitted.
+        const pearReplies = Array.from({ length: 200 }, (_, index) =>
+          record(`a2-${index}`, index === 0 ? "u2" : `a2-${index - 1}`, reply(`pear ${index}`)),
+        );
+        yield* writeTranscript({
+          filePath: path.join(claudeHomePath, "projects", "-selected", "claude-rewound.jsonl"),
+          contents: [
+            record("u1", null, { role: "user", content: "Say apple" }),
+            record("a1", "u1", reply("apple")),
+            record("s1", "a1"),
+            record("u2", "s1", { role: "user", content: "Say pear" }),
+            ...pearReplies,
+            record("u3", "s1", { role: "user", content: "Say plum" }),
+            record("a3", "u3", reply("plum")),
+            // A prompt sent mid-turn that no reply has followed yet.
+            encodeTranscriptRecord({
+              type: "attachment",
+              uuid: "q3",
+              parentUuid: "a3",
+              attachment: { type: "queued_command", prompt: "Also lint", commandMode: "prompt" },
+            }),
+          ].join("\n"),
+          mtimeMs: nowMs - 60 * 1000,
+        });
+
+        const threads = yield* runRecentThreads({
+          claudeHomePath,
+          codexHomePath,
+          workspaceRoot: workspace,
+        });
+
+        expect(threads[0]?.messages.map((message) => message.text)).toEqual([
+          "Say apple",
+          "Say plum",
+          "plum",
+          "Also lint",
+        ]);
+        expect(threads[0]?.omittedMessageCount).toBe(1);
+      }),
+    );
+
     it.effect("keeps the provider instance that owns a custom session home", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;
@@ -1681,6 +1846,192 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
         });
 
         expect(threads.map((thread) => thread.providerSessionId)).toEqual([sessionId]);
+      }),
+    );
+
+    it.effect("imports a WSL project's session that Claude Code for Windows recorded", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+        yield* TestClock.setTime(nowMs);
+        const claudeHomePath = yield* makeTempDir("t3code-claude-windows-profile-");
+        const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+        const workspace = yield* makeTempDir("t3code-workspace-wsl-");
+        const sharePath = `\\\\wsl$\\ubuntu${workspace.replaceAll("/", "\\")}`;
+        const sessionId = "windows-claude-session";
+        const contents = [
+          {
+            type: "user",
+            cwd: sharePath,
+            sessionId,
+            timestamp: "2026-08-24T10:00:00.000Z",
+            message: { role: "user", content: "Hello from Windows" },
+          },
+          {
+            type: "assistant",
+            sessionId,
+            timestamp: "2026-08-24T10:01:00.000Z",
+            message: { role: "assistant", content: [{ type: "text", text: "Done" }] },
+          },
+        ]
+          .map((record) => encodeTranscriptRecord(record))
+          .join("\n");
+        yield* writeTranscript({
+          filePath: path.join(
+            claudeHomePath,
+            "projects",
+            "--wsl-Ubuntu-proj",
+            `${sessionId}.jsonl`,
+          ),
+          contents,
+          mtimeMs: nowMs - 60 * 60 * 1000,
+        });
+
+        const threads = yield* runRecentThreads({
+          claudeHomePath,
+          codexHomePath,
+          workspaceRoot: workspace,
+          environment: { ...process.env, WSL_DISTRO_NAME: "Ubuntu" },
+        });
+
+        expect(threads.map((thread) => thread.providerSessionId)).toEqual([sessionId]);
+      }),
+    );
+
+    it.effect("imports long Codex history beyond the selected-history budget", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+        yield* TestClock.setTime(nowMs);
+        const claudeHomePath = yield* makeTempDir("t3code-long-conversation-claude-");
+        const codexHomePath = yield* makeTempDir("t3code-long-conversation-codex-");
+        const workspace = yield* makeTempDir("t3code-long-conversation-workspace-");
+        const sessionId = "019a5f00-0000-7000-8000-0000000000aa";
+        const userRecord = (message: string) =>
+          encodeTranscriptRecord({
+            type: "event_msg",
+            timestamp: "2026-08-20T10:00:00.000Z",
+            payload: { type: "user_message", message },
+          });
+        const assistantRecord = (text: string) =>
+          encodeTranscriptRecord({
+            type: "response_item",
+            timestamp: "2026-08-20T10:00:00.000Z",
+            payload: {
+              type: "message",
+              role: "assistant",
+              content: [{ type: "output_text", text }],
+            },
+          });
+        const longText = "x".repeat(64 * 1024);
+        const middleCount = 600;
+        yield* writeTranscript({
+          filePath: path.join(
+            codexHomePath,
+            "sessions",
+            "2026",
+            "08",
+            "20",
+            `rollout-2026-08-20T10-00-00-${sessionId}.jsonl`,
+          ),
+          contents: [
+            encodeTranscriptRecord({
+              type: "session_meta",
+              payload: { id: sessionId, cwd: workspace },
+            }),
+            userRecord("First prompt"),
+            ...Array.from({ length: middleCount }, (_, index) =>
+              index % 2 === 0 ? assistantRecord(longText) : userRecord(longText),
+            ),
+            userRecord("Latest prompt"),
+          ].join("\n"),
+          mtimeMs: nowMs - 60_000,
+        });
+
+        const outcomes = yield* runRecentThreadOutcomes({
+          claudeHomePath,
+          codexHomePath,
+          workspaceRoot: workspace,
+        });
+
+        expect(outcomes.map((outcome) => outcome._tag)).toEqual(["Importable"]);
+        const thread = outcomes[0]?._tag === "Importable" ? outcomes[0].thread : undefined;
+        expect(thread?.messages[0]).toMatchObject({ role: "user", text: "First prompt" });
+        expect(thread?.messages.at(-1)).toMatchObject({ role: "user", text: "Latest prompt" });
+        expect(thread?.messages).toHaveLength(200);
+        expect(thread?.omittedMessageCount).toBe(middleCount + 2 - 200);
+      }),
+    );
+
+    it.effect("counts a dropped Codex prompt once with its copies and context", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+        yield* TestClock.setTime(nowMs);
+        const claudeHomePath = yield* makeTempDir("t3code-codex-copies-claude-");
+        const codexHomePath = yield* makeTempDir("t3code-codex-copies-codex-");
+        const workspace = yield* makeTempDir("t3code-codex-copies-workspace-");
+        const sessionId = "019a5f00-0000-7000-8000-0000000000ab";
+        const message = (role: "user" | "assistant", text: string, turnId?: string) =>
+          encodeTranscriptRecord({
+            type: "response_item",
+            timestamp: "2026-08-20T10:00:00.000Z",
+            payload: {
+              type: "message",
+              role,
+              content: [{ type: role === "user" ? "input_text" : "output_text", text }],
+              ...(turnId === undefined
+                ? {}
+                : { internal_chat_message_metadata_passthrough: { turn_id: turnId } }),
+            },
+          });
+        const prompt = (text: string) => [
+          message("user", `<environment_context>cwd ${text}</environment_context>`, text),
+          encodeTranscriptRecord({
+            type: "event_msg",
+            timestamp: "2026-08-20T10:00:00.000Z",
+            payload: { type: "user_message", message: text },
+          }),
+          message("user", text, text),
+        ];
+        const turnCount = 300;
+        yield* writeTranscript({
+          filePath: path.join(
+            codexHomePath,
+            "sessions",
+            "2026",
+            "08",
+            "20",
+            `rollout-2026-08-20T10-00-00-${sessionId}.jsonl`,
+          ),
+          contents: [
+            encodeTranscriptRecord({
+              type: "session_meta",
+              payload: { id: sessionId, cwd: workspace },
+            }),
+            ...prompt("First prompt"),
+            ...Array.from({ length: turnCount }, (_, index) => [
+              message("assistant", `Reply ${index}`),
+              ...prompt(`Prompt ${index}`),
+            ]).flat(),
+          ].join("\n"),
+          mtimeMs: nowMs - 60_000,
+        });
+
+        const outcomes = yield* runRecentThreadOutcomes({
+          claudeHomePath,
+          codexHomePath,
+          workspaceRoot: workspace,
+        });
+
+        const thread = outcomes[0]?._tag === "Importable" ? outcomes[0].thread : undefined;
+        expect(thread?.messages[0]).toMatchObject({ role: "user", text: "First prompt" });
+        expect(thread?.messages.at(-1)).toMatchObject({
+          role: "user",
+          text: `Prompt ${turnCount - 1}`,
+        });
+        expect(thread?.messages).toHaveLength(200);
+        expect(thread?.omittedMessageCount).toBe(1 + turnCount * 2 - 200);
       }),
     );
 

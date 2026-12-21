@@ -69,6 +69,7 @@ function providerWithModels(
     readonly id: string;
     readonly name: string;
     readonly description: string | null;
+    readonly group?: string;
   }>,
   currentModelId: string | null,
 ): ReturnType<typeof buildCheckedAcpRegistrySnapshot> {
@@ -396,6 +397,15 @@ describe("acpRegistrySnapshotReadiness", () => {
     ]);
   });
 
+  it("keeps an emoji whole when a model name reaches the display length limit", () => {
+    const live = normalizeAcpRegistryLiveConfiguration([], undefined, {
+      currentModelId: "demo",
+      availableModels: [{ modelId: "demo", name: `${"x".repeat(159)}🚀` }],
+    });
+
+    expect(live.models[0]?.name).toBe("x".repeat(159));
+  });
+
   it("keeps a default model only when the agent advertises none", () => {
     const snapshot = buildCheckedAcpRegistrySnapshot({
       ...identity,
@@ -515,6 +525,39 @@ describe("acpRegistrySnapshotReadiness", () => {
     expect(liveSelected.models.map((m) => m.slug)).toEqual(["auto", "qmodel", "kmodel"]);
     expect(liveSelected.models.find((m) => m.slug === "qmodel")?.isDefault).toBe(true);
     expect(liveSelected.models.find((m) => m.slug === "auto")?.isDefault).not.toBe(true);
+  });
+  it("keeps select group names as sub-providers when a provisional session reuses the probe", () => {
+    const provider = providerWithModels(
+      [
+        { id: "free/glm", name: "GLM", description: null, group: "Free" },
+        { id: "paid/glm", name: "GLM", description: null, group: "Paid" },
+      ],
+      "free/glm",
+    );
+    expect(provider.models.map((m) => m.subProvider)).toEqual(["Free", "Paid"]);
+
+    const live = applyAcpRegistryLiveConfiguration(
+      provider,
+      {
+        models: [{ id: "default", name: "Default", description: null }],
+        currentModelId: "default",
+        configOptions: [
+          {
+            id: "effort",
+            label: "Effort",
+            type: "select",
+            options: [{ id: "high", label: "High" }],
+            currentValue: "high",
+          },
+        ],
+        modelsFromModelSelect: false,
+      },
+      [],
+    );
+    expect(live.models.map((m) => [m.slug, m.subProvider])).toEqual([
+      ["free/glm", "Free"],
+      ["paid/glm", "Paid"],
+    ]);
   });
 });
 

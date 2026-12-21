@@ -16,6 +16,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2DomainEvent,
   type ScheduledTask,
 } from "@t3tools/contracts";
@@ -335,16 +336,48 @@ describe("idleCompactionWindow", () => {
     };
     expect(idleCompactionWindow(sideChat, NOW_MS)).toBeNull();
   });
+
+  it.each([
+    { label: "a completed compaction after the usage", offset: 1_000, expected: false },
+    { label: "usage measured after the compaction", offset: -1_000, expected: true },
+    { label: "a failed compaction", status: "failed", offset: 1_000, expected: true },
+    { label: "another provider thread's compaction", other: true, offset: 1_000, expected: true },
+  ] as const)("treats usage as current with $label: $expected", (test) => {
+    const data = records({ cacheExpiresInMs: 60 * MINUTE_MS });
+    const compactedAt = at(test.offset);
+    data.turnItems = [
+      {
+        id: TurnItemId.make("compaction"),
+        threadId,
+        runId,
+        nodeId: NodeId.make("root-node"),
+        providerThreadId:
+          "other" in test ? ProviderThreadId.make("other-provider-thread") : providerThreadId,
+        providerTurnId: data.providerTurns[0]!.id,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        type: "compaction",
+        driver: ProviderDriverKind.make("claudeAgent"),
+        status: "status" in test ? test.status : "completed",
+        title: "Context compacted",
+        startedAt: compactedAt,
+        completedAt: compactedAt,
+        updatedAt: compactedAt,
+      },
+    ];
+    expect(idleCompactionWindow(data, NOW_MS) !== null).toBe(test.expected);
+  });
 });
 
 describe("IdleCompactionService", () => {
   it.effect.each([
-    { mode: "onReturn", reads: 0 },
-    { mode: "beforeCacheExpires", reads: 1 },
-    { mode: "beforeCacheExpires", override: "off", reads: 0 },
-    { mode: "beforeCacheExpires", projectDisabled: true, reads: 0 },
-    { mode: "beforeCacheExpires", driver: "codex", instance: "codex", reads: 0 },
-    { mode: "beforeCacheExpires", unconfigured: true, reads: 1 },
+    { mode: "onReturn", reads: 0, dispatches: 0 },
+    { mode: "beforeCacheExpires", reads: 2, dispatches: 1 },
+    { mode: "beforeCacheExpires", override: "off", reads: 0, dispatches: 0 },
+    { mode: "beforeCacheExpires", projectDisabled: true, reads: 0, dispatches: 0 },
+    { mode: "beforeCacheExpires", driver: "codex", instance: "codex", reads: 0, dispatches: 0 },
+    { mode: "beforeCacheExpires", unconfigured: true, reads: 2, dispatches: 1 },
   ] as const)(
     "loads history only for eligible idle compaction: $mode/$override/$projectDisabled/$instance/$unconfigured",
     (scenario) => {
@@ -443,12 +476,15 @@ describe("IdleCompactionService", () => {
           yield* Deferred.await(done);
         }).pipe(Effect.provide(runtimeLayer), Effect.withTracer(tracer));
         expect(historyReads).toBe(test.reads);
-        expect(dispatches).toBe(test.reads);
+        expect(dispatches).toBe(test.dispatches);
       });
     },
   );
 
-  it.effect("keeps the latest run's compaction when an earlier run reports completed again", () =>
+  it.effect.each([
+    { label: "an earlier run reports completed again", queued: false },
+    { label: "a message still queued at completion is removed", queued: true },
+  ] as const)("keeps the latest run's compaction when $label", (test) =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
       const base = records({ cacheExpiresInMs: 10 * MINUTE_MS });
@@ -471,7 +507,13 @@ describe("IdleCompactionService", () => {
       };
       const data: IdleCompactionRecords = {
         ...base,
-        runs: [earlierRun, laterRun, cancelledRun],
+        runs: [
+          earlierRun,
+          laterRun,
+          test.queued
+            ? { ...cancelledRun, status: "queued" as const, completedAt: null }
+            : cancelledRun,
+        ],
         messages: [
           ...base.messages,
           { ...base.messages[0]!, id: laterMessageId, runId: laterRunId, text: "Keep going" },
@@ -493,17 +535,19 @@ describe("IdleCompactionService", () => {
         const service = yield* IdleCompactionService.make;
         yield* service.start();
         yield* Effect.yieldNow;
-        // Run 2 is already completed in storage; emit only run 1's late completion so dispatch
-        // proves IdleCompactionService retargeted from run 1 to run 2.
+        // Run 2 is already completed in storage; emit only run 1's late completion, or the removal
+        // of the message queued behind run 2, so dispatch proves IdleCompactionService retargeted
+        // to run 2.
+        const changedRun = test.queued ? cancelledRun : earlierRun;
         yield* sink.write({
           events: [
             {
-              id: EventId.make(`completed-${earlierRun.id}`),
+              id: EventId.make(`updated-${changedRun.id}`),
               type: "run.updated",
               threadId,
-              runId: earlierRun.id,
+              runId: changedRun.id,
               occurredAt: at(),
-              payload: earlierRun,
+              payload: changedRun,
             },
           ],
         });

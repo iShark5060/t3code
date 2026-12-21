@@ -670,7 +670,7 @@ export class AuthMcpApprovalError extends Schema.TaggedError<AuthMcpApprovalErro
 ) {}
 
 export const AuthMcpTokenRequest = Schema.Struct({
-  grant_type: Schema.optionalKey(Schema.String),
+  grant_type: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
   code: Schema.optionalKey(Schema.RedactedFromValue(Schema.String)),
   redirect_uri: Schema.optionalKey(Schema.String),
   client_id: Schema.optionalKey(Schema.String),

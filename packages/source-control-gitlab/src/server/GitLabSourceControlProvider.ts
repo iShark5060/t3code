@@ -11,6 +11,7 @@ import {
 import * as GitLabCli from "./GitLabCli.ts";
 import * as GitLabChangeRequestTemplate from "./gitLabChangeRequestTemplate.ts";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
+import { makeKeyringCliProcess } from "@t3tools/source-control-core/server/keyringCliProcess";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import {
   combinedAuthOutput,
@@ -99,7 +100,7 @@ const GITLAB_HOST_NOT_LOGGED_IN_PATTERN =
   /\bnot (?:been )?authenticated with glab\b|\bno gitlab instances? ha(?:s|ve) been authenticated\b/iu;
 
 function refineUnknownGitLabRemote(input: SourceControlUnknownRemoteRefinementInput) {
-  const host = input.context.provider.name.toLowerCase();
+  const host = (input.context.requestedHost ?? input.context.provider.name).toLowerCase();
   const output = combinedAuthOutput(input.auth);
   const authenticated = parseGitLabAuthStatusHosts(output).some(
     (entry) => entry.account !== null && entry.host === host,
@@ -112,7 +113,10 @@ function refineUnknownGitLabRemote(input: SourceControlUnknownRemoteRefinementIn
   return {
     kind: SourceControlProviderKind.make("gitlab"),
     name: "GitLab Self-Hosted",
-    baseUrl: input.context.provider.baseUrl,
+    baseUrl:
+      input.context.requestedHost === undefined
+        ? input.context.provider.baseUrl
+        : `https://${input.context.requestedHost}`,
   } as const;
 }
 
@@ -172,7 +176,10 @@ export const discovery = {
       : GitLabCli.WITHOUT_ENVIRONMENT_TOKEN;
   },
   // glab host matching requires the remote's exact spelling.
-  remoteRefinementArgs: ({ provider, remoteUrl }) => {
+  remoteRefinementArgs: ({ provider, remoteUrl, requestedHost }) => {
+    if (requestedHost !== undefined) {
+      return ["auth", "status", "--hostname", requestedHost];
+    }
     const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/]+)/iu.exec(remoteUrl.trim())?.[1];
     const remoteHost = authority
       ? authority.slice(authority.lastIndexOf("@") + 1)
@@ -190,7 +197,8 @@ export const discovery = {
 
 export const make = Effect.gen(function* () {
   const gitlab = yield* GitLabCli.GitLabCli;
-  const { git, process } = yield* SourceControlHost.SourceControlHost;
+  const { git } = yield* SourceControlHost.SourceControlHost;
+  const process = yield* makeKeyringCliProcess;
 
   const publishHost = Effect.fn("GitLabSourceControlProvider.publishHost")(
     function* ({ cwd }: { readonly cwd: string }) {

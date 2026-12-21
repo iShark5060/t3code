@@ -4,6 +4,7 @@ import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId } from "@t3tools/contracts";
 import { it as effectIt } from "@effect/vitest";
+import * as NodeNet from "node:net";
 import type * as NodeOS from "node:os";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -161,6 +162,19 @@ describe("resolveBoundEndpoints", () => {
         interfaces: INTERFACES,
       }),
     ).toEqual([]);
+  });
+
+  it("reports an explicit bind to Tailscale's IPv6 address as the tailnet route", () => {
+    for (const host of ["fd7a:115c:a1e0::1", "FD7A:115C:A1E0::1", "fd7a:115c:a1e0:0:0:0:0:1"]) {
+      expect(
+        resolveBoundEndpoints({
+          platform: "linux",
+          host,
+          port: 3773,
+          interfaces: INTERFACES,
+        }),
+      ).toEqual([{ kind: "tailnet", httpBaseUrl: "http://[fd7a:115c:a1e0::1]:3773/" }]);
+    }
   });
 
   it("reports only the tailnet address on a cloud VM, whose private network no client shares", () => {
@@ -392,5 +406,42 @@ describe("DirectEndpoints Tailscale Serve", () => {
         yield* Deferred.succeed(finishOlderResolveBridge, undefined);
         expect(yield* Fiber.join(olderResolve)).toEqual(expectedThird);
       }),
+  );
+});
+
+describe("probeCloudMetadata", () => {
+  const probeAgainst = (onConnection: (socket: NodeNet.Socket) => void) =>
+    Effect.acquireRelease(
+      Effect.promise(
+        () =>
+          new Promise<NodeNet.Server>((resolve) => {
+            const server = NodeNet.createServer(onConnection);
+            server.listen(0, "127.0.0.1", () => resolve(server));
+          }),
+      ),
+      (server) => Effect.sync(() => server.close()),
+    ).pipe(
+      Effect.flatMap((server) =>
+        DirectEndpoints.probeCloudMetadata(
+          "127.0.0.1",
+          (server.address() as NodeNet.AddressInfo).port,
+        ),
+      ),
+    );
+
+  effectIt.effect("does not treat a bare TCP accept as a metadata service", () =>
+    Effect.gen(function* () {
+      expect(yield* probeAgainst((socket) => socket.destroy())).toBe(false);
+    }),
+  );
+
+  effectIt.effect("detects a metadata service that answers over HTTP", () =>
+    Effect.gen(function* () {
+      expect(
+        yield* probeAgainst((socket) =>
+          socket.once("data", () => socket.end("HTTP/1.0 401 Unauthorized\r\n\r\n")),
+        ),
+      ).toBe(true);
+    }),
   );
 });

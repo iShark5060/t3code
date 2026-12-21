@@ -6,10 +6,12 @@ import {
   ThreadId,
   type PullRequestCheck,
   type ScopedThreadRef,
+  type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import { DraftId } from "~/composerDraftStore";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
+
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -17,6 +19,7 @@ import "~/index.css";
 const state = vi.hoisted(() => ({
   title: "Test PR",
   issuesSupported: false,
+  checksSupported: false,
   isDraft: false,
   headSha: "shown-head",
   status: "success" as PullRequestCheck["status"],
@@ -44,7 +47,15 @@ vi.mock(import("~/state/entities"), async (importOriginal) => ({
     new Map([
       [
         EnvironmentId.make("environment"),
-        { environment: { capabilities: { pullRequests: true, issues: state.issuesSupported } } },
+        {
+          environment: {
+            capabilities: {
+              pullRequests: true,
+              pullRequestChecks: state.checksSupported,
+              issues: state.issuesSupported,
+            },
+          },
+        },
       ],
     ])) as never,
   useProjects: (() => state.projects) as never,
@@ -84,8 +95,8 @@ const queryData = () => ({
 });
 vi.mock(import("~/state/query"), async (importOriginal) => ({
   ...(await importOriginal()),
-  useEnvironmentQuerySelector: ((_atom: unknown, select: (result: unknown) => unknown) =>
-    select(AsyncResult.success(queryData()))) as never,
+  useEnvironmentQuerySelector: ((atom: unknown, select: (result: unknown) => unknown) =>
+    select(atom === null ? AsyncResult.initial() : AsyncResult.success(queryData()))) as never,
   useEnvironmentQueryIsNewer: () => true,
   useEnvironmentQueryRefresh: () => ({ refresh: vi.fn(), isPending: () => false }),
   useEnvironmentQuery: (() => ({
@@ -131,6 +142,7 @@ vi.mock(import("../ui/toast"), async (original) => {
 
 import { act, render as renderUi } from "../../../test/render";
 import { useComposerDraftStore } from "~/composerDraftStore";
+import { pullRequestEnvironment } from "~/state/pullRequests";
 import { removeThreadDetailsExpanded } from "~/threadDetailsExpandedStore";
 import { useUiStateStore } from "~/uiStateStore";
 import { ThreadDetailsPrRow } from "./ThreadDetailsPrRow";
@@ -233,6 +245,7 @@ async function setup() {
   state.updateToast.mockReset();
 
   state.issuesSupported = false;
+  state.checksSupported = false;
   state.title = "Test PR";
   state.headSha = "shown-head";
   state.isDraft = false;
@@ -247,6 +260,67 @@ async function setup() {
   useUiStateStore.getState().setPullRequestMergeMethod("merge");
   return renderUi(null);
 }
+
+it.each([
+  { name: "its checked-out pull request", checkout: "https://github.com/Owner/Repo/pull/1/" },
+  { name: "another pull request's checkout", checkout: "https://github.com/owner/repo/pull/2" },
+  { name: "a worktree still being prepared", checkout: undefined },
+])("hands off Fix in a thread with $name", async ({ checkout }) => {
+  await using screen = await setup();
+  state.status = "failure";
+  state.projects = [repositoryProject];
+  state.prepareThread.mockResolvedValue({
+    _tag: "Success",
+    value: {
+      branch: "feature",
+      worktreePath: "/workspace/pr",
+      isOnPullRequestHead: true,
+      pullRequest: { url: "https://github.com/owner/repo/pull/1" },
+    },
+  });
+  state.pullRequests = [
+    {
+      host: "github.com",
+      repository: "owner/repo",
+      number: 1,
+      url: "https://github.com/owner/repo/pull/1",
+      source: "manual",
+      linkedAt: "2026-10-30T00:00:00.000Z",
+      snapshot: null,
+      stack: null,
+    },
+  ];
+  useComposerDraftStore.getState().setPrompt(threadRef, "Keep my notes");
+  await act(async () => {
+    await screen.rerender(
+      <ThreadDetailsThreadPrRows
+        threadRef={threadRef}
+        project={repositoryProject as never}
+        handoffDisabled={checkout === undefined}
+        checkout={
+          checkout === undefined ? undefined : { target: threadRef, pullRequestUrl: checkout }
+        }
+      />,
+    );
+  });
+  const fix = [...screen.container.querySelectorAll("button")].find(
+    (button) => button.textContent?.trim() === "Fix",
+  )!;
+  await clickButton(screen.container, "Fix");
+  const prompt = useComposerDraftStore.getState().getComposerDraft(threadRef)?.prompt;
+  if (checkout === undefined) {
+    expect(fix.disabled).toBe(true);
+    expect(prompt).toBe("Keep my notes");
+    expect(state.prepareThread).not.toHaveBeenCalled();
+  } else if (checkout.endsWith("/1/")) {
+    expect(prompt).toContain("Keep my notes");
+    expect(prompt).toContain("https://github.com/owner/repo/pull/1");
+    expect(state.prepareThread).not.toHaveBeenCalled();
+  } else {
+    expect(prompt).toBe("Keep my notes");
+    await vi.waitFor(() => expect(state.prepareThread).toHaveBeenCalled());
+  }
+});
 
 it("adds the failing checks to a given composer instead of opening a new thread", async () => {
   await using screen = await setup();
@@ -271,6 +345,66 @@ it("adds the failing checks to a given composer instead of opening a new thread"
   expect(useComposerDraftStore.getState().getComposerDraft(threadRef)?.prompt).toContain(
     "https://github.com/owner/repo/pull/1",
   );
+});
+
+it("mounts and reads only the linked pull requests near the scrolled view", async () => {
+  await using screen = await setup();
+  state.checksSupported = true;
+  state.projects = [repositoryProject];
+  const count = 40;
+  const date = "2026-10-30T00:00:00.000Z";
+  state.pullRequests = Array.from({ length: count }, (_, index): ThreadPullRequestLink => {
+    const number = index + 1;
+    return {
+      host: "github.com",
+      repository: "owner/repo",
+      number,
+      url: `https://github.com/owner/repo/pull/${number}`,
+      source: "manual",
+      linkedAt: date,
+      snapshot: {
+        title: `Synthetic PR ${number}`,
+        state: number === 1 ? "open" : "closed",
+        headBranch: `topic-${number}`,
+        baseBranch: "main",
+        isDraft: false,
+        updatedAt: date,
+        syncedAt: date,
+      },
+      stack: null,
+    };
+  });
+  using details = vi.spyOn(pullRequestEnvironment, "detail");
+  using checks = vi.spyOn(pullRequestEnvironment, "checks");
+  await screen.rerender(
+    <div data-testid="scroller" className="h-48 overflow-y-auto">
+      <ThreadDetailsThreadPrRows threadRef={threadRef} project={repositoryProject} />
+    </div>,
+  );
+  await clickButton(screen.container, `Show ${count - 1} more`);
+
+  const requested = (calls: typeof details.mock.calls | typeof checks.mock.calls) =>
+    new Set(calls.map(([{ input }]) => input.number));
+  await vi.waitFor(() => expect(requested(checks.mock.calls)).toContain(2));
+  expect(requested(details.mock.calls)).not.toContain(count);
+  expect(requested(checks.mock.calls)).not.toContain(count);
+  const mountedRows = () =>
+    screen.container.querySelectorAll(
+      '[data-thread-details-pr-list] button[aria-label^="Pull request #"]',
+    ).length;
+  await vi.waitFor(() => {
+    expect(mountedRows()).toBeGreaterThan(0);
+    expect(mountedRows()).toBeLessThan(count / 2);
+  });
+
+  const scroller = screen.container.querySelector<HTMLElement>('[data-testid="scroller"]')!;
+  scroller.scrollTop = scroller.scrollHeight;
+  await vi.waitFor(() => {
+    expect(requested(details.mock.calls)).toContain(count);
+    expect(requested(checks.mock.calls)).toContain(count);
+    expect(mountedRows()).toBeGreaterThan(0);
+    expect(mountedRows()).toBeLessThan(count / 2);
+  });
 });
 
 const repositoryClone = {

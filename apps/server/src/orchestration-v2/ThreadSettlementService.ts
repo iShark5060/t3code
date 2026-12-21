@@ -238,6 +238,7 @@ export function isAutoSettlementCandidate(
   // A guest is waiting on the owner; settling would hide the Request.
   if ((thread.pendingGuestMessageCount ?? 0) > 0) return false;
   if (thread.activityRunStatus != null) return false;
+  if (thread.hasQueuedUserMessage === true) return false;
   const pendingTasks = thread.pendingBackgroundTasks ?? [];
   if (backgroundWorkHoldsCompletion(pendingTasks)) return false;
   // Settling ends a watch, which would silently drop a reviewer's later comments.
@@ -926,6 +927,24 @@ export const make = Effect.gen(function* () {
         observeCompletion: {},
       });
       settleActionRunAt.set(threadId, settledAtMs);
+      const siblings = [...worktree.threads, ...worktree.archivedThreads];
+      const coveredSiblings: Array<{ readonly id: ThreadId; readonly settledAtMs: number }> = [];
+      // Mark queued siblings before releasing settleScriptSlot so they cannot run the script again.
+      for (const other of siblings) {
+        if (
+          other.id === threadId ||
+          other.settledAt === null ||
+          !pendingSettleScripts.isQueued(other.id, other.settledAt)
+        ) {
+          continue;
+        }
+        const otherSettledAtMs = DateTime.toEpochMillis(other.settledAt);
+        if (settleActionRunAt.get(other.id) !== otherSettledAtMs) {
+          settleActionRunAt.set(other.id, otherSettledAtMs);
+          coveredSiblings.push({ id: other.id, settledAtMs: otherSettledAtMs });
+        }
+        heldSettleScripts.delete(other.id);
+      }
       yield* (
         run.status === "started"
           ? (run.commandWritten ?? Effect.succeed(true))
@@ -938,7 +957,7 @@ export const make = Effect.gen(function* () {
               pendingSettleScripts.settle(threadId, settledAt).pipe(
                 Effect.andThen(
                   Effect.forEach(
-                    [...worktree.threads, ...worktree.archivedThreads],
+                    siblings,
                     (other) => {
                       if (
                         other.id === threadId ||
@@ -959,6 +978,11 @@ export const make = Effect.gen(function* () {
             : Effect.sync(() => {
                 if (settleActionRunAt.get(threadId) === settledAtMs) {
                   settleActionRunAt.delete(threadId);
+                }
+                for (const sibling of coveredSiblings) {
+                  if (settleActionRunAt.get(sibling.id) === sibling.settledAtMs) {
+                    settleActionRunAt.delete(sibling.id);
+                  }
                 }
               }),
         ),

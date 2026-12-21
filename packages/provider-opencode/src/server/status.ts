@@ -48,7 +48,11 @@ const OPENCODE_PRESENTATION = {
 class OpenCodeProbeError extends Schema.TaggedError<OpenCodeProbeError>()("OpenCodeProbeError", {
   cause: Schema.optional(Schema.Defect()),
   detail: Schema.String,
-}) {}
+}) {
+  override get message(): string {
+    return "OpenCode provider probe failed.";
+  }
+}
 
 const isOpenCodeProbeError = Schema.is(OpenCodeProbeError);
 
@@ -147,6 +151,18 @@ function formatOpenCodeProbeError(input: {
       installed: true,
       message:
         "macOS killed the OpenCode process due to an invalid code signature. The binary may be corrupted. Try reinstalling OpenCode.",
+    };
+  }
+
+  // 1.19+ refuses a 2.x database at startup; older 1.x builds fail re-running their first migration.
+  // Other migration failures look the same, so keep OpenCode's own detail.
+  if (
+    lower.includes("database is not empty and has no session table") ||
+    (lower.includes("failed to run the query") && lower.includes("create table"))
+  ) {
+    return {
+      installed: true,
+      message: `OpenCode 1.x cannot open its database. If OpenCode 2 has run on this machine, it converted the shared database and 1.x can no longer start; install OpenCode 2 (\`curl -fsSL https://opencode.ai/v2/install | bash\` or \`npm install -g @opencode/cli\`). Details: ${detail}`,
     };
   }
 
@@ -325,12 +341,14 @@ const releaseLine = (id: string) =>
     .toLowerCase()
     .split(/[-_]/)
     .map((token) => (/^\d+(\.\d+)?[bm]$/.test(token) ? token : token.replace(/[\d.]+/g, "")))
-    .join("");
+    .filter((token) => token !== "")
+    .join("-");
 
 /**
- * One OpenCode family can hold several model sizes, such as Gemini 4 Carbon and Hydrogen.
  * A release is legacy when deprecated, or when its family in the same sub-provider has a
- * newer active release whose id differs only in version or that is sold at the same price.
+ * newer active release whose id differs only in version, or that is sold at the same price
+ * and is no variant of another line (`gpt-astra-healthcare` extends `gpt-astra`). One
+ * family can hold several sizes, such as Gemini 4 Carbon and Hydrogen.
  */
 function markOpenCodeLegacy(
   entries: ReadonlyArray<{
@@ -338,8 +356,8 @@ function markOpenCodeLegacy(
     readonly release: OpenCodeRelease;
   }>,
 ): Array<ServerProviderModel> {
-  const familyKey = ({ providerID, family }: OpenCodeRelease) =>
-    family ? `${providerID}/${family}` : undefined;
+  const familyKey = ({ providerID, id, family }: OpenCodeRelease) =>
+    family && !id.startsWith("~") ? `${providerID}/${family}` : undefined;
   const active = new Map<
     string,
     Array<{ readonly released: number; readonly line: string; readonly price: string | undefined }>
@@ -354,6 +372,16 @@ function markOpenCodeLegacy(
       price: release.price,
     });
     active.set(key, releases);
+  }
+  for (const [key, releases] of active) {
+    active.set(
+      key,
+      releases.map((release) =>
+        releases.some((other) => release.line.startsWith(`${other.line}-`))
+          ? { ...release, price: undefined }
+          : release,
+      ),
+    );
   }
   return entries.map(({ model, release }) => {
     const key = familyKey(release);
@@ -876,7 +904,8 @@ export function openCode2SkillsToServerProviderSkills(
       const description = trimOptional(skill.description);
       return {
         name: skill.id,
-        path: skill.path,
+        // Built-ins report a virtual `/builtin/<id>.md`; name them like OpenCode 1 so clients know no file exists.
+        path: skill.path === `/builtin/${skill.id}.md` ? `skill://${skill.id}` : skill.path,
         enabled: true,
         ...(skill.name === skill.id ? {} : { displayName: skill.name }),
         ...(description ? { description, shortDescription: description } : {}),

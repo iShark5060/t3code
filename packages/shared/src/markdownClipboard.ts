@@ -163,15 +163,9 @@ function serializeTable(table: Element): string {
   return `${BLOCK_GUARD}${lines.join(`\n${BLOCK_GUARD}`)}\n\n`;
 }
 
-function serializeListItem(
-  item: Element,
-  ordered: boolean,
-  index: number,
-  inTableCell: boolean,
-): string {
+function serializeListItem(item: Element, bullet: string, inTableCell: boolean): string {
   const checkbox = item.querySelector<HTMLInputElement>(LIST_ITEM_CHECKBOX);
   const task = checkbox ? `${checkboxMarker(checkbox)} ` : "";
-  const bullet = ordered ? `${index}. ` : "- ";
   const marker = `${bullet}${task}`;
   let content = outsideCode(serializeChildren(item, inTableCell), (prose) =>
     prose.replace(/\n{3,}/g, "\n\n"),
@@ -202,9 +196,11 @@ function numberedListItems(list: Element): { item: Element; number: number }[] {
     });
 }
 
-function serializeList(list: Element, ordered: boolean, inTableCell: boolean): string {
+function serializeList(list: Element, inTableCell: boolean, alternate: boolean): string {
   const items = numberedListItems(list);
   if (items.length === 0) return "";
+  const ordered = list.tagName === "OL";
+  const delimiter = ordered ? (alternate ? ")" : ".") : alternate ? "*" : "-";
   // CommonMark markers stop at nine digits and only the first sets the numbering, so items
   // counted on from a valid marker stay at the limit instead of turning into paragraph text.
   let cap = Infinity;
@@ -212,9 +208,9 @@ function serializeList(list: Element, ordered: boolean, inTableCell: boolean): s
     .map(({ item, number }, index) => {
       if (index === 0 || item.hasAttribute("value")) {
         cap = number <= 999_999_999 ? 999_999_999 : Infinity;
-        return serializeListItem(item, ordered, number, inTableCell);
       }
-      return serializeListItem(item, ordered, Math.min(number, cap), inTableCell);
+      const bullet = ordered ? `${Math.min(number, cap)}${delimiter} ` : `${delimiter} `;
+      return serializeListItem(item, bullet, inTableCell);
     })
     .join("\n")}\n\n`;
 }
@@ -533,9 +529,22 @@ function serializeChildren(node: Node, inTableCell = false, following = ""): str
   // A bare URL can absorb the next link or emphasis marker. Serialize right to left
   // so Words sees the actual Markdown that follows, without reserializing siblings.
   const parts: string[] = [];
+  const alternates: boolean[] = [];
+  let previousTag: string | undefined;
+  let alternate = false;
+  for (const child of node.childNodes) {
+    const element = child.nodeType === Node.ELEMENT_NODE ? (child as Element) : null;
+    const nextAlternate: boolean =
+      element !== null && element.tagName === previousTag && !alternate;
+    alternates.push(nextAlternate);
+    if (element !== null) {
+      previousTag = element.tagName;
+      alternate = nextAlternate;
+    }
+  }
   for (let i = node.childNodes.length - 1; i >= 0; i--) {
     const child = node.childNodes[i]!;
-    const next = serializeNode(child, inTableCell, following);
+    const next = serializeNode(child, inTableCell, following, alternates[i] === true);
     parts.push(next);
     if (!next) continue;
     if (startsLine(child)) following = "";
@@ -557,7 +566,12 @@ function serializeChildren(node: Node, inTableCell = false, following = ""): str
   return out;
 }
 
-function serializeNode(node: Node, inTableCell: boolean, following: string): string {
+function serializeNode(
+  node: Node,
+  inTableCell: boolean,
+  following: string,
+  alternateList = false,
+): string {
   if (node.nodeType === Node.TEXT_NODE) {
     let text = node.textContent ?? "";
     // A <br> already wrote the line ending that follows it.
@@ -656,9 +670,8 @@ function serializeNode(node: Node, inTableCell: boolean, following: string): str
       return alt && src ? `![${alt}](${src})` : "";
     }
     case "UL":
-      return serializeList(element, false, inTableCell);
     case "OL":
-      return serializeList(element, true, inTableCell);
+      return serializeList(element, inTableCell, alternateList);
     case "BLOCKQUOTE":
       return serializeBlockquote(element, inTableCell);
     case "TABLE":
@@ -999,6 +1012,12 @@ function collectHtmlCellText(node: Node, parts: string[], preformatted: boolean)
     }
     if (child.nodeType !== Node.ELEMENT_NODE) continue;
     const element = child as Element;
+    if (element.tagName === "IMG") {
+      if (!isSkippedElement(element, true) && !element.hasAttribute("hidden")) {
+        parts.push(element.getAttribute("alt") ?? "");
+      }
+      continue;
+    }
     if (isSkippedElement(element, true) && !element.hasAttribute("data-markdown-copy")) continue;
     if (element.tagName === "INPUT") {
       parts.push(checkboxMarker(element));

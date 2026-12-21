@@ -22,6 +22,15 @@ import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 
 const helium = BROWSER_IMPORT_SOURCES.find((source) => source.id === "helium")!;
 
+describe("BROWSER_IMPORT_SOURCES", () => {
+  it("reads Edge's Linux cookie key under Chromium's application name", () => {
+    assert.strictEqual(
+      BROWSER_IMPORT_SOURCES.find((source) => source.id === "edge")?.linuxSecretApplication,
+      "chromium",
+    );
+  });
+});
+
 const withSourceHome = Effect.fnUntraced(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3code-sources-" });

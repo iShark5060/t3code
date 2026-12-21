@@ -746,3 +746,24 @@ describe("auth pairing create --base-url", () => {
     }),
   );
 });
+
+describe("t3 auth --ttl", () => {
+  it.effect("rejects a TTL whose expiry date cannot be represented", () =>
+    Effect.gen(function* () {
+      const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-cli-auth-ttl-"));
+      const auth = (command: ReadonlyArray<string>, ttl: string) =>
+        runCli(["auth", ...command, "--base-dir", baseDir, `--ttl=${ttl}`, "--json"]);
+      for (const ttl of ["100000000000d", "Infinity"]) {
+        for (const command of [
+          ["pairing", "create"],
+          ["session", "issue"],
+        ]) {
+          const error = yield* auth(command, ttl).pipe(Effect.flip);
+          expect(JSON.stringify(error)).toMatch(
+            /PairingCredentialIssueError|SessionCredentialIssueError/,
+          );
+        }
+      }
+    }).pipe(provideCliTestLayers),
+  );
+});

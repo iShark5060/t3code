@@ -1,4 +1,7 @@
-import { trimOptionalString as trimmed } from "@t3tools/source-control-core/server/pullRequestUtils";
+import {
+  nonEmptyOptionalString,
+  trimOptionalString as trimmed,
+} from "@t3tools/source-control-core/server/pullRequestUtils";
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
 import * as Result from "effect/Result";
@@ -84,6 +87,7 @@ import type {
   ConversationComment,
   ConversationThreads,
   ConversationThreadComments,
+  GitActor,
   PullRequestConversation,
   ReactionGroup,
   ReviewDismissals,
@@ -161,6 +165,7 @@ interface CheckFields {
   readonly workflowName?: string | null | undefined;
   /** Absent for commit statuses and app-owned runs. */
   readonly workflowRun?: WorkflowRunFields | null | undefined;
+  readonly checkSuite?: { readonly id: string } | undefined;
   readonly startedAt?: string | null | undefined;
   readonly completedAt?: string | null | undefined;
   /** Branch protection requires this check; asked for on github.com only. */
@@ -239,6 +244,9 @@ const RawWorkflowRunsSchema = Schema.Struct({
       pull_requests: Schema.optional(Schema.Array(Schema.Struct({ number: Schema.Int }))),
       name: Schema.optional(Schema.NullOr(Schema.String)),
       html_url: Schema.optional(Schema.NullOr(Schema.String)),
+      event: Schema.optional(Schema.String),
+      head_branch: Schema.optional(Schema.NullOr(Schema.String)),
+      conclusion: Schema.optional(Schema.NullOr(Schema.String)),
       status: Schema.optional(Schema.NullOr(Schema.String)),
     }),
   ),
@@ -474,24 +482,25 @@ function toRequestedTeam(raw: object | null | undefined): PullRequestActor | nul
 }
 
 function toCommitActor(raw: {
+  readonly avatarUrl: string | null;
   readonly email?: string | null | undefined;
   readonly login?: string | null | undefined;
   readonly name?: string | null | undefined;
 }): PullRequestActor | null {
   // Unlinked commit signatures have no login; preserve name/email so co-authors remain visible.
   const login = trimmed(raw.login) ?? trimmed(raw.name) ?? trimmed(raw.email);
-  return login === null ? null : { login, name: trimmed(raw.name), avatarUrl: null };
+  return login === null ? null : { login, name: trimmed(raw.name), avatarUrl: raw.avatarUrl };
 }
 
-function toGraphqlCommitActor(raw: {
-  readonly name?: string | null | undefined;
-  readonly avatarUrl?: string | null | undefined;
-  readonly user?: { readonly login?: string | null | undefined } | null | undefined;
-}): PullRequestActor | null {
+function toGraphqlCommitActor(raw: GitActor): PullRequestActor | null {
   const login = trimmed(raw.user?.login) ?? trimmed(raw.name);
   return login === null
     ? null
-    : { login, name: trimmed(raw.name), avatarUrl: trimmed(raw.avatarUrl) };
+    : {
+        login,
+        name: trimmed(raw.name),
+        avatarUrl: trimmed(raw.user?.avatarUrl) ?? trimmed(raw.avatarUrl),
+      };
 }
 
 function toState(raw: {
@@ -691,6 +700,7 @@ const PULL_REQUEST_EVENTS = new Set(["pull_request", "pull_request_target"]);
 function toCheckEntries(raw: ReadonlyArray<CheckFields> | null | undefined): ReadonlyArray<{
   readonly check: PullRequestCheck;
   readonly workflowName: string | null;
+  readonly group: string;
   readonly at: string | null;
 }> {
   const lineageOf = (run: WorkflowRunFields) => `${run.workflow.id} ${run.event}`;
@@ -726,6 +736,7 @@ function toCheckEntries(raw: ReadonlyArray<CheckFields> | null | undefined): Rea
           ...(typeof check.isRequired === "boolean" ? { required: check.isRequired } : {}),
         },
         workflowName: trimmed(check.workflowName),
+        group: run?.workflow.id ?? check.checkSuite?.id ?? "status",
         at:
           status === "pending"
             ? STILL_RUNNING
@@ -1083,6 +1094,7 @@ export function toPullRequestSummary(
 export interface GitHubPullRequestWatchFingerprint {
   readonly status: string;
   readonly remarks: string;
+  readonly includesRemarkState: boolean;
 }
 
 type EditedConnection = WatchedPullRequest["comments"] | WatchedPullRequest["reviews"];
@@ -1110,12 +1122,16 @@ export function toPullRequestWatchFingerprint(
     status: [
       pr.state,
       pr.mergeable,
+      pr.mergeStateStatus,
       pr.headRefOid,
       stateCounts(contexts?.checkRunCountsByState ?? null),
       stateCounts(contexts?.statusContextCountsByState ?? null),
       pr.mergeQueueRemovals?.filteredCount ?? 0,
     ].join(" "),
+    includesRemarkState: pr.totalCommentsCount !== null,
     remarks: [
+      pr.updatedAt,
+      pr.totalCommentsCount,
       pr.comments.totalCount,
       newestEdit(pr.comments),
       pr.reviews?.totalCount ?? 0,
@@ -1126,6 +1142,8 @@ export function toPullRequestWatchFingerprint(
 }
 
 export interface GitHubPullRequestCore extends GitHubPullRequestDetail {
+  /** True when `labels` is only what could be read, so a label's absence from it proves nothing. */
+  readonly labelsIncomplete: boolean;
   readonly mergeQueueRemoval?: PullRequestMergeQueueRemoval;
   readonly maintainerCanModify: boolean;
   readonly canEditMaintainerEdits: boolean;
@@ -1172,10 +1190,31 @@ export function toRepositoryMergeCapabilities(
   };
 }
 
+/**
+ * The labels applied to a pull request, or null when the answer does not establish the whole set.
+ * A reader acting on a label's absence must not take a cut or unreadable page for an empty one.
+ */
+function appliedLabels<A extends { readonly name: string }>(
+  connection:
+    | {
+        readonly pageInfo?: { readonly hasNextPage: boolean };
+        readonly nodes: ReadonlyArray<A | null> | null;
+      }
+    | null
+    | undefined,
+): ReadonlyArray<A> | null {
+  if (connection?.nodes == null || connection.pageInfo?.hasNextPage === true) return null;
+  const labels = connection.nodes.flatMap((label) =>
+    label === null || trimmed(label.name) === null ? [] : [label],
+  );
+  return labels.length === connection.nodes.length ? labels : null;
+}
+
 export function toPullRequestCore(result: PullRequestCore.Result): GitHubPullRequestCore | null {
   const repository = result.repository;
   const pr = repository?.pullRequest;
   if (repository == null || pr == null) return null;
+  const labels = appliedLabels(pr.labels);
   const rollup = nodesOf(pr.commits)[0]?.commit.statusCheckRollup;
   const contexts = rollup?.contexts;
   const removal = nodesOf(pr.mergeQueueRemovals).at(-1);
@@ -1212,7 +1251,7 @@ export function toPullRequestCore(result: PullRequestCore.Result): GitHubPullReq
                 },
               ],
       ),
-      labels: nodesOf(pr.labels),
+      labels: labels ?? nodesOf(pr.labels),
       statusCheckRollup:
         rollup != null && contexts === undefined
           ? [
@@ -1226,6 +1265,7 @@ export function toPullRequestCore(result: PullRequestCore.Result): GitHubPullReq
             ]
           : toCheckContexts(nodesOf(contexts)),
     }),
+    labelsIncomplete: labels === null,
     headRepositoryNameWithOwner: trimmed(pr.headRepository?.nameWithOwner),
     maintainerCanModify: pr.maintainerCanModify,
     canEditMaintainerEdits:
@@ -1289,21 +1329,35 @@ const UNFINISHED_WORKFLOW_RUN_STATUSES = new Set([
   "in_progress",
 ]);
 
-/** Workflow runs GitHub has not finished, which may have no check runs on the head yet. */
-export function decodeUnfinishedWorkflowRunsJson(
+export interface GitHubWorkflowRunCheck {
+  readonly id: number;
+  readonly name: string;
+  readonly url: string | null;
+  readonly status: PullRequestCheckStatus;
+}
+
+/** GitHub can omit manually dispatched jobs from the rollup even after the run finishes. */
+export function decodeWorkflowRunChecksJson(
   raw: string,
-): Result.Result<ReadonlyArray<GitHubWorkflowRunApproval>, DecodeFailure> {
+  localHeadBranch: string | null,
+): Result.Result<ReadonlyArray<GitHubWorkflowRunCheck>, DecodeFailure> {
   const decoded = decodeWorkflowRuns(raw);
   if (!Result.isSuccess(decoded)) return Result.fail(decoded.failure);
   return Result.succeed(
-    decoded.success.workflow_runs
-      .filter((run) => UNFINISHED_WORKFLOW_RUN_STATUSES.has(run.status ?? ""))
-      .map((run) => ({
-        pullRequestNumbers: run.pull_requests?.map((pr) => pr.number) ?? [],
-        id: run.id,
-        name: trimmed(run.name) ?? `Workflow run ${run.id}`,
-        url: trimmed(run.html_url),
-      })),
+    decoded.success.workflow_runs.flatMap((run) => {
+      const manual = run.event === "workflow_dispatch";
+      if (manual && (localHeadBranch === null || run.head_branch !== localHeadBranch)) return [];
+      const pending = UNFINISHED_WORKFLOW_RUN_STATUSES.has(run.status ?? "");
+      if (!pending && !(manual && run.status === "completed" && run.conclusion)) return [];
+      return [
+        {
+          id: run.id,
+          name: trimmed(run.name) ?? `Workflow run ${run.id}`,
+          url: trimmed(run.html_url),
+          status: toCheckStatus(run),
+        },
+      ];
+    }),
   );
 }
 
@@ -1351,6 +1405,10 @@ export function toPullRequestActivityPage(
               authors: nodesOf(commit.authors).map((author) => ({
                 ...author,
                 login: author.user?.login ?? null,
+                avatarUrl:
+                  author.user && author.user.login === pr.author?.login
+                    ? trimmed(pr.author.avatarUrl)
+                    : null,
               })),
             })),
           ),
@@ -1392,6 +1450,7 @@ function toCheckContexts(nodes: ReadonlyArray<CheckContext>): ReadonlyArray<GitH
           ...check,
           workflowName: check.checkSuite.workflowRun?.workflow.name ?? null,
           workflowRun: check.checkSuite.workflowRun,
+          checkSuite: { id: check.checkSuite.id },
         }
       : check,
   );
@@ -1538,12 +1597,12 @@ function toReviewThreadEntries(
 ) {
   const threadNodes = nodesOf(threads);
   const entries = threadNodes.flatMap((thread): ReadonlyArray<GitHubReviewThreadEntry> => {
-    const path = thread.path || null;
+    const path = nonEmptyOptionalString(thread.path);
     const id = trimmed(thread.id);
     const loaded = nodesOf(thread.comments);
     // Hidden comments are left out, as in `toComments`; a thread with none left is dropped.
     const comments = loaded.filter((comment) => !comment.isMinimized);
-    if (path === null || id === null || comments.length === 0) return [];
+    if (!path || !id || (!comments.length && !thread.comments.pageInfo.hasNextPage)) return [];
     return [
       {
         thread: {

@@ -565,6 +565,37 @@ export const isUnpublishedRelease = (error: unknown): error is PinnedRuntimeInst
       HttpClientError.isHttpClientError(error.cause) &&
       error.cause.response?.status === 404));
 
+// Windows flushes only handles opened for writing and cannot open directories; NTFS journals
+// the rename itself.
+const syncPath = (fs: FileSystem.FileSystem, platform: NodeJS.Platform, target: string) =>
+  fs.open(target, { flag: platform === "win32" ? "r+" : "r" }).pipe(
+    Effect.flatMap((file) => file.sync),
+    Effect.scoped,
+  );
+
+/** Flushes a tree tar left in the page cache, so a crash after publishing cannot leave it truncated. */
+const syncTree = (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  platform: NodeJS.Platform,
+  directory: string,
+): Effect.Effect<void, import("effect/PlatformError").PlatformError> =>
+  fs.readDirectoryEntries(directory).pipe(
+    Effect.flatMap((entries) =>
+      Effect.forEach(
+        entries,
+        (entry) => {
+          const target = path.join(directory, entry.name);
+          if (entry.type === "Directory") return syncTree(fs, path, platform, target);
+          if (entry.type === "File") return syncPath(fs, platform, target);
+          return Effect.void;
+        },
+        { concurrency: 16, discard: true },
+      ),
+    ),
+    Effect.andThen(platform === "win32" ? Effect.void : syncPath(fs, platform, directory)),
+  );
+
 const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(function* (
   input: PinnedRuntimeInstallInput,
 ) {
@@ -663,6 +694,11 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
             new PinnedRuntimeInstallError({ step: "recording the completed install", cause }),
         ),
       );
+    yield* syncTree(fs, input.path, input.platform, stagingDir).pipe(
+      Effect.mapError(
+        (cause) => new PinnedRuntimeInstallError({ step: "flushing the staged runtime", cause }),
+      ),
+    );
     const published = yield* fs.rename(stagingDir, paths.versionDir).pipe(
       Effect.as(true),
       Effect.catch((cause) =>
@@ -682,14 +718,24 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
             Option.isSome(publishedSentinel) &&
             publishedSentinel.value.trim() === input.version
               ? Effect.succeed(false)
-              : Effect.fail(
-                  new PinnedRuntimeInstallError({
-                    step: "publishing the pinned runtime",
-                    cause,
-                  }),
-                ),
+              : Effect.fail(cause),
           ),
         ),
+      ),
+      // Windows briefly holds the staged t3.exe after validation runs it, or while antivirus scans it.
+      Effect.retry({
+        times: input.platform === "win32" ? 40 : 0,
+        schedule: Schedule.spaced("250 millis"),
+        while: (error) =>
+          error._tag === "PlatformError" &&
+          (error.reason._tag === "PermissionDenied" ||
+            error.reason._tag === "Busy" ||
+            error.reason._tag === "Unknown"),
+      }),
+      Effect.mapError((error) =>
+        error._tag === "PlatformError"
+          ? new PinnedRuntimeInstallError({ step: "publishing the pinned runtime", cause: error })
+          : error,
       ),
     );
     if (!published) yield* input.validate(paths);
@@ -1023,8 +1069,9 @@ const shellLauncherTargets = Effect.fn("cloud.pinned_runtime.shell_launcher_targ
 
 /**
  * Resolved executables rather than command lines: a server started through the `t3` symlink
- * shows up as `t3 serve`, possibly from another T3 home that runs this home's runtimes. Windows
- * has no symlink launcher, and its `t3.cmd` shim runs the absolute path, so command lines do there.
+ * shows up as `t3 serve`, possibly from another T3 home that runs this home's runtimes. Command
+ * lines would also expose every other process's arguments, and Windows' `t3.cmd` shim runs
+ * `versions\<version>\t3.exe` itself, so its executable path names the runtime too.
  */
 const runningExecutables = Effect.fn("cloud.pinned_runtime.running_executables")(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -1052,7 +1099,7 @@ const runningExecutables = Effect.fn("cloud.pinned_runtime.running_executables")
               "-NoProfile",
               "-NonInteractive",
               "-Command",
-              "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process | Select-Object -ExpandProperty CommandLine",
+              "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Property ExecutablePath | Select-Object -ExpandProperty ExecutablePath",
             ],
           }
         : { command: "lsof", args: ["-nP", "-w", "-d", "txt", "-F", "n"] }),

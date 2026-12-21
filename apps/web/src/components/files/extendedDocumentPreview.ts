@@ -20,6 +20,7 @@ import {
   imageFits,
   parseXml,
   repeat,
+  scriptNumber,
   text,
   type XmlNode,
 } from "./documentPreviewXml";
@@ -496,16 +497,6 @@ function withoutOdsDrawings(node: XmlNode): XmlNode | undefined {
   }
   return children ? { ...node, children } : node;
 }
-// Not markdownClipboard's scriptNumber: its import chain decodes entities through `document`, which workers lack.
-function odsScriptNumber(script: "sup" | "sub", value: string): string | undefined {
-  // A charge such as the 2+ of Ca²⁺ or the + of Na⁺ is a raised number too, as in the server text.
-  if (!/^(?:[+−-]?\d+[+−-]?|[+−-])$/u.test(value)) return undefined;
-  const glyphs = script === "sup" ? "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻" : "₀₁₂₃₄₅₆₇₈₉₊₋";
-  return value
-    .replace(/\+/gu, glyphs[10]!)
-    .replace(/[−-]/gu, glyphs[11]!)
-    .replace(/\d/gu, (digit) => glyphs[+digit]!);
-}
 // Calc saves a raised or lowered run, such as the 2 of m², as a span with a text style.
 // A nested span's own position, including baseline "0%", overrides its parent's.
 function withOdsScriptNumbers(
@@ -514,7 +505,7 @@ function withOdsScriptNumbers(
   script: "sup" | "sub" | null = null,
 ): XmlNode {
   if (node.name === "#text") {
-    const value = script && odsScriptNumber(script, node.text);
+    const value = script && scriptNumber(script, node.text);
     return value ? { ...node, text: value } : node;
   }
   const own =
@@ -812,20 +803,42 @@ export function openNotebook(bytes: ArrayBuffer): OfficeWorkerResult {
         }
         const output = record(group.output);
         const data = record(output.data);
-        for (const mime of ["image/png", "image/jpeg", "image/gif", "image/webp"]) {
-          if (data[mime]) {
-            const base64 = notebookText(data[mime], 4 * 1024 * 1024).replaceAll(/\s/g, "");
-            if (base64ImageFits(base64))
-              return { kind: "image" as const, text: `data:${mime};base64,${base64}` };
+        // Some writers label JPEG as image/jpg; it comes last so a standard key still wins.
+        let aliased: string | undefined;
+        for (const [key, mime] of [
+          ["image/png", "image/png"],
+          ["image/jpeg", "image/jpeg"],
+          ["image/gif", "image/gif"],
+          ["image/webp", "image/webp"],
+          ["image/jpg", "image/jpeg"],
+        ] as const) {
+          if (data[key]) {
+            // An oversized image is skipped like one with too many pixels, leaving the other outputs.
+            const saved = notebookText(data[key], Infinity);
+            const base64 = saved.length > 4 * 1024 * 1024 ? "" : saved.replaceAll(/\s/g, "");
+            if (base64 && base64ImageFits(base64)) {
+              const text = `data:${mime};base64,${base64}`;
+              if (key === mime) return { kind: "image" as const, text };
+              // A JPEG cut short still loads as a partial picture, so the alias must reach its end marker.
+              const tail = base64Bytes(base64.slice(4 * Math.ceil(base64.length / 4) - 8));
+              if (tail.at(-2) === 0xff && tail.at(-1) === 0xd9) aliased = text;
+            }
           }
         }
+        // The aliased image keeps the output it used to lose to, for when it does not decode.
+        const shown = (fallback: { kind: "text" | "html"; text: string }) =>
+          aliased === undefined
+            ? fallback
+            : fallback.text.trim()
+              ? { kind: "image" as const, text: aliased, fallback }
+              : { kind: "image" as const, text: aliased };
         const html = notebookText(data["text/html"]);
-        if (html.trim() && htmlImagesFit(html)) return { kind: "html" as const, text: html };
+        if (html.trim() && htmlImagesFit(html)) return shown({ kind: "html" as const, text: html });
         // Jupyter writes an empty or control-only text/plain beside the Markdown it renders.
         const plain = notebookPlainText(notebookText(data["text/plain"]));
         const plainIsBlank = !plain.trim();
         if (!plainIsBlank && output.text == null && output.output_type !== "stream") {
-          return { kind: "text" as const, text: plain };
+          return shown({ kind: "text" as const, text: plain });
         }
         const raw = notebookText(
           output.text ??
@@ -835,13 +848,14 @@ export function openNotebook(bytes: ArrayBuffer): OfficeWorkerResult {
         );
         const text =
           output.output_type === "stream" ? notebookStreamText(raw) : notebookPlainText(raw);
-        if (text.trim() || output.output_type !== "error") return { kind: "text" as const, text };
+        if (text.trim() || output.output_type !== "error")
+          return shown({ kind: "text" as const, text });
         const summary = [output.ename, output.evalue]
           .filter((part) => typeof part === "string")
           .map((part) => notebookPlainText(notebookText(part)))
           .filter((part) => part.trim().length > 0)
           .join(": ");
-        return { kind: "text" as const, text: summary };
+        return shown({ kind: "text" as const, text: summary });
       }).filter((output) => output.text.trim().length > 0),
     };
   });

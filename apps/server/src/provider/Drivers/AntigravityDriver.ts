@@ -30,6 +30,7 @@ import {
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -57,6 +58,7 @@ import {
   AntigravityProviderCapabilities,
   antigravityServesT3Code,
   antigravitySessionMode,
+  antigravityThinkingConfig,
   isAntigravityTextGenerationAvailable,
   legacyAntigravityFamily,
   OPEN_MODEL_ACCESS_RELEASE,
@@ -71,6 +73,8 @@ import {
   antigravityAuthLabel,
   antigravityAuthUsesBrowser,
   buildAntigravityAcpSpawnInput,
+  antigravityTokenRefreshUnreachable,
+  ANTIGRAVITY_SIGN_IN_UNVERIFIED_MESSAGE,
   isAntigravitySignInRequiredError,
   prepareAntigravityProfile,
   resolveAntigravityInstanceDirectories,
@@ -477,7 +481,11 @@ export const AntigravityDriver: ProviderDriver<
       cachedStatus?.instanceId === instanceId &&
       cachedStatus.driver === DRIVER &&
       cachedStatus.auth.type === auth.authMethod
-        ? { version: cachedStatus.version, slashCommands: cachedStatus.slashCommands }
+        ? {
+            version: cachedStatus.version,
+            slashCommands: cachedStatus.slashCommands,
+            models: cachedStatus.models,
+          }
         : undefined;
     for (const directory of [
       directories.runtimeTemp,
@@ -809,6 +817,26 @@ export const AntigravityDriver: ProviderDriver<
           ),
         start: () =>
           startCompatible().pipe(
+            Effect.catchIf(isAntigravitySignInRequiredError, (cause) =>
+              antigravityTokenRefreshUnreachable(profileDirectory).pipe(
+                Effect.provideService(FileSystem.FileSystem, fileSystem),
+                Effect.provideService(Path.Path, path),
+                Effect.flatMap((unreachable) =>
+                  Effect.fail(
+                    unreachable
+                      ? new AcpErrors.AcpTransportError({
+                          detail: ANTIGRAVITY_SIGN_IN_UNVERIFIED_MESSAGE,
+                          cause: new ProviderSetupError({
+                            instanceId,
+                            operation: "runtime",
+                            detail: ANTIGRAVITY_SIGN_IN_UNVERIFIED_MESSAGE,
+                          }),
+                        })
+                      : cause,
+                  ),
+                ),
+              ),
+            ),
             Effect.tapError((cause): Effect.Effect<void> =>
               runtimeInput.onAuthorizationUrl === undefined &&
               isAntigravitySignInRequiredError(cause)
@@ -820,7 +848,7 @@ export const AntigravityDriver: ProviderDriver<
     });
 
     const makeDisposableRuntime = Effect.fn("AntigravityDriver.makeDisposableRuntime")(function* (
-      input: Pick<AntigravityAcpRuntimeInput, "onAuthorizationUrl">,
+      input: Pick<AntigravityAcpRuntimeInput, "onAuthorizationUrl" | "requestLogger">,
     ) {
       const cwd = yield* fileSystem
         .makeTempDirectoryScoped({ prefix: "t3-antigravity-setup-" })
@@ -850,6 +878,7 @@ export const AntigravityDriver: ProviderDriver<
         cwd,
         mcpServers: [],
         ...(input.onAuthorizationUrl ? { onAuthorizationUrl: input.onAuthorizationUrl } : {}),
+        ...(input.requestLogger ? { requestLogger: input.requestLogger } : {}),
       });
       return {
         ...runtime,
@@ -942,21 +971,24 @@ export const AntigravityDriver: ProviderDriver<
       };
     });
 
+    let modelsReadAtMs = Number.NEGATIVE_INFINITY;
+    const MODEL_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1_000;
     const publishCatalog = Effect.fn("AntigravityDriver.publishCatalog")(function* (
       started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
       runtime: Pick<
         AcpSessionRuntime.AcpSessionRuntime["Service"],
-        "getEvents" | "drainEvents" | "setModel"
+        "getEvents" | "drainEvents" | "setModel" | "setConfigOption"
       >,
     ) {
-      yield* provider.onSessionStarted(started);
+      modelsReadAtMs = yield* Clock.currentTimeMillis;
+      yield* provider.onSessionStarted(started, undefined, { fromCatalogProbe: true });
       yield* authFlow.onSignedInElsewhere;
       yield* Stream.runForEach(runtime.getEvents(), (event) => {
         if (event._tag === "EventStreamBarrier") {
           return Deferred.succeed(event.acknowledge, undefined).pipe(Effect.asVoid);
         }
         if (event._tag === "ConfigOptionsUpdated") {
-          return provider.onConfigOptionsUpdated(event.configOptions, { fromCatalogProbe: true });
+          return provider.onConfigOptionsUpdated(event.configOptions, { reportsDefaults: true });
         }
         return event._tag === "AvailableCommandsUpdated"
           ? provider.onAvailableCommands(event.availableCommands)
@@ -965,6 +997,7 @@ export const AntigravityDriver: ProviderDriver<
       // Thinking levels differ per model and are reported only for the selected one.
       const configOptions = started.sessionSetupResult.configOptions ?? [];
       const current = configOptions.find((option) => option.id === "model")?.currentValue;
+      const thinking = antigravityThinkingConfig(configOptions);
       const otherModels = antigravityModelOptions(configOptions).filter(
         (model) => model.value !== current,
       );
@@ -972,7 +1005,15 @@ export const AntigravityDriver: ProviderDriver<
         for (const model of otherModels) {
           yield* runtime.setModel(model.value).pipe(Effect.ignore);
         }
-        yield* runtime.setModel(current).pipe(Effect.ignore);
+        // Switching back can reset the starting model's thinking level.
+        yield* runtime.setModel(current).pipe(
+          Effect.andThen(() =>
+            thinking === undefined
+              ? Effect.void
+              : runtime.setConfigOption(thinking.id, thinking.currentValue),
+          ),
+          Effect.ignore,
+        );
       }
       yield* runtime.drainEvents;
     }, Effect.scoped);
@@ -990,9 +1031,20 @@ export const AntigravityDriver: ProviderDriver<
       codeLogin,
     });
 
+    const canReadModels =
+      authConfigIssue !== null
+        ? Effect.succeed(false)
+        : !antigravityAuthUsesBrowser(auth.authMethod)
+          ? Effect.succeed(true)
+          : fileSystem
+              .exists(path.join(profileDirectory, "antigravity-acp", "acp_token.json"))
+              .pipe(Effect.orElseSucceed(() => false));
+    let refreshStaleModels: Effect.Effect<void> = Effect.void;
+
     // Health checks must not open an ACP session; PATH agy only runs a cached --version / acp --help probe.
     const probe = Effect.gen(function* () {
       yield* modelCatalog.refreshInBackground;
+      yield* refreshStaleModels;
       if (authConfigIssue !== null) {
         return yield* new ProviderSetupError({
           instanceId,
@@ -1116,6 +1168,7 @@ export const AntigravityDriver: ProviderDriver<
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provideService(Digest.Digest, digest),
     );
     const provider = yield* makeAntigravityProvider(settings, {
       environment: processEnvironment,
@@ -1243,6 +1296,8 @@ export const AntigravityDriver: ProviderDriver<
               ? provider.onAvailableCommands(event.availableCommands, cwd)
               : Effect.void;
           },
+          onModelDefaults: (configOptions) =>
+            provider.onConfigOptionsUpdated(configOptions, { reportsDefaults: true }),
           continuationRequests,
           nativeLogging: (threadId) =>
             makeNativeLogger({
@@ -1329,7 +1384,17 @@ export const AntigravityDriver: ProviderDriver<
       ),
     );
 
-    return {
+    refreshStaleModels = Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      if (now - modelsReadAtMs < MODEL_REFRESH_INTERVAL_MS || !(yield* canReadModels)) return;
+      modelsReadAtMs = now;
+      yield* refreshModels().pipe(
+        Effect.catch(() => Effect.logWarning("Antigravity could not refresh its model list.")),
+        Effect.forkIn(driverScope),
+      );
+    });
+
+    const instance = {
       instanceId,
       driverKind: DRIVER,
       continuationIdentity,
@@ -1369,5 +1434,6 @@ export const AntigravityDriver: ProviderDriver<
       invalidateCaches: installation.invalidateUpdateCheck,
       refreshModels,
     } satisfies ProviderInstance;
+    return instance;
   }),
 };

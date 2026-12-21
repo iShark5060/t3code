@@ -103,6 +103,12 @@ describe("scoreThreadSearch", () => {
     ]);
     // Short tokens never match mid-word.
     expect(scoreThreadSearch("ci", thread("Decision log"), NOW)).toBeNull();
+    // Primary names match the trailing three or more digits of a number, not mid-number slices.
+    expect(scoreSearchTerms("120", ["33120"])?.ranges).toEqual([{ start: 2, end: 5 }]);
+    expect(scoreSearchTerms("120", ["33120-labs"])?.ranges).toEqual([{ start: 2, end: 5 }]);
+    expect(scoreSearchTerms("312", ["33120"])).toBeNull();
+    expect(scoreSearchTerms("20", ["33120"])).toBeNull();
+    expect(scoreSearchTerms("120", ["Other", "33120"])).toBeNull();
     // A vowel sign belongs to its letter, so "ताब" is inside "किताब", not a word of its own.
     expect(scoreThreadSearch(foldSearchQuery("ताब"), thread("किताब सूची"), NOW)).toBeNull();
   });
@@ -807,6 +813,10 @@ describe("findSearchTokenRanges", () => {
 
   it("keeps a word's trailing decomposed accent inside its highlight", () => {
     expect(findSearchTokenRanges("Le Cafe\u0301 ouvert", "cafe")).toEqual([{ start: 3, end: 8 }]);
+  });
+
+  it("keeps a decomposed kana voicing mark inside a joined-word highlight", () => {
+    expect(findSearchTokenRanges("ハ\u309Aン", "パン")).toEqual([{ start: 0, end: 3 }]);
   });
 
   it("widens a highlight that ends inside a grapheme to the whole grapheme", () => {

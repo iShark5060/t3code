@@ -24,6 +24,7 @@ import { MessageCircleIcon, MousePointerClickIcon, QuoteIcon } from "lucide-reac
 import { createContext, type ReactElement, type ReactNode, use } from "react";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
+import { documentChipKindForFileName } from "~/pierre-icons";
 import { ComposerContextActionsContext } from "./composerContextActions";
 
 import type { ComposerFileAttachment, ComposerImageAttachment } from "~/composerDraftStore";
@@ -83,7 +84,7 @@ export type ComposerDraftContextRecord =
   | {
       kind: "preview-annotation";
       record: PreviewAnnotationPayload;
-      screenshot?: ComposerImageAttachment | undefined;
+      screenshot?: Pick<ComposerImageAttachment, "previewUrl"> | undefined;
     }
   | {
       kind: "image";
@@ -131,6 +132,7 @@ export function composerContextRecordsFromDraft(input: {
         readonly attachment: ChatAttachment;
         readonly url: string | null;
         readonly contextIds?: ReadonlyArray<ComposerContextId> | undefined;
+        readonly annotationContextIds?: ReadonlyArray<ComposerContextId> | undefined;
       }>
     | undefined;
   environmentId?: EnvironmentId | undefined;
@@ -185,11 +187,19 @@ export function composerContextRecordsFromDraft(input: {
     records.set(reviewCommentContextId(record.id), { kind: "review-comment", record });
   }
   const imagesById = new Map((input.images ?? []).map((image) => [image.id, image]));
+  const queuedScreenshots = new Map(
+    (input.existingAttachments ?? []).flatMap(({ attachment, url, annotationContextIds }) =>
+      isQueuedImageAttachment(attachment) && url !== null
+        ? (annotationContextIds ?? []).map((contextId) => [contextId, { previewUrl: url }] as const)
+        : [],
+    ),
+  );
   for (const record of input.previewAnnotations ?? []) {
-    records.set(previewAnnotationContextId(record.id), {
+    const contextId = previewAnnotationContextId(record.id);
+    records.set(contextId, {
       kind: "preview-annotation",
       record,
-      screenshot: imagesById.get(record.id),
+      screenshot: imagesById.get(record.id) ?? queuedScreenshots.get(contextId),
     });
   }
   for (const record of input.threadContexts ?? []) {
@@ -267,6 +277,7 @@ function ImageContextChip(props: {
     <SharedTooltipTrigger
       render={
         <ImageChipButton
+          kind="image"
           name={props.record.name}
           size={formatAttachmentSize(props.record.sizeBytes, messages, locale)}
           suffix={suffix}
@@ -326,6 +337,7 @@ function FileContextChip(props: {
     <FileChip
       name={displayName}
       isVideo={isVideo}
+      kind={isVideo ? "video" : (documentChipKindForFileName(props.record.name) ?? "file")}
       error={props.upload?.status === "failed"}
       unresolved={needsReattach}
       suffix={suffix}
@@ -507,7 +519,7 @@ function ComposerReviewCommentDetails({ comment }: { comment: ReviewCommentConte
 
 function PreviewAnnotationContextChip(props: {
   annotation: PreviewAnnotationPayload;
-  screenshot: ComposerImageAttachment | undefined;
+  screenshot: Pick<ComposerImageAttachment, "previewUrl"> | undefined;
   detailsMode: ContextPresentationCapability["details"];
 }) {
   const m = useMessages();
@@ -533,7 +545,7 @@ function ComposerPreviewAnnotationDetails({
   screenshot,
 }: {
   annotation: PreviewAnnotationPayload;
-  screenshot: ComposerImageAttachment | undefined;
+  screenshot: Pick<ComposerImageAttachment, "previewUrl"> | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();

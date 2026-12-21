@@ -44,8 +44,9 @@ export interface AgentScopeShape {
   readonly windowsJobPids?: (unit: string) => ReadonlyArray<number>;
   /**
    * SIGKILLs every process in the thread's own scope, which works even while
-   * the kernel throttles them. Shared scopes serve other threads and are never
-   * killed here. Succeeds with whether a scope was killed.
+   * the kernel throttles them. Shared scopes serve other threads: only the tool
+   * processes `attribute` names this thread for are killed there. Succeeds with
+   * whether anything was killed.
    */
   readonly kill: (threadId: string) => Effect.Effect<boolean>;
   /**
@@ -59,6 +60,20 @@ export interface AgentScopeShape {
    * it, even when the next session runs without one (Cursor, OpenCode).
    */
   readonly clear: (threadId: string) => Effect.Effect<void>;
+  /**
+   * Names the thread each tool process in a shared agent's scope works for, from an
+   * environment variable the agent sets on them, until the Effect scope closes. Applies
+   * only to the processes of `unit`, the systemd scope the agent was launched in.
+   */
+  readonly attribute: (input: {
+    readonly unit: () => string | undefined;
+    readonly variable: string;
+    readonly threadOf: (value: string) => string | undefined;
+  }) => Effect.Effect<void, never, Scope.Scope>;
+  /** The processes in a scope's cgroup that `attribute` names a thread for. */
+  readonly threadProcesses: (
+    controlGroup: string,
+  ) => Effect.Effect<ReadonlyArray<{ readonly pid: number; readonly threadId: string }>>;
 }
 
 export function trackAgentProcess(
@@ -106,6 +121,8 @@ export const AgentScope = Context.Reference<AgentScopeShape>("@t3tools/shared/Ag
     kill: () => Effect.succeed(false),
     controlGroups: Effect.undefined,
     clear: () => Effect.void,
+    attribute: () => Effect.void,
+    threadProcesses: () => Effect.succeed([]),
   }),
 });
 

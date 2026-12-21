@@ -14,9 +14,11 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
   NodeId,
   ProviderThreadId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -115,6 +117,63 @@ const emptyProjection = {
 } as OrchestrationV2ThreadProjection;
 
 describe("applyOrchestrationV2ProjectionEvent", () => {
+  it("preserves recorded run fields across run lifecycle updates when omitted", () => {
+    const delegatedCompletion = {
+      disposition: "open" as const,
+      nextGeneration: 1,
+      delivery: null,
+    };
+    const restartCancelledBackgroundWork = [{ kind: "subagent" as const, label: "Worker" }];
+    const output = { value: { ok: true }, submittedAt: "2026-06-20T00:00:00.000Z" };
+    let projection: OrchestrationV2ThreadProjection | null = {
+      ...emptyProjection,
+      runs: [
+        {
+          ...run,
+          status: "running",
+          completedAt: null,
+          explicitQueue: true,
+          delegatedCompletion,
+        },
+      ],
+    };
+
+    projection = applyOrchestrationV2ProjectionEvent(projection, {
+      id: "event-run-bg-cancelled" as OrchestrationV2DomainEvent["id"],
+      type: "run.background-work-cancelled",
+      threadId,
+      runId,
+      occurredAt: now,
+      payload: { runId, restartCancelledBackgroundWork },
+    });
+
+    projection = applyOrchestrationV2ProjectionEvent(projection, {
+      id: "event-run-output-submitted" as OrchestrationV2DomainEvent["id"],
+      type: "run.output-submitted",
+      threadId,
+      runId,
+      occurredAt: now,
+      payload: { runId, output },
+    });
+
+    const completed = applyOrchestrationV2ProjectionEvent(projection, {
+      id: "event-run-completed" as OrchestrationV2DomainEvent["id"],
+      type: "run.updated",
+      threadId,
+      runId,
+      occurredAt: now,
+      payload: { ...run, status: "completed" },
+    });
+
+    expect(completed?.runs[0]).toMatchObject({
+      status: "completed",
+      explicitQueue: true,
+      delegatedCompletion,
+      restartCancelledBackgroundWork,
+      output,
+    });
+  });
+
   it("applies a compact PR sync without replacing other links or thread metadata", () => {
     const link = (number: number): ThreadPullRequestLink => ({
       host: "github.com",
@@ -451,6 +510,76 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
         expect(next).toBe(projection);
       }
     });
+
+    it("keeps a pending question asked between turns", () => {
+      const first = runItem("item-first", steerRunId, 3_000_001);
+      const later = runItem("item-later", steerRunId, 3_000_002);
+      const requestId = RuntimeRequestId.make("request-between-turns");
+      const nodeId = NodeId.make("node-between-turns");
+      const question: OrchestrationV2TurnItem = {
+        id: TurnItemId.make("item-between-turns-question"),
+        threadId,
+        runId: null,
+        nodeId,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 0,
+        status: "waiting",
+        title: "Pick one",
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+        type: "user_input_request",
+        requestId,
+        questions: [
+          {
+            id: "q",
+            header: "Question",
+            question: "Pick one",
+            required: true,
+            allowCustomAnswer: false,
+            options: [{ label: "A", description: "A" }],
+          },
+        ],
+      };
+      const requestEvent = {
+        id: "event-request-between-turns",
+        type: "runtime-request.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: requestId,
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: {
+            type: "live",
+            providerSessionId: ProviderSessionId.make("session-between-turns"),
+          },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      } as OrchestrationV2DomainEvent;
+
+      const next = [
+        requestEvent,
+        itemEvent(question),
+      ].reduce<OrchestrationV2ThreadProjection | null>(
+        (projection, event) =>
+          applyOrchestrationV2ProjectionEvent(projection, event, {
+            partialTimeline: true,
+            latestLocalTurnOrdinal: later.ordinal,
+          }),
+        windowOf([run, steerRun], [first, later]),
+      );
+
+      expect(next?.runtimeRequests.map((request) => request.status)).toEqual(["pending"]);
+      expect(next?.turnItems.map((item) => item.id)).toContain(question.id);
+    });
   });
 
   it("hides a steer that fell back to the queue until its run starts", () => {
@@ -784,6 +913,44 @@ describe("provider-thread.updated", () => {
       payload,
     } as OrchestrationV2DomainEvent);
 
+  it("attributes pending background tasks to their originating run across roster refreshes", () => {
+    const runA = RunId.make("run-a");
+    const runB = RunId.make("run-b");
+    const afterRunA = applyOrchestrationV2ProjectionEvent(emptyProjection, {
+      id: "event-provider-thread-a",
+      type: "provider-thread.updated",
+      threadId,
+      runId: runA,
+      occurredAt: now,
+      payload: providerThread("provider-thread-bg", {
+        pendingBackgroundTasks: [{ taskId: "watch", kind: "monitor", awaited: true }],
+      }),
+    } as OrchestrationV2DomainEvent);
+
+    expect(afterRunA?.providerThreads[0]?.pendingBackgroundTasks).toEqual([
+      { taskId: "watch", kind: "monitor", awaited: true, runId: runA },
+    ]);
+
+    const afterRunB = applyOrchestrationV2ProjectionEvent(afterRunA, {
+      id: "event-provider-thread-b",
+      type: "provider-thread.updated",
+      threadId,
+      runId: runB,
+      occurredAt: now,
+      payload: providerThread("provider-thread-bg", {
+        pendingBackgroundTasks: [
+          { taskId: "watch", kind: "monitor", awaited: true },
+          { taskId: "follow-up", kind: "command" },
+        ],
+      }),
+    } as OrchestrationV2DomainEvent);
+
+    expect(afterRunB?.providerThreads[0]?.pendingBackgroundTasks).toEqual([
+      { taskId: "watch", kind: "monitor", awaited: true, runId: runA },
+      { taskId: "follow-up", kind: "command", runId: runB },
+    ]);
+  });
+
   it("moves the thread's active provider thread to the new one", () => {
     // The shell already knows the old thread, as it would after a provider switch.
     const projection = applyOrchestrationV2ProjectionEvent(emptyProjection, {
@@ -805,6 +972,35 @@ describe("provider-thread.updated", () => {
       payload: providerThread("provider-thread-next"),
     } as OrchestrationV2DomainEvent);
     expect(next?.thread.activeProviderThreadId).toBe(ProviderThreadId.make("provider-thread-next"));
+
+    const lateRoster = applyOrchestrationV2ProjectionEvent(next, {
+      id: "event-late-roster",
+      type: "provider-thread.updated",
+      threadId,
+      occurredAt: now,
+      backgroundRosterOnly: true,
+      payload: providerThread("provider-thread-previous", {
+        pendingBackgroundTasks: [{ taskId: "command", kind: "command", awaited: true }],
+      }),
+    } as OrchestrationV2DomainEvent);
+    expect(lateRoster?.thread.activeProviderThreadId).toBe(
+      ProviderThreadId.make("provider-thread-next"),
+    );
+    expect(lateRoster?.providerThreads[0]?.pendingBackgroundTasks).toMatchObject([
+      { taskId: "command", awaited: true },
+    ]);
+
+    const renamed = applyOrchestrationV2ProjectionEvent(next, {
+      id: "event-stale-branch",
+      type: "thread.metadata-updated",
+      threadId,
+      occurredAt: now,
+      payload: { ...next!.thread, branch: "renamed", activeProviderThreadId: null },
+    } as OrchestrationV2DomainEvent);
+    expect(renamed?.thread.branch).toBe("renamed");
+    expect(renamed?.thread.activeProviderThreadId).toBe(
+      ProviderThreadId.make("provider-thread-next"),
+    );
   });
 
   it("keeps the active provider thread for queued placeholders and other threads", () => {

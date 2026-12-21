@@ -97,11 +97,9 @@ export function resolveOnboardingProjectId(
   environmentId: EnvironmentId,
   candidate: Pick<AgentSessionProjectCandidate, "path" | "projectId">,
 ): ProjectId | null {
-  if (candidate.projectId !== undefined) return candidate.projectId;
   const environmentProjects = projects.filter((project) => project.environmentId === environmentId);
   const currentRootMatch = findProjectByPath(environmentProjects, candidate.path);
-  if (currentRootMatch !== undefined) return currentRootMatch.id;
-  return null;
+  return currentRootMatch?.id ?? candidate.projectId ?? null;
 }
 
 /**

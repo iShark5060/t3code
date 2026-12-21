@@ -47,7 +47,12 @@ export function usePromptSuggestion(
       : null,
   );
   const dismissed = useSyncExternalStore(subscribeDismissed, readDismissed);
-  const offered = offeredPromptSuggestion(data, thread?.latestRun, runs);
+  const offered = offeredPromptSuggestion(
+    data,
+    thread?.latestRun,
+    runs,
+    thread?.pendingBackgroundTasks,
+  );
   return {
     suggestion:
       offered && !dismissed.has(dismissKey(environmentId, offered.runId)) ? offered.text : null,

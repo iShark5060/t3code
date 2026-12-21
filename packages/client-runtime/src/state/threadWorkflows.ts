@@ -1,6 +1,8 @@
 import {
   type ChatAttachment,
   isCompactionCommandMessage,
+  orchestrationV2SteerRejectionReason,
+  parseGoalCommand,
   type OrchestrationV2ProviderCapabilities,
 } from "@t3tools/contracts";
 import { copySorted } from "@t3tools/shared/Array";
@@ -23,6 +25,14 @@ const MERGE_BACK_BLOCKING_RUN_STATUSES = new Set<Run["status"]>([
   "starting",
   "running",
 ]);
+/** The server forks only from a run in one of these; `waiting` is provider-finished. */
+const FORKABLE_RUN_STATUSES = new Set<Run["status"]>([
+  "waiting",
+  "completed",
+  "interrupted",
+  "failed",
+  "cancelled",
+]);
 
 export interface QueuedThreadRun {
   readonly run: Run;
@@ -32,6 +42,8 @@ export interface QueuedThreadRun {
   readonly context?: Message["context"];
   /** After Stop the server still moves a queued command first, but rejects a steer. */
   readonly stopBlocksPromotion: boolean;
+  /** Set when the server would reject promoting this run to a steer. */
+  readonly steerRejectionReason: string | null;
   /** A fresh session or a requested result needs its own turn: it may skip compaction, not steer. */
   readonly startsOwnTurn: boolean;
   /** Carries the attribution a sent message shows: automation, agent sender, or guest. */
@@ -187,6 +199,16 @@ export function getUserQueuedThreadRuns(
   );
 }
 
+function steerRejectionReason(
+  message: { readonly text: string; readonly attachments: ReadonlyArray<ChatAttachment> },
+  runsNativeGoals: boolean,
+  resolve: M,
+): string | null {
+  const reason = orchestrationV2SteerRejectionReason(message);
+  if (reason !== null || runsNativeGoals || parseGoalCommand(message) === null) return reason;
+  return resolve(msg("Goal commands must run as a separate turn."));
+}
+
 export function deriveThreadQueueWorkflowState(
   projection: Projection,
   resolve: M = mSource,
@@ -194,6 +216,18 @@ export function deriveThreadQueueWorkflowState(
   const activeRun = resolveActiveThreadRun(projection);
   const session = resolveThreadProviderSession(projection, activeRun);
   const capabilities = session?.capabilities.turns;
+  // Mirrors the server's goalDriverFor: elsewhere a goal cannot stop the turn, so it cannot steer.
+  const sessionRunsNativeGoals =
+    session === null ||
+    session.driver === "codex" ||
+    session.driver === "claudeAgent" ||
+    ((session.driver === "opencode" || session.driver === "antigravity") &&
+      capabilities?.supportsNativeGoals === true);
+  // The server checks the queued run's own provider; one the session does not show is left to it.
+  const runsNativeGoals = (run: Run) =>
+    sessionRunsNativeGoals ||
+    run.modelSelection?.instanceId !== session?.providerInstanceId ||
+    projection.thread.modelSelection?.instanceId !== session?.providerInstanceId;
   const canSteer = capabilities !== undefined && supportsSteering(capabilities);
   const activeMessage =
     activeRun === null
@@ -222,6 +256,14 @@ export function deriveThreadQueueWorkflowState(
       attachments: message?.attachments ?? [],
       messageId: run.userMessageId,
       stopBlocksPromotion: stopRequested && !(message !== undefined && isSlashCommand(message)),
+      steerRejectionReason:
+        message === undefined
+          ? resolve(msg("Queued message is still loading."))
+          : steerRejectionReason(
+              { text: message.text, attachments: message.attachments ?? [] },
+              runsNativeGoals(run),
+              resolve,
+            ),
       startsOwnTurn: run.freshContext === true || run.outputSchema !== undefined,
       ...(message?.context ? { context: message.context } : {}),
       ...(message ? { message } : {}),
@@ -260,6 +302,10 @@ export function queuedRunMoves(
       beforeRunId: queued[index + 1] ? (queued[index + 2]?.run.id ?? null) : undefined,
     },
   ] as const;
+}
+
+export function canForkFromRun(run: Pick<Run, "status">): boolean {
+  return FORKABLE_RUN_STATUSES.has(run.status);
 }
 
 export function canForkProjectedAssistantItem(input: {

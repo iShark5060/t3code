@@ -2,10 +2,19 @@ import { isWindowsDrivePath } from "./path.ts";
 
 export type CloneProtocol = "ssh" | "https";
 
-const SCP_LIKE_URL = /^(?:[^@/\s]+@)?(\[[^\]@/\s]+\]|[^:/\s[\]]+):(?!\/\/)(.+)$/;
+// Git hands `<helper>::<address>` to `git-remote-<helper>` before it considers SCP syntax, and
+// accepts a leading digit in the helper name (`is_urlschemechar` in url.c).
+const HELPER_URL = /^([a-z0-9][a-z0-9+.-]*::)([\s\S]*)$/i;
+
+/** The address Git passes to a remote helper, or null when the URL names no helper. */
+export function gitRemoteHelperAddress(url: string): string | null {
+  return HELPER_URL.exec(url.trim())?.[2] ?? null;
+}
+
+const SCP_LIKE_URL = /^(?:[^:/\s]+@)?(\[[^\]@/\s]+\]|[^@:/\s[\]]+):(?!\/\/)(.+)$/;
 // Userinfo may contain `@`; the last one before the first slash separates the host.
-const SSH_URL = /^ssh:\/\/(?:[^/\s]*@)?(\[[^\]@/\s]+\]|[^@:/\s]+)(:\d+)?\/(.+)$/;
-const HTTPS_URL = /^https?:\/\/(?:[^/\s]*@)?(\[[^\]@/\s]+\]|[^@:/\s]+)(:\d+)?\/(.+)$/;
+const SSH_URL = /^ssh:\/\/(?:[^/\s]*@)?(\[[^\]@/\s]+\]|[^@:/\s]+)(:\d+)?\/(.+)$/i;
+const HTTPS_URL = /^https?:\/\/(?:[^/\s]*@)?(\[[^\]@/\s]+\]|[^@:/\s]+)(:\d+)?\/(.+)$/i;
 
 function parseCloneUrl(url: string): {
   protocol: CloneProtocol;
@@ -15,7 +24,7 @@ function parseCloneUrl(url: string): {
   scp: boolean;
 } | null {
   const trimmed = url.trim();
-  if (isWindowsDrivePath(trimmed)) return null;
+  if (isWindowsDrivePath(trimmed) || HELPER_URL.test(trimmed)) return null;
   const ssh = SSH_URL.exec(trimmed);
   if (ssh)
     return { protocol: "ssh", host: ssh[1]!, path: ssh[3]!, customPort: !!ssh[2], scp: false };
@@ -41,7 +50,7 @@ function parseCloneUrl(url: string): {
  */
 export function withoutRemoteUrlCredentials(url: string): string {
   const trimmed = url.trimStart();
-  const helper = /^([a-z][a-z0-9+.-]*::)([\s\S]*)$/i.exec(trimmed);
+  const helper = HELPER_URL.exec(trimmed);
   if (helper) return helper[1]! + withoutRemoteUrlCredentials(helper[2]!);
   const parts = /^([a-z][a-z0-9+.-]*:\/\/)([^/]*)([\s\S]*)$/i.exec(trimmed);
   if (!parts) return trimmed;
@@ -59,7 +68,7 @@ export function withoutRemoteUrlCredentials(url: string): string {
 
 export function isScpLikeCloneUrl(url: string): boolean {
   const trimmed = url.trim();
-  return !isWindowsDrivePath(trimmed) && SCP_LIKE_URL.test(trimmed);
+  return !isWindowsDrivePath(trimmed) && !HELPER_URL.test(trimmed) && SCP_LIKE_URL.test(trimmed);
 }
 
 export function cloneUrlProtocol(url: string): CloneProtocol | null {
@@ -82,7 +91,9 @@ export function cloneUrlForProtocol(url: string, protocol: CloneProtocol): strin
   // different positions; changing only the scheme produces an invalid clone URL.
   if (parsed.protocol === "ssh" && parsed.host.toLowerCase() === "ssh.dev.azure.com") {
     const azure = /^v3\/([^/?#]+)\/([^/?#]+)\/([^/?#]+)$/.exec(parsed.path);
-    return azure ? `https://dev.azure.com/${azure[1]}/${azure[2]}/_git/${azure[3]}` : null;
+    return azure
+      ? `https://dev.azure.com/${azure[1]}/${azure[2]}/_git/${azure[3]}`.replaceAll(" ", "%20")
+      : null;
   }
   if (parsed.protocol === "https" && parsed.host.toLowerCase() === "dev.azure.com") {
     const azure = /^([^/?#]+)\/([^/?#]+)\/_git\/([^/?#]+)$/.exec(parsed.path);

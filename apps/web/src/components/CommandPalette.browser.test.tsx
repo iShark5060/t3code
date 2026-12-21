@@ -45,7 +45,7 @@ vi.mock("../hooks/useHandleNewThread", async (original) => {
 vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
   useProjects: () => entities.projects,
-  usePaletteThreadShells: () => entities.threads,
+  usePaletteThreadShells: (enabled = true) => (enabled ? entities.threads : []),
   readVisibleThreadShells: () => entities.threads,
 }));
 
@@ -166,6 +166,28 @@ describe("CommandPalette open intents", () => {
     );
   });
 
+  it("finds threads from New thread in... once the search matches no project", async () => {
+    setup({
+      projects: [makeProject("server")],
+      threads: [
+        makeThreadFixture({
+          id: ThreadId.make("deploy"),
+          environmentId: EnvironmentId.make("local"),
+          projectId: ProjectId.make("server"),
+          title: "Deploy checklist",
+        }),
+      ],
+    });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({ open: "new-thread-in" });
+    await expect.element(page.getByRole("option", { name: /server/ })).toBeVisible();
+    await expect.element(page.getByRole("option", { name: /Deploy/ })).not.toBeInTheDocument();
+    await userEvent.fill(page.getByPlaceholder("Search..."), "Deploy");
+
+    await expect.element(page.getByRole("option", { name: /Deploy checklist/ })).toBeVisible();
+  });
+
   it("lets Shift+Home and Shift+End select text in the search input", async () => {
     setup({ projects: [makeProject("server"), makeProject("lima")] });
     await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
@@ -206,5 +228,23 @@ describe("CommandPalette open intents", () => {
     const option = page.getByRole("option", { name: /Scratchpad investigation/ });
     await expect.element(option).toBeVisible();
     await expect.element(option.getByText("Remote")).toBeVisible();
+  });
+});
+
+describe("CommandPalette keyboard navigation", () => {
+  it("moves to the second result on a single ArrowDown after typing", async () => {
+    setup({ projects: [makeProject("fleet"), makeProject("fleet-2"), makeProject("fleet-3")] });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({});
+    await expect
+      .element(page.getByPlaceholder("Search commands, projects, and threads..."))
+      .toHaveFocus();
+    await userEvent.keyboard("fleet");
+    await expect.element(page.getByRole("option").first()).toHaveAttribute("data-highlighted");
+
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(page.getByRole("option").nth(1)).toHaveAttribute("data-highlighted");
+    await expect.element(page.getByRole("option").first()).not.toHaveAttribute("data-highlighted");
   });
 });

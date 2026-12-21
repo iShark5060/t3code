@@ -27,7 +27,9 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import { isScratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import { parseGitfileTarget } from "../project/worktreeContainer.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
@@ -210,7 +212,11 @@ const folderProbes = Effect.gen(function* () {
     folder: ProjectTrackedFolder,
   ): Effect.fn.Return<WorkspaceFolder> {
     if (yield* exists(path.join(folder.path, ".git"))) return { ...folder, state: "git" };
-    return { ...folder, state: (yield* exists(folder.path)) ? "plain" : "missing" };
+    const isDirectory = yield* fileSystem.stat(folder.path).pipe(
+      Effect.map((info) => info.type === "Directory"),
+      Effect.orElseSucceed(() => false),
+    );
+    return { ...folder, state: isDirectory ? "plain" : "missing" };
   });
 
   const stat = (target: string) =>
@@ -460,32 +466,38 @@ export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* 
 
 /**
  * The found repositories, then the folders someone added. Someone chose the added ones, so the
- * found ones give way when both do not fit.
+ * found ones give way when both do not fit in `limit`.
  */
 export const mergeProjectFolders = (
   discovered: ReadonlyArray<ProjectTrackedFolder>,
   trackedFolders: ReadonlyArray<ProjectTrackedFolder>,
+  limit: number = PROJECT_TRACKED_FOLDERS_MAX,
 ): ReadonlyArray<ProjectTrackedFolder> => {
   const found = new Set(discovered.map((folder) => folder.path));
   const added = trackedFolders
     .filter((folder) => folder.discovered !== true && !found.has(folder.path))
     .slice(0, PROJECT_TRACKED_FOLDERS_MAX);
-  return [...discovered.slice(0, PROJECT_TRACKED_FOLDERS_MAX - added.length), ...added];
+  return [...discovered.slice(0, limit - added.length), ...added];
 };
 
 /**
  * Every folder a project works in besides its own: the repositories found inside it now, then
  * the folders someone added. Read from disk each time, so a clone or a removal shows at once.
+ * The default `limit` bounds what the project record and a thread in the project folder carry;
+ * a worktree takes only the repositories chosen for it, so choosing them reads every one.
  */
-export const projectFolders = Effect.fn("WorkspaceFolders.projectFolders")(function* (project: {
-  readonly workspaceRoot: string;
-  readonly trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
-}): Effect.fn.Return<
-  ReadonlyArray<ProjectTrackedFolder>,
-  never,
-  FileSystem.FileSystem | Path.Path
-> {
-  return mergeProjectFolders(yield* discoverFolders(project.workspaceRoot), project.trackedFolders);
+export const projectFolders = Effect.fn("WorkspaceFolders.projectFolders")(function* (
+  project: {
+    readonly workspaceRoot: string;
+    readonly trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
+  },
+  limit: number = PROJECT_TRACKED_FOLDERS_MAX,
+): Effect.fn.Return<ReadonlyArray<ProjectTrackedFolder>, never, FileSystem.FileSystem | Path.Path> {
+  return mergeProjectFolders(
+    yield* discoverFolders(project.workspaceRoot),
+    project.trackedFolders,
+    limit,
+  );
 });
 
 /** Whether two tracked lists name the same folders in the same order. */
@@ -506,6 +518,7 @@ export const sameProjectFolders = (
 const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const projects = yield* ProjectStore.ProjectStoreV2;
   const taskFolders = yield* TaskFolderStore.TaskFolderStore;
   const git = yield* GitVcsDriver.GitVcsDriver;
@@ -530,13 +543,26 @@ const make = Effect.gen(function* () {
 
   const classifyAll = (folders: ReadonlyArray<ProjectTrackedFolder>) =>
     Effect.forEach(folders, classify, { concurrency: DETECTION_CONCURRENCY });
-  const foldersOf = (project: {
-    readonly workspaceRoot: string;
-    readonly trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
-  }) =>
-    projectFolders(project).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
+  const foldersOf = (
+    project: {
+      readonly workspaceRoot: string;
+      readonly trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
+    },
+    limit?: number,
+  ) =>
+    Option.match(serverConfig, {
+      onNone: () => Effect.succeed(false),
+      onSome: (config) =>
+        isScratchFolderRoot(project.workspaceRoot, config.baseDir, fileSystem, path),
+    }).pipe(
+      Effect.flatMap((isScratch) =>
+        isScratch
+          ? Effect.succeed(mergeProjectFolders([], project.trackedFolders, limit))
+          : projectFolders(project, limit).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            ),
+      ),
     );
 
   // `identity` is `root` in the checkout the thread's was made from: it names the same submodule
@@ -609,7 +635,7 @@ const make = Effect.gen(function* () {
       ]),
     );
     const found = yield* Effect.forEach(
-      yield* foldersOf(project.value),
+      yield* foldersOf(project.value, Number.POSITIVE_INFINITY),
       Effect.fnUntraced(function* (folder) {
         if (recorded.has(folder.path) || !isWithinRoot(path, folder.path, taskFolder.anchor))
           return [];
@@ -709,7 +735,7 @@ const make = Effect.gen(function* () {
   const list: WorkspaceFolders["Service"]["list"] = Effect.fn("WorkspaceFolders.list")(
     function* (input) {
       const project = yield* readProject(input.projectId);
-      const folders = yield* classifyAll(yield* foldersOf(project));
+      const folders = yield* classifyAll(yield* foldersOf(project, Number.POSITIVE_INFINITY));
       return {
         folders: yield* Effect.forEach(
           folders,

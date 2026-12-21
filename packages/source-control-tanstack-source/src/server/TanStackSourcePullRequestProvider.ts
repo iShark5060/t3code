@@ -5,6 +5,11 @@ import {
   type PullRequestViewerPermissions,
 } from "@t3tools/contracts";
 import {
+  diffFileSection,
+  parseDiffFilePaths,
+} from "@t3tools/source-control-core/server/diffFileRevisions";
+import { normalizeHost } from "@t3tools/source-control-core/server/pullRequestUtils";
+import {
   PullRequestProviderError,
   tailLogLines,
   type ProviderChangeRequestDetail,
@@ -14,13 +19,19 @@ import {
   type PullRequestProviderApi,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as Cache from "effect/Cache";
+import * as Digest from "effect/crypto/Digest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
+import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
+import * as Hash from "effect/Hash";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import { definition, pullRequestRepository } from "../shared/definition.ts";
 import * as TanStackSourceApi from "./TanStackSourceApi.ts";
+import * as Credentials from "./TanStackSourceCredentials.ts";
 import * as Events from "./tanStackSourceEvents.ts";
 import * as Hosts from "./tanStackSourceHosts.ts";
 import * as Json from "./tanStackSourceJson.ts";
@@ -67,8 +78,27 @@ const decodeLogSteps = Schema.decodeUnknownOption(Schema.fromJsonString(LogSteps
 
 type PullRef = ProviderRepositoryRef & { readonly number: number };
 
+class ViewerLookup {
+  readonly key: string;
+  readonly lookup: Effect.Effect<string, PullRequestProviderError>;
+
+  constructor(key: string, lookup: Effect.Effect<string, PullRequestProviderError>) {
+    this.key = key;
+    this.lookup = lookup;
+  }
+
+  [Equal.symbol](that: unknown): boolean {
+    return that instanceof ViewerLookup && that.key === this.key;
+  }
+  [Hash.symbol](): number {
+    return Hash.string(this.key);
+  }
+}
+
 export const make = Effect.gen(function* () {
   const api = yield* TanStackSourceApi.TanStackSourceApi;
+  const credentials = yield* Credentials.TanStackSourceCredentials;
+  const crypto = yield* Digest.Digest;
   const events = yield* Events.make;
 
   const failure = (operation: string, detail: string, cause?: unknown) =>
@@ -150,17 +180,53 @@ export const make = Effect.gen(function* () {
       Effect.flatMap((path) => read(operation, input, { path }, Json.SourcePullDetail)),
     );
 
-  const viewers = yield* Cache.makeWith(
-    (host: string) =>
-      read("getViewer", { host }, { path: "/user" }, Json.SourceUser).pipe(
-        Effect.map((user) => user.username),
+  const viewerKey = (credential: Credentials.TanStackSourceCredential) =>
+    crypto.digest(Digest.sha256, new TextEncoder().encode(Redacted.value(credential.token))).pipe(
+      Effect.map((digest) =>
+        JSON.stringify([
+          normalizeHost(credential.host),
+          credential.source,
+          credential.account ?? null,
+          Hex.encode(digest),
+        ]),
       ),
-    {
-      capacity: 4,
-      timeToLive: (exit) => (Exit.isSuccess(exit) ? VIEWER_TTL : Duration.zero),
-    },
-  );
-  const viewerOf = (host: string) => Cache.get(viewers, host.toLowerCase());
+      Effect.orDie,
+    );
+
+  const viewers = yield* Cache.makeWith((request: ViewerLookup) => request.lookup, {
+    capacity: 4,
+    timeToLive: (exit) => (Exit.isSuccess(exit) ? VIEWER_TTL : Duration.zero),
+  });
+  const viewerOf = (rawHost: string) => {
+    const host = normalizeHost(rawHost);
+    return credentials.get(host).pipe(
+      Effect.mapError(
+        (cause) =>
+          new PullRequestProviderError({
+            provider: KIND,
+            operation: "getViewer",
+            reason: TanStackSourceApi.credentialFailure(cause),
+            detail: cause.message,
+            cause,
+          }),
+      ),
+      Effect.flatMap((credential) =>
+        viewerKey(credential).pipe(
+          Effect.flatMap((key) =>
+            Cache.get(
+              viewers,
+              new ViewerLookup(
+                key,
+                read("getViewer", { host }, { path: "/user", credential }, Json.SourceUser).pipe(
+                  Effect.map((user) => user.username),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  };
 
   const permissionsOf = (
     pull: Json.SourcePullDetail,
@@ -448,7 +514,9 @@ export const make = Effect.gen(function* () {
           mergeCommitSha: pull.mergeCommitSha,
           mergedBy: Json.toActor(pull.mergedBy, input.host),
           closedAt: null,
-          reviewers: [],
+          reviewers: (pull.reviewRequests ?? []).flatMap(
+            (login) => Json.toActor(login, input.host) ?? [],
+          ),
           checks,
           ...(checksState === null ? {} : { checksState }),
           mergeCapabilities: { merge: mayMerge, squash: mayMerge, rebase: false },
@@ -549,23 +617,25 @@ export const make = Effect.gen(function* () {
           "getDiff",
           "TanStack Source has no diff for this pull request right now.",
         );
-      const sections = Json.patchSections(diff.patch);
+      if (input.path !== undefined) {
+        const section = diffFileSection(diff.patch, input.path);
+        return {
+          patch: section === null ? "" : section.endsWith("\n") ? section : `${section}\n`,
+          truncated: section === null && diff.truncated === true,
+          nextCursor: null,
+        };
+      }
+      const presentPaths = new Set(
+        parseDiffFilePaths(diff.patch).map((file) => file.newPath ?? file.oldPath),
+      );
       // Files the cut-off patch leaves out still show, as counts.
       const omittedFileStats = (files?.files ?? [])
-        .filter((file) => !sections.has(file.path))
+        .filter((file) => !presentPaths.has(file.path))
         .map((file) => ({
           path: file.path,
           additions: file.additions ?? 0,
           deletions: file.deletions ?? 0,
         }));
-      if (input.path !== undefined) {
-        const section = sections.get(input.path);
-        return {
-          patch: section ?? "",
-          truncated: section === undefined && diff.truncated === true,
-          nextCursor: null,
-        };
-      }
       return {
         patch: diff.patch,
         truncated: diff.truncated === true || omittedFileStats.length > 0,

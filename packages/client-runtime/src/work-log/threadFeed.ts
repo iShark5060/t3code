@@ -316,6 +316,8 @@ type ThreadFeedEntryContent =
       readonly createdAt: string;
       readonly runId: RunId | null;
       readonly label?: string;
+      /** The label says the run waits on its foreground subagents, not a thought preview. */
+      readonly waitingOnSubagents?: true;
       /** Shown instead of "Thinking" while the provider has not started a turn. */
       readonly providerStartingLabel?: string;
       /** The starting provider's driver, whose logo replaces the thinking icon. */
@@ -1838,11 +1840,30 @@ function deriveThreadFeedRunFolds(
         label,
       },
       ...group.steerSegments.map(({ startIndex, steer }, index) => {
-        const entries = group.entries.slice(startIndex, group.steerSegments[index + 1]?.startIndex);
-        const segmentMs = computeElapsedMs(
-          steer.createdAt,
-          entries.map(feedEntryEnd).reduce<string | null>(maxIsoTimestamp, null) ?? steer.createdAt,
-        );
+        const endIndex = group.steerSegments[index + 1]?.startIndex ?? group.entries.length;
+        const entries = group.entries.slice(startIndex, endIndex);
+        // Wake runs inside this segment count their own time, not the wait before them.
+        const spanStarts = [
+          startIndex,
+          ...group.wakeSegments.flatMap((wake) =>
+            wake.startIndex >= startIndex && wake.startIndex < endIndex ? [wake.startIndex] : [],
+          ),
+        ];
+        const segmentMs = spanStarts.reduce<number | null>((total, spanStart, spanIndex) => {
+          const spanEnd = spanStarts[spanIndex + 1];
+          const start =
+            spanIndex === 0
+              ? steer.createdAt
+              : (group.entries[spanStart]?.createdAt ?? steer.createdAt);
+          const spanMs = computeElapsedMs(
+            start,
+            group.entries
+              .slice(spanStart, spanEnd ?? endIndex)
+              .map(feedEntryEnd)
+              .reduce<string | null>(maxIsoTimestamp, null) ?? start,
+          );
+          return total === null || spanMs === null ? null : total + spanMs;
+        }, 0);
         return {
           runId: steerFoldRunId(runId, steer.id),
           entries,
@@ -2669,22 +2690,6 @@ export function deriveThreadFeedPresentation(
       }
       continue;
     }
-    if (
-      liveFold?.agents &&
-      !liveFold.expanded &&
-      !fold &&
-      entry.type === "activity-group" &&
-      !entry.activities[0]?.projectedItem.workAnchorId &&
-      entry.runId === activeRunId &&
-      !staysOutOfFold(entry) &&
-      entry.activities.every(
-        ({ status, workEntry }) =>
-          status !== "failure" &&
-          (workEntry.itemType === "reasoning" ||
-            workEntryHiddenByToolCallVisibility(workEntry, "hideAll")),
-      )
-    )
-      continue;
     if (!collapsedEntryIds.has(entry.id)) {
       let visibleEntry: typeof entry | null = entry;
       if (
@@ -2724,15 +2729,32 @@ export function deriveThreadFeedPresentation(
   const lastContentRow = result.at(-1);
   if (liveFold !== null && !liveFoldPlaced) result.push(liveFold);
   const latestRow = result.at(-1);
-  const replyIsStreaming =
-    latestRow?.type === "message" &&
-    latestRow.message.role === "assistant" &&
-    latestRow.message.streaming;
+  const latestReply =
+    latestRow?.type === "message" && latestRow.message.role === "assistant"
+      ? latestRow.message
+      : null;
+  const latestReplyItem =
+    latestReply?.projectedItem?.item.type === "assistant_message"
+      ? latestReply.projectedItem.item
+      : undefined;
+  const lastFeedEntry = feed.at(-1);
+  // A final answer often lands whole just before its turn ends, so Thinking below it would flash
+  // in and out. Untagged replies may be narration before a slow tool call, so they keep Thinking.
+  const replyHoldsLiveSlot =
+    latestReply !== null &&
+    (latestReply.streaming ||
+      (activeRunId !== null &&
+        latestReply.runId === activeRunId &&
+        lastFeedEntry?.type === "message" &&
+        lastFeedEntry.message.id === latestReply.id &&
+        latestReplyItem?.phase === "final_answer" &&
+        latestReplyItem.delivery !== "async" &&
+        runningSubagentsAtRunTail(feed, activeRunId) === 0));
   if (
     isWorking &&
     activeWorkStartedAt !== null &&
     latestRun?.turnEnded !== true &&
-    !replyIsStreaming &&
+    !replyHoldsLiveSlot &&
     (activeRunId === null || !compactionCommandRunIds.has(activeRunId)) &&
     !result.some(
       (row) =>
@@ -2762,6 +2784,7 @@ export function deriveThreadFeedPresentation(
           activeWorkStartedAt,
           activeRunId,
           waitingOn > 0 ? waitingOnSubagentsLabel(waitingOn, resolve) : (zenPreview?.line ?? null),
+          waitingOn > 0,
           providerStartingLabel,
           latestRun?.providerStarting?.driver,
           zenPreview?.streamingSource,
@@ -2902,6 +2925,7 @@ function thinkingRow(
   createdAt: string,
   runId: RunId | null,
   label: string | null,
+  waitingOnSubagents: boolean,
   providerStartingLabel: string | undefined,
   providerStartingDriver: string | undefined,
   streamingSource?: ThreadFeedStreamingTextSource,
@@ -2910,6 +2934,7 @@ function thinkingRow(
     cachedThinkingRow?.createdAt !== createdAt ||
     cachedThinkingRow.runId !== runId ||
     (cachedThinkingRow.label ?? null) !== label ||
+    (cachedThinkingRow.waitingOnSubagents ?? false) !== waitingOnSubagents ||
     cachedThinkingRow.providerStartingLabel !== providerStartingLabel ||
     cachedThinkingRow.providerStartingDriver !== providerStartingDriver ||
     cachedThinkingRow.streamingSource?.type !== streamingSource?.type ||
@@ -2921,6 +2946,7 @@ function thinkingRow(
       createdAt,
       runId,
       ...(label === null ? {} : { label }),
+      ...(waitingOnSubagents ? { waitingOnSubagents: true as const } : {}),
       ...(providerStartingLabel === undefined ? {} : { providerStartingLabel }),
       ...(providerStartingLabel === undefined || providerStartingDriver === undefined
         ? {}
@@ -3472,6 +3498,7 @@ export function buildThreadFeed(
     if (turnItemIsWorkspacePreparation(item) && !item.deferredWork && !row.workAnchorId) continue;
     if (item.type === "todo_list" || item.type === "checkpoint") continue;
     if (turnItemIsWithdrawnReply(item)) continue;
+    if (item.type === "assistant_message" && item.supersededBySteer) continue;
     if (
       item.type === "user_message" &&
       item.inputIntent === "queued_turn" &&

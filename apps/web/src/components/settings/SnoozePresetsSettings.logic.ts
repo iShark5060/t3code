@@ -51,8 +51,11 @@ export function carrySnoozeRowKeys<K>(
   next: ReadonlyArray<SnoozePresetSetting>,
   freshKeys: (count: number) => ReadonlyArray<K>,
 ): ReadonlyArray<K> {
+  const count = (list: ReadonlyArray<SnoozePresetSetting>, preset: SnoozePresetSetting) =>
+    list.filter((candidate) => Equal.equals(candidate, preset)).length;
   const claimed = new Set<number>();
   const matches = next.map((preset) => {
+    if (count(current.presets, preset) > count(next, preset)) return -1;
     const index = current.presets.findIndex(
       (candidate, at) => !claimed.has(at) && Equal.equals(candidate, preset),
     );

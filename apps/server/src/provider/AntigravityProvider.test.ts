@@ -54,6 +54,14 @@ const initializeResult = {
   },
 } satisfies EffectAcpSchema.InitializeResponse;
 
+const refusedUsage = (detail: string) =>
+  ({
+    checkedAt: "2026-10-09T12:00:00.000Z",
+    windows: [],
+    unavailable: { reason: "unsupported", message: detail },
+    ineligible: detail,
+  }) satisfies ServerProviderUsageLimits & { readonly ineligible: string };
+
 const modelOptions = [
   { value: "gemini-3.8-flash-high", name: "Gemini 3.8 Flash (High)" },
   { value: "gemini-3.8-flash-medium", name: "Gemini 3.8 Flash (Medium)" },
@@ -158,6 +166,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
     readonly readAccountEmail?: Effect.Effect<string | undefined>;
     readonly usageAccess?: Effect.Effect<boolean>;
     readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
+    readonly rememberedMetadata?: Pick<ServerProvider, "version" | "slashCommands" | "models">;
   } = {},
 ) {
   const savedRuntimeModes = yield* Ref.make<ReadonlyArray<ReadonlyArray<RuntimeMode>>>([]);
@@ -179,6 +188,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
       ...(options.rememberedRuntimeModes
         ? { rememberedRuntimeModes: options.rememberedRuntimeModes }
         : {}),
+      ...(options.rememberedMetadata ? { rememberedMetadata: options.rememberedMetadata } : {}),
       rememberRuntimeModes: (modes) => Ref.update(savedRuntimeModes, (saved) => [...saved, modes]),
       probe: Ref.update(probeCalls, (count) => count + 1).pipe(
         Effect.andThen(Ref.get(probe)),
@@ -285,6 +295,62 @@ describe("Antigravity model catalog", () => {
     expect(thinkingOf("plain")).toBeUndefined();
     expect(thinkingOf("unseen")).toBeUndefined();
   });
+
+  it("marks supportsAudioInput only on Gemini models and omits it on third-party models", () => {
+    const mixedOptions = [
+      { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+      { value: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+      { value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+      { value: "gemini-pro-orchestrator-neon", name: "Gemini Pro Orchestrator Neon" },
+      { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+      { value: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+      { value: "gpt-oss-120b-medium", name: "GPT-OSS 120B (Medium)" },
+    ];
+    const models = buildAntigravityModelsFromSession(
+      {
+        configOptions: [
+          {
+            ...modelConfig,
+            currentValue: "gemini-4-neon",
+            options: mixedOptions,
+          },
+        ],
+      },
+      new Map(),
+      { supportsAudioInput: true },
+    );
+
+    expect(models.filter((model) => model.supportsAudioInput).map((model) => model.slug)).toEqual([
+      "gemini-4-neon",
+      "gemini-4-carbon",
+      "gemini-4-hydrogen",
+      "gemini-pro-orchestrator-neon",
+    ]);
+    expect(
+      models
+        .filter((model) => !model.slug.startsWith("gemini-"))
+        .map((model) => [model.slug, model.supportsAudioInput]),
+    ).toEqual([
+      ["claude-opus-5-5", undefined],
+      ["claude-sonnet-5-5", undefined],
+      ["gpt-oss-120b-medium", undefined],
+    ]);
+
+    const withoutHarnessAudio = buildAntigravityModelsFromSession(
+      {
+        configOptions: [
+          {
+            ...modelConfig,
+            currentValue: "gemini-4-neon",
+            options: mixedOptions,
+          },
+        ],
+      },
+      new Map(),
+      { supportsAudioInput: false },
+    );
+    expect(withoutHarnessAudio.some((model) => model.supportsAudioInput)).toBe(false);
+  });
 });
 
 it.layer(layerTest)("Antigravity provider snapshots", (it) => {
@@ -368,17 +434,24 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         "auto",
         "full-access",
       ]);
-      yield* harness.provider.onSessionStarted(started);
-      expect(yield* supportedModes).toEqual(withoutAuto);
-      yield* harness.provider.onSessionStarted(startedWithAuto);
-      yield* harness.provider.onSignedOut;
-      expect(yield* supportedModes).toEqual(withoutAuto);
       const withAuto: ReadonlyArray<RuntimeMode> = [
         "approval-required",
         "auto-accept-edits",
         "auto",
         "full-access",
       ];
+      // regression: #58175 a resume reply without a mode list says nothing about Auto
+      yield* harness.provider.onSessionStarted(
+        { ...started, sessionSetupResult: { sessionId: started.sessionId } },
+        undefined,
+        { resumed: true },
+      );
+      expect(yield* supportedModes).toEqual(withAuto);
+      yield* harness.provider.onSessionStarted(started);
+      expect(yield* supportedModes).toEqual(withoutAuto);
+      yield* harness.provider.onSessionStarted(startedWithAuto);
+      yield* harness.provider.onSignedOut;
+      expect(yield* supportedModes).toEqual(withoutAuto);
       expect(yield* Ref.get(harness.savedRuntimeModes)).toEqual([
         withAuto,
         withoutAuto,
@@ -464,7 +537,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
     }),
   );
 
-  it.effect("replaces live model choices and accepts an empty catalog", () =>
+  it.effect("only a catalog probe shrinks the shared model list", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();
       yield* harness.initialize;
@@ -478,12 +551,22 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           options: modelOptions.slice(0, 3),
         },
       ];
+      yield* harness.provider.onSessionStarted(
+        { ...started, sessionSetupResult: { sessionId: "session-fallback", configOptions } },
+        "/workspace",
+        { resumed: false },
+      );
+      yield* harness.provider.onConfigOptionsUpdated(configOptions);
+      yield* harness.provider.onConfigOptionsUpdated([]);
+      const kept = (yield* harness.provider.snapshot.getSnapshot).models;
+      expect(kept.map((model) => model.slug)).toEqual(before.models.map((model) => model.slug));
+      expect(kept.find((model) => model.isDefault)?.slug).toBe(modelConfig.currentValue);
       const nextSnapshot = yield* Stream.toPull(
         harness.provider.snapshot.streamChanges.pipe(
           Stream.filter((snapshot) => snapshot.models.length === 3),
         ),
       );
-      yield* harness.provider.onConfigOptionsUpdated(configOptions);
+      yield* harness.provider.onConfigOptionsUpdated(configOptions, { reportsDefaults: true });
       expect((yield* nextSnapshot)[0]).toMatchObject({
         models: buildAntigravityModelsFromSession({ configOptions }).map((model) => ({
           ...model,
@@ -493,14 +576,14 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         workspaceSnapshots: before.workspaceSnapshots,
         slashCommands: expectedCommands,
       });
-      yield* harness.provider.onConfigOptionsUpdated([]);
+      yield* harness.provider.onConfigOptionsUpdated([], { reportsDefaults: true });
       expect((yield* harness.provider.snapshot.getSnapshot).models).toEqual([]);
       yield* harness.provider.onSessionStarted({
         ...started,
         initializeResult: { ...initializeResult, agentCapabilities: {} },
       });
       const nextRefresh = yield* harness.nextPublish((snapshot) => snapshot.models.length === 3);
-      yield* harness.provider.onConfigOptionsUpdated(configOptions);
+      yield* harness.provider.onConfigOptionsUpdated(configOptions, { reportsDefaults: true });
       const refreshed = yield* nextRefresh;
       expect(refreshed.models.some((model) => model.supportsAudioInput)).toBe(false);
     }),
@@ -617,7 +700,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         // A catalog probe records each model's default level and keeps the default model intact.
         yield* harness.provider.onConfigOptionsUpdated(
           [switchedToCarbon, thinking("medium", ["low", "medium", "high"])],
-          { fromCatalogProbe: true },
+          { reportsDefaults: true },
         );
         const probed = yield* harness.provider.snapshot.getSnapshot;
         expect(probed.models.find((model) => model.slug === "neon")?.isDefault).toBe(true);
@@ -1019,6 +1102,109 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
     }),
   );
 
+  it.effect("reports Google's refusal of the account until a quota read succeeds", () =>
+    Effect.gen(function* () {
+      const detail = "Your current account is not eligible for Antigravity.";
+      const limits = {
+        checkedAt: "2026-10-09T12:00:00.000Z",
+        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent: 10 }],
+      } satisfies ServerProviderUsageLimits;
+      const usage = yield* Ref.make<Effect.Effect<ServerProviderUsageLimits>>(
+        Effect.succeed(limits),
+      );
+      const harness = yield* makeHarness({ probeUsage: Ref.get(usage).pipe(Effect.flatten) });
+      const first = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+      yield* harness.initialize;
+      yield* first;
+      yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
+      const refreshUsage = harness.provider.snapshot.refreshUsage!;
+
+      // The earlier windows must not hide the refusal.
+      yield* Ref.set(usage, Effect.succeed(refusedUsage(detail)));
+      const refused = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits?.unavailable);
+      yield* refreshUsage({ fresh: true });
+      const snapshot = (yield* refused)!;
+      expect(snapshot).toMatchObject({
+        status: "error",
+        message: detail,
+        usageLimits: { windows: [], unavailable: { reason: "unsupported", message: detail } },
+      });
+      // After a restart the registry restores the saved sign-in, which must not hide the refusal.
+      const { message: _message, ...saved } = snapshot;
+      expect(
+        mergeProviderSnapshot(
+          { ...saved, status: "ready", auth: { status: "authenticated", type: "oauth-personal" } },
+          snapshot,
+        ),
+      ).toMatchObject({ status: "error", message: detail, auth: { status: "authenticated" } });
+
+      // A read that fails for another reason keeps the refusal.
+      let transientRead = false;
+      yield* Ref.set(
+        usage,
+        Effect.sync(() => {
+          transientRead = true;
+          return {
+            checkedAt: limits.checkedAt,
+            windows: [],
+            unavailable: { reason: "probeFailed" },
+          };
+        }),
+      );
+      const afterTransient = yield* harness.nextPublish(() => transientRead);
+      // A session start reads again while limits are unavailable.
+      yield* harness.provider.onSessionStarted(started, "/workspace");
+      expect(yield* afterTransient).toMatchObject({
+        status: "error",
+        message: detail,
+        usageLimits: { unavailable: { message: detail } },
+      });
+
+      yield* Ref.set(usage, Effect.succeed(limits));
+      const accepted = yield* harness.nextPublish((next) => next.usageLimits?.windows.length === 1);
+      yield* harness.provider.onSessionStarted(started, "/workspace");
+      const ready = (yield* accepted)!;
+      expect(ready).toMatchObject({ status: "ready", usageLimits: limits });
+      expect(ready.message).toBeUndefined();
+    }),
+  );
+
+  it.effect.each([
+    { name: "a known address", refusedEmail: "refused@example.com" },
+    { name: "no address", refusedEmail: undefined },
+  ])(
+    "does not show the previous account's refusal under a new account with $name",
+    ({ refusedEmail }) =>
+      Effect.gen(function* () {
+        const detail = "Your current account is not eligible for Antigravity.";
+        let email = refusedEmail;
+        const usage = yield* Ref.make<Effect.Effect<ServerProviderUsageLimits>>(
+          Effect.succeed(refusedUsage(detail)),
+        );
+        const harness = yield* makeHarness({
+          readAccountEmail: Effect.sync(() => email),
+          probeUsage: Ref.get(usage).pipe(Effect.flatten),
+        });
+        const refused = yield* harness.nextPublish(
+          (snapshot) => !!snapshot.usageLimits?.unavailable,
+        );
+        yield* harness.initialize;
+        const before = (yield* refused)!;
+        expect(before.status).toBe("error");
+        expect(before.auth.email).toBe(refusedEmail);
+
+        // The new account's own read is still running when its health check publishes.
+        email = "other@example.com";
+        yield* Ref.set(usage, Effect.never);
+        yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
+        const switched = yield* harness.provider.snapshot.refresh;
+        expect(switched.auth.email).toBe(email);
+        expect(switched.status).not.toBe("error");
+        expect(switched.message).not.toBe(detail);
+        expect(switched.usageLimits).toBeUndefined();
+      }),
+  );
+
   it.effect("reports ready and starts sessions while one shared quota read is pending", () =>
     Effect.gen(function* () {
       const reads = yield* Ref.make(0);
@@ -1133,6 +1319,26 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         yield* TestClock.adjust(0);
         expect(yield* Ref.get(reads)).toBe(3);
       }),
+  );
+
+  it.effect("restores cached models from rememberedMetadata on startup", () =>
+    Effect.gen(function* () {
+      const cachedModels: ServerProvider["models"] = [
+        {
+          slug: "gemini-4-neon-high",
+          name: "Gemini 4 Neon (High)",
+          isCustom: false,
+          capabilities: null,
+        },
+      ];
+      const harness = yield* makeHarness({
+        rememberedMetadata: { version: "1.5.25", slashCommands: [], models: cachedModels },
+      });
+      yield* harness.initialize;
+
+      const snapshot = yield* harness.provider.snapshot.getSnapshot;
+      expect(snapshot.models).toEqual(cachedModels);
+    }),
   );
 });
 

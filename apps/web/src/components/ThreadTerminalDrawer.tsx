@@ -50,7 +50,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { Button } from "~/components/ui/button";
 import { PanelTabCloseButton } from "~/components/ui/panel-tab-close-button";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
@@ -172,6 +172,16 @@ function writeSystemMessage(
   message: string,
 ): void {
   terminal.write(`\r\n[terminal] ${message}\r\n`);
+}
+
+function terminalExitMessage(
+  session: Pick<TerminalSessionState, "status" | "exitCode">,
+  resolve: M,
+): string {
+  if (session.status === "closed") return resolve(msg("Terminal closed"));
+  return session.exitCode !== null && session.exitCode !== 0
+    ? resolve(msg`Process exited (${{ exitCode: session.exitCode }})`)
+    : resolve(msg("Process exited"));
 }
 
 export function writeTerminalOutputUpdate(
@@ -516,6 +526,7 @@ interface TerminalViewportProps {
   runtimeEnv?: Record<string, string>;
   providerInstanceId?: ProviderInstanceId;
   onSessionExited: () => void;
+  keepFailedSessionOpen?: boolean;
   onAddTerminalContext?: (selection: TerminalContextSelection) => void;
   /** Focuses the viewport when it mounts; otherwise focus arrives through `focusTerminal`. */
   autoFocus?: boolean;
@@ -552,6 +563,7 @@ function TerminalSessionViewport({
   runtimeEnv,
   providerInstanceId,
   onSessionExited,
+  keepFailedSessionOpen = false,
   onAddTerminalContext,
   autoFocus = false,
   visible,
@@ -722,7 +734,8 @@ function TerminalSessionViewport({
   // Null until a surface sees its first session, so one already closed while loading still closes.
   const synchronizedStatusRef = useRef<TerminalSessionState["status"] | null>(null);
   const synchronizeTerminalStatus = useEffectEvent(
-    (terminal: GhosttyTerminalSurface, status: TerminalSessionState["status"], version: number) => {
+    (terminal: GhosttyTerminalSurface, session: TerminalSessionState) => {
+      const { status, version } = session;
       const synchronized = synchronizedStatusRef.current;
       if (version > 0 && status === "running") {
         hasHandledExitRef.current = false;
@@ -730,15 +743,16 @@ function TerminalSessionViewport({
         shouldHandleTerminalExit(status, synchronized, hasHandledExitRef.current, version)
       ) {
         hasHandledExitRef.current = true;
-        writeSystemMessage(
-          terminal,
-          status === "closed" ? m(msg("Terminal closed")) : m(msg("Process exited")),
-        );
-        window.setTimeout(() => {
-          if (hasHandledExitRef.current) {
-            handleSessionExited();
-          }
-        }, 0);
+        writeSystemMessage(terminal, terminalExitMessage(session, m));
+        const failed =
+          status === "exited" && (session.exitCode !== 0 || (session.exitSignal ?? 0) !== 0);
+        if (!keepFailedSessionOpen || !failed) {
+          window.setTimeout(() => {
+            if (hasHandledExitRef.current) {
+              handleSessionExited();
+            }
+          }, 0);
+        }
       }
       if (version > 0) synchronizedStatusRef.current = status;
     },
@@ -851,7 +865,7 @@ function TerminalSessionViewport({
       if (latestSession.error !== null)
         writeSystemMessage(terminal, readMessages()(latestSession.error));
       synchronizedStatusRef.current = null;
-      synchronizeTerminalStatus(terminal, latestSession.status, latestSession.version);
+      synchronizeTerminalStatus(terminal, latestSession);
       // Read and subscribe in one synchronous step so no output lands between them.
       let previousSession = latestSession;
       let resizeGeneration = writableSessionGeneration(latestSession, hasTerminalWriteAccess());
@@ -875,14 +889,26 @@ function TerminalSessionViewport({
           }
           previousSession = session;
           terminal.setSharedGrid(session.grid);
-          synchronizeTerminalStatus(terminal, session.status, session.version);
+          const cursor = outputCursorRef.current;
+          const exitShown = hasHandledExitRef.current;
           outputCursorRef.current = synchronizeTerminalSession(
             terminal,
             previous,
             session,
-            outputCursorRef.current,
+            cursor,
             readMessages(),
           );
+          // A reset clears the exit notice of a failed session the drawer keeps open.
+          if (
+            exitShown &&
+            (session.status === "exited" || session.status === "closed") &&
+            (outputCursorRef.current.generation !== cursor.generation ||
+              outputCursorRef.current.resetVersion !== cursor.resetVersion)
+          ) {
+            writeSystemMessage(terminal, terminalExitMessage(session, readMessages()));
+          }
+          // After the output, so the exit notice of a session that ends with a reset follows it.
+          synchronizeTerminalStatus(terminal, session);
         }),
       );
       const clearSelectionAction = () => {
@@ -1128,8 +1154,12 @@ function TerminalSessionViewport({
                   return true;
                 }
               }
-              await writeInputChunk("", undefined, { plainWrite: "abort", ...pidGuard });
-              return true;
+              const result = await writeInputChunk("", undefined, {
+                plainWrite: "abort",
+                ...pidGuard,
+              });
+              if (result._tag === "Success") return true;
+              return isTerminalProcessChanged(squashAtomCommandFailure(result));
             }
             if (!canWriteInput()) return false;
             if (!session.supportsConditionalWrites) {
@@ -1508,9 +1538,22 @@ interface ThreadTerminalDrawerProps {
   terminalLaunchLocationsById?: ReadonlyMap<string, TerminalLaunchLocation>;
 }
 
-function FloatingTerminalToolbar({ children }: { children: ReactNode }) {
+function TerminalToolbar({
+  children,
+  placement,
+}: {
+  children: ReactNode;
+  placement: "overlay" | "row";
+}) {
   return (
-    <div className="pointer-events-none absolute right-2 top-2 z-20">
+    <div
+      className={cn(
+        "pointer-events-none z-20",
+        placement === "overlay"
+          ? "absolute right-2 top-2"
+          : "relative flex shrink-0 justify-end bg-(--terminal-background) px-2 pt-2 pb-1",
+      )}
+    >
       <div className="pointer-events-auto inline-flex items-center overflow-hidden rounded-md border border-border/80 bg-background shadow-xs">
         {children}
       </div>
@@ -1534,31 +1577,22 @@ function TerminalActionButton({
   disabled,
 }: TerminalActionButtonProps) {
   return (
-    <Popover>
-      <PopoverTrigger
-        openOnHover
-        render={
-          <button
-            type="button"
-            className={cn(className, disabled && "opacity-64 cursor-not-allowed")}
-            onClick={disabled ? undefined : onClick}
-            aria-label={label}
-            aria-disabled={disabled}
-          />
-        }
-      >
-        {children}
-      </PopoverTrigger>
-      <PopoverPopup
-        tooltipStyle
-        side="bottom"
-        sideOffset={6}
-        align="center"
-        className="pointer-events-none select-none"
-      >
-        {label}
-      </PopoverPopup>
-    </Popover>
+    <SharedTooltipTrigger
+      label={label}
+      side="bottom"
+      sideOffset={6}
+      render={
+        <button
+          type="button"
+          className={cn(className, disabled && "opacity-64 cursor-not-allowed")}
+          onClick={disabled ? undefined : onClick}
+          aria-label={label}
+          aria-disabled={disabled}
+        />
+      }
+    >
+      {children}
+    </SharedTooltipTrigger>
   );
 }
 
@@ -1636,6 +1670,7 @@ function TerminalSplitPanes({
                   ? { runtimeEnv: terminalLaunchLocation.runtimeEnv }
                   : {})}
                 onSessionExited={() => onCloseTerminal(terminalId, threadRef)}
+                keepFailedSessionOpen
                 onAddTerminalContext={onAddTerminalContext}
                 visible={visible}
                 keybindings={keybindings}
@@ -1720,7 +1755,7 @@ function TerminalSidebarGroup({
               className={cn(
                 "group/tab flex h-6 w-full cursor-pointer items-center gap-0.5 rounded-md pl-1.5 text-xs",
                 isActive
-                  ? "bg-accent text-foreground forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
+                  ? "bg-accent forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2 text-accent-foreground"
                   : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
               )}
             >
@@ -2091,7 +2126,7 @@ export default function ThreadTerminalDrawer({
 
   const resizeHandle = isPanel ? null : (
     <div
-      className="absolute inset-x-0 top-0 z-20 h-1.5 cursor-row-resize touch-none any-pointer-coarse:h-4"
+      className="absolute inset-x-0 top-0 z-20 h-1.5 cursor-ns-resize touch-none any-pointer-coarse:h-4"
       onPointerDown={handleResizePointerDown}
       onPointerMove={handleResizePointerMove}
       onPointerUp={handleResizePointerEnd}
@@ -2117,7 +2152,7 @@ export default function ThreadTerminalDrawer({
       >
         {resizeHandle}
         {hideTerminalButton && (
-          <FloatingTerminalToolbar>{hideTerminalButton}</FloatingTerminalToolbar>
+          <TerminalToolbar placement="overlay">{hideTerminalButton}</TerminalToolbar>
         )}
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-4 py-6 text-center text-sm text-muted-foreground">
           <p>
@@ -2148,13 +2183,13 @@ export default function ThreadTerminalDrawer({
       {resizeHandle}
 
       {!hasTerminalSidebar && (
-        <FloatingTerminalToolbar>
+        <TerminalToolbar placement="row">
           <TerminalActionButton
             disabled={!canOperateTerminal}
             className={`p-1 text-foreground/90 transition-colors ${
               hasReachedSplitLimit
                 ? "cursor-not-allowed opacity-64 hover:bg-transparent"
-                : "hover:bg-accent"
+                : "hover:bg-accent hover:text-accent-foreground"
             }`}
             onClick={onSplitTerminalAction}
             label={splitTerminalActionLabel}
@@ -2167,7 +2202,7 @@ export default function ThreadTerminalDrawer({
             className={`p-1 text-foreground/90 transition-colors ${
               hasReachedSplitLimit
                 ? "cursor-not-allowed opacity-64 hover:bg-transparent"
-                : "hover:bg-accent"
+                : "hover:bg-accent hover:text-accent-foreground"
             }`}
             onClick={onSplitTerminalVerticalAction}
             label={splitTerminalVerticalActionLabel}
@@ -2177,7 +2212,7 @@ export default function ThreadTerminalDrawer({
           <div className="h-4 w-px bg-border/80" />
           <TerminalActionButton
             disabled={!canOperateTerminal}
-            className="p-1 text-foreground/90 transition-colors hover:bg-accent"
+            className="p-1 text-foreground/90 transition-colors hover:bg-accent hover:text-accent-foreground"
             onClick={onNewTerminalAction}
             label={newTerminalActionLabel}
           >
@@ -2186,7 +2221,7 @@ export default function ThreadTerminalDrawer({
           <div className="h-4 w-px bg-border/80" />
           <TerminalActionButton
             disabled={!canOperateTerminal}
-            className="p-1 text-foreground/90 transition-colors hover:bg-accent"
+            className="p-1 text-foreground/90 transition-colors hover:bg-accent hover:text-accent-foreground"
             onClick={() => confirmCloseTerminal(resolvedActiveTerminalId)}
             label={closeTerminalActionLabel}
           >
@@ -2194,7 +2229,7 @@ export default function ThreadTerminalDrawer({
           </TerminalActionButton>
           {hideTerminalButton && <div className="h-4 w-px bg-border/80" />}
           {hideTerminalButton}
-        </FloatingTerminalToolbar>
+        </TerminalToolbar>
       )}
 
       <div className="min-h-0 w-full flex-1">

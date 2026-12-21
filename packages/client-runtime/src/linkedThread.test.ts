@@ -94,6 +94,41 @@ it.effect("keeps what it read while a linked environment is out of reach, and as
   }),
 );
 
+it.effect("clears a bounded linked transcript when its owner deletes it", () =>
+  Effect.gen(function* () {
+    const deleted: OrchestrationV2ThreadStreamItem = {
+      kind: "event",
+      sequence: 2,
+      event: {
+        id: EventId.make("event:2"),
+        type: "thread.deleted",
+        threadId: v2Projection.thread.id,
+        occurredAt: v2Now,
+        payload: { ...v2Projection.thread, deletedAt: v2Now },
+      },
+    };
+    const views = yield* followLinkedThread({
+      items: () => Stream.make(snapshot(1, "older"), deleted, snapshot(3)),
+      historyPage: () => Effect.die("unused"),
+    }).pipe(Stream.runCollect);
+
+    const [shown, removed] = Array.from(views);
+    expect(shown?.thread.historyCursor).toBe("older");
+    expect({
+      sequence: removed?.thread.sequence,
+      hasProjection: removed?.thread.projection !== null,
+      historyCursor: removed?.thread.historyCursor,
+      error: removed?.error,
+    }).toEqual({
+      sequence: 2,
+      hasProjection: false,
+      historyCursor: null,
+      error: failure("thread_not_found"),
+    });
+    expect(views).toHaveLength(2);
+  }),
+);
+
 it.effect("loads the turns before a snapshot's window once per request", () =>
   Effect.gen(function* () {
     const asked: string[] = [];

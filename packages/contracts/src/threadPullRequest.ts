@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import {
   GitRefName,
   IsoDateTime,
+  MessageId,
   NonNegativeInt,
   PositiveInt,
   ProjectId,
@@ -92,6 +93,10 @@ export const ThreadPullRequestWatch = Schema.Struct({
   passedChecks: Schema.Array(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  /** Checks already announced as green while a required context had yet to report. */
+  reportedChecks: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  /** The progress notification whose run must start before a replacement watch can count it. */
+  reportedChecksMessageId: Schema.optional(MessageId),
   /**
    * Marks one wake owed once every check has finished: the checks still pending when the required
    * ones passed early, or the failed ones while a failure keeps the required ones from passing.
@@ -104,6 +109,13 @@ export const ThreadPullRequestWatch = Schema.Struct({
   remarksThrough: IsoDateTime,
   /** Reported remarks at remarksThrough, so late arrivals at that timestamp still count. */
   remarkIds: Schema.Array(TrimmedNonEmptyString),
+  /**
+   * Issue comments and reviews reported while inline review comments could not be read, when
+   * remarksThrough has to stand still. Absent once a read shows every remark again.
+   */
+  topLevelRemarkCursor: Schema.optional(
+    Schema.Struct({ through: IsoDateTime, ids: Schema.Array(TrimmedNonEmptyString) }),
+  ),
   conflicting: Schema.Boolean,
   rebaseRequired: Schema.optional(Schema.Boolean),
   /** Last removal seen; null after an empty read, absent before the first read. */

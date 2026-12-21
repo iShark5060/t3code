@@ -437,6 +437,7 @@ let commonMarkParser: ReturnType<typeof createCommonMarkParser> | undefined;
 const INDENTED_CODE_LINE = /^[ \t>*+\-\d.)]*(?: {4}|\t)/m;
 const FENCE_LIKE_LINE = /^[ \t>*+\-\d.)]*(?:`{3}|~{3})/m;
 const LIST_ITEM_LINE = /^[ \t>]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]|\r?$)/m;
+const MAY_CONTINUE_ITEM_LINE = /^[ \t>]*(?:\d{1,9}[.)][ \t]|[-*+][ \t]+\r?$)/m;
 
 function mayHaveComplexLabel(markdown: string) {
   if (!markdown.includes("](")) return false;
@@ -515,8 +516,10 @@ function parsedLinkSource(markdown: string) {
   // when a footnote or link reference definition may appear, or when a label may exceed the flat scanner.
   const scanCode =
     markdown.includes("]:") ||
+    markdown.includes("<!--") ||
     INDENTED_CODE_LINE.test(markdown) ||
     (text !== markdown && FENCE_LIKE_LINE.test(markdown)) ||
+    (markdown.includes("`") && MAY_CONTINUE_ITEM_LINE.test(markdown)) ||
     (LIST_ITEM_LINE.test(markdown) && FENCE_LIKE_LINE.test(markdown));
   const scanLabels = mayHaveComplexLabel(markdown);
   const source = threadLinkSource(text);

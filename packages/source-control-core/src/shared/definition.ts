@@ -15,7 +15,7 @@ import {
   normalizeGitRemoteUrl,
   parseGitRemoteRepository,
 } from "@t3tools/shared/git";
-import { userlessScpRemoteHost } from "@t3tools/shared/sourceControl";
+import { isSshRemoteUrl, userlessScpRemoteHost } from "@t3tools/shared/sourceControl";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
@@ -98,7 +98,7 @@ export type RepositorySelectorIdentity = Pick<
 >;
 
 export type IssueScopeIdentity = RepositorySelectorIdentity &
-  Partial<Pick<RepositoryIdentity, "canonicalKey">>;
+  Partial<Pick<RepositoryIdentity, "canonicalKey" | "webUrl">>;
 
 /** A git-host tracker a project's issues are read from and filed in. */
 export interface IssueBinding {
@@ -421,6 +421,11 @@ export interface SourceControlDefinition {
    */
   readonly issueScope?: (identity: IssueScopeIdentity) => string | null;
   /**
+   * For a host that serves one issue container under more than one hostname: the key every
+   * host and scope spelling of it compares equal under. Absent when a hostname names its own.
+   */
+  readonly issueScopeKey?: (binding: { readonly host: string; readonly scope: string }) => string;
+  /**
    * The key of a remote's lower case `host/path`, `.git` suffix kept, for a host that spells it
    * apart from `normalizeGitRemoteUrl`: over SSH and the web, or with `.git` as part of the name.
    * Null when the key is not this host's. Persisted keys are built with it: output must not change.
@@ -467,6 +472,16 @@ export function parseCommitPath(url: URL, route: RegExp): CommitLink | null {
         ...(url.port ? { authority: url.host.toLowerCase() } : {}),
       }
     : null;
+}
+
+/** Whether a binding on another hostname is the container `link` names, by `issueScopeKey`. */
+export function isIssueScopeAlias(
+  definition: Pick<SourceControlDefinition, "issueScopeKey">,
+  link: { readonly host: string; readonly scope: string },
+  binding: { readonly host: string; readonly scope: string },
+): boolean {
+  const key = definition.issueScopeKey;
+  return key !== undefined && key(link) === key(binding);
 }
 
 export function buildCommitUrl(
@@ -643,7 +658,7 @@ export function parseGitRemoteHost(remoteUrl: string): GitRemoteHost | null {
   } else {
     try {
       const url = new URL(trimmed);
-      host = (url.protocol === "ssh:" ? url.hostname : url.host).toLowerCase();
+      host = (isSshRemoteUrl(trimmed) ? url.hostname : url.host).toLowerCase();
     } catch {
       return null;
     }
@@ -676,7 +691,7 @@ export function recognizeRemoteWith(
   return remote === null ? null : definition.recognizeRemote(remote);
 }
 
-function defaultRepositorySelector(
+export function defaultRepositorySelector(
   identity: RepositorySelectorIdentity | null | undefined,
 ): string | null {
   if (!identity) return null;

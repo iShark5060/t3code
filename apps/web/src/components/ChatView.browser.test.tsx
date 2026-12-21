@@ -1,17 +1,29 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
   scopeProjectRef,
-  scopeThreadRef,
   scopedThreadKey,
+  scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import {
+  CheckpointId,
+  CheckpointRef,
+  CheckpointScopeId,
+  IssueTrackerKind,
+  NodeId,
   ORCHESTRATION_V2_WS_METHODS,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderSessionId,
+  ProviderThreadId,
   ThreadId,
   WS_METHODS,
+  type OrchestrationV2ProviderThread,
   type OrchestrationV2ThreadLaunchInput,
+  type ThreadIssueLink,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -26,6 +38,7 @@ import { DraftId, readComposerDraftPrompt, useComposerDraftStore } from "~/compo
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { getRouter } from "~/router";
+import stylesheet from "~/index.css?inline";
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
@@ -34,6 +47,7 @@ import {
   PROJECT_ID,
   answerRpc,
   dispatchedCommands,
+  emitThreadEvent,
   installFakeEnvironment,
   rejectPendingCommand,
   threadWithHistory,
@@ -115,6 +129,94 @@ vi.mock(import("~/lib/imageCompression"), async (original) => {
   };
 });
 
+it("cmd+click on a single-issue sidebar badge opens in browser while plain click opens linked items", async () => {
+  const first = threadWithHistory("issue-first", 1);
+  const linked = threadWithHistory("issue-linked", 1);
+  const grouped = threadWithHistory("issue-grouped", 1);
+  const issue: ThreadIssueLink = {
+    projectId: PROJECT_ID,
+    tracker: IssueTrackerKind.make("linear"),
+    host: "linear.app",
+    scope: "WEB",
+    key: "WEB-123",
+    url: "https://linear.app/example/issue/WEB-123/add-keyboard-support",
+    source: "manual",
+    linkedAt: "2026-01-01T00:00:00.000Z",
+    displayKey: "#123",
+    title: "Add keyboard support",
+  };
+  const secondIssue: ThreadIssueLink = {
+    ...issue,
+    key: "WEB-124",
+    displayKey: "WEB-124",
+    url: "https://linear.app/example/issue/WEB-124/keep-tabs-visible",
+    title: "Keep tabs visible",
+  };
+  using _environment = installFakeEnvironment([
+    first,
+    { ...linked, issues: [issue] },
+    { ...grouped, issues: [secondIssue, issue] },
+  ]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  await page.viewport(1400, 900);
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${first.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+
+  const badge = page.getByRole("link", {
+    name: `Issue ${issue.displayKey}: ${issue.title}`,
+  });
+  await expect.element(badge).toBeVisible();
+  expect(badge.element()).toHaveAttribute("href", issue.url);
+  expect(badge.element()).toHaveAttribute("target", "_blank");
+
+  const groupedBadge = page.getByRole("button", { name: "2 linked issues" });
+  await expect.element(groupedBadge).toBeVisible();
+
+  // Modified clicks on the single-issue badge fall through to the anchor so the browser opens it
+  // instead of navigating or opening the in-app panel.
+  for (const modifier of [{ metaKey: true }, { ctrlKey: true }] as const) {
+    let sawUnpreventedClick = false;
+    // Register on the React root after mount so this runs after React's delegated click handler
+    // even when the handler calls stopPropagation(), preventing Chromium from opening a real tab.
+    const preventExternalNavigation = (event: MouseEvent) => {
+      if (event.target !== badge.element()) return;
+      sawUnpreventedClick = !event.defaultPrevented;
+      event.preventDefault();
+    };
+    _app.container.addEventListener("click", preventExternalNavigation);
+    try {
+      const modifiedClick = new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        ...modifier,
+      });
+      await act(() => badge.element().dispatchEvent(modifiedClick));
+    } finally {
+      _app.container.removeEventListener("click", preventExternalNavigation);
+    }
+    expect(sawUnpreventedClick).toBe(true);
+    expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${first.id}`);
+    expect(
+      useRightPanelStore.getState().byThreadKey[
+        scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, linked.id))
+      ],
+    ).toBeUndefined();
+  }
+
+  await userEvent.click(badge);
+  expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${linked.id}`);
+  await expect.element(page.getByRole("region", { name: "Linked issues" })).toBeVisible();
+});
+
 it("a new draft does not load its reserved thread before the server lists it", async () => {
   using _environment = installFakeEnvironment([]);
   using fetchSpy = vi.spyOn(globalThis, "fetch");
@@ -147,6 +249,15 @@ it("a new draft does not load its reserved thread before the server lists it", a
 
 it("a first New worktree send reaches launch while Git status is pending", async () => {
   using _environment = installFakeEnvironment([]);
+  using _refs = answerRpc(WS_METHODS.vcsListRefs, () =>
+    Effect.succeed({
+      refs: [],
+      isRepo: true,
+      hasPrimaryRemote: false,
+      nextCursor: null,
+      totalCount: 0,
+    }),
+  );
   using _layoutCommands = answerRpc(WS_METHODS.workspaceLayoutCommands, () =>
     Effect.succeed({ commands: [] }),
   );
@@ -681,6 +792,77 @@ it("/side sends the draft's attachments and context, and keeps them when it does
   );
 });
 
+// Terminal copies end in status-line text such as Claude Code's `/rc`; a paste is not typing a command.
+it("pasted text ending in a slash word does not open the command menu", async () => {
+  using _environment = installFakeEnvironment([]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const draftId = DraftId.make("draft-paste-slash");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      threadId: ThreadId.make("thread-paste-slash"),
+    });
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toBeVisible();
+  // The shell snapshot has arrived once the sidebar lists the project.
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+  const modelItem = page.getByText("Switch response model for this thread");
+
+  const paste = (text: string) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", text);
+    editor
+      .element()
+      .dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+      );
+  };
+
+  await userEvent.click(editor);
+  paste("Brewed for 1m 17s\nbypass permissions on\n/mo");
+  await vi.waitFor(() => expect(editor.element().textContent).toContain("permissions on/mo"));
+  expect(modelItem.query()).toBeNull();
+
+  // More letters on the pasted word keep it closed, as after Escape.
+  await userEvent.keyboard("d");
+  await vi.waitFor(() => expect(editor.element().textContent).toContain("permissions on/mod"));
+  expect(modelItem.query()).toBeNull();
+
+  // A slash word typed by hand still opens the menu.
+  await userEvent.keyboard(" /mo");
+  await expect.element(modelItem).toBeVisible();
+
+  // Pasting into a slash word typed by hand keeps its menu open.
+  await userEvent.keyboard(" /");
+  paste("mo");
+  await vi.waitFor(() => expect(editor.element().textContent).toContain("/mo /mo"));
+  await expect.element(modelItem).toBeVisible();
+
+  // A paste while the composer is blurred arrives through insertTextAtEnd.
+  (editor.element() as HTMLElement).blur();
+  await vi.waitFor(() => expect(document.activeElement).not.toBe(editor.element()));
+  const unfocusedClipboard = new DataTransfer();
+  unfocusedClipboard.setData("text/plain", " note /mo");
+  document.body.dispatchEvent(
+    new ClipboardEvent("paste", {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: unfocusedClipboard,
+    }),
+  );
+  await vi.waitFor(() => expect(editor.element().textContent).toContain("note /mo"));
+  await expect.element(modelItem).not.toBeInTheDocument();
+});
+
 it("/side in a thread pop-out starts nothing and keeps the draft", async () => {
   const thread = threadWithHistory("side-popout", 1);
   const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
@@ -1135,6 +1317,109 @@ it("a delegated thread names its source by the environment's current name in bot
   await expect
     .element(page.getByText(/^From /), { timeout: 5_000 })
     .toHaveTextContent("From Render scenarios");
+});
+
+it("shows rewind progress until the original message returns to the composer", async () => {
+  await page.viewport(1400, 900);
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const history = threadWithHistory("rewind-progress", 1);
+  const at = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
+  const providerThread: OrchestrationV2ProviderThread = {
+    id: ProviderThreadId.make("provider-thread-rewind"),
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    providerSessionId: ProviderSessionId.make("provider-session-rewind"),
+    appThreadId: history.id,
+    ownerNodeId: null,
+    nativeThreadRef: null,
+    nativeConversationHeadRef: null,
+    status: "idle",
+    firstRunOrdinal: 1,
+    lastRunOrdinal: 1,
+    handoffIds: [],
+    forkedFrom: null,
+    pendingBackgroundTasks: [],
+    contextUsage: null,
+    nativeMetadata: null,
+    goal: null,
+    createdAt: at,
+    updatedAt: at,
+  };
+  const thread = {
+    ...history,
+    providerThreads: [providerThread],
+    checkpoints: [
+      {
+        id: CheckpointId.make("rewind-start"),
+        threadId: history.id,
+        scopeId: CheckpointScopeId.make("rewind-scope"),
+        runId: null,
+        nodeId: NodeId.make("rewind-start"),
+        parentCheckpointId: null,
+        ordinalWithinScope: 0,
+        appRunOrdinal: null,
+        ref: CheckpointRef.make("rewind-start"),
+        status: "ready" as const,
+        files: [],
+        capturedAt: at,
+      },
+    ],
+  };
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+
+  const question = `${thread.id}: question 0`;
+  await page.getByText(question, { exact: true }).hover();
+  await page.getByRole("button", { name: "Edit from here", exact: true }).click();
+  const confirmation = page.getByRole("alertdialog", { name: "Edit from here?" });
+  await confirmation.getByRole("button", { name: "Revert and keep changes" }).click();
+  await expect.element(confirmation).not.toBeInTheDocument();
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({
+        type: "checkpoint.rollback",
+        checkpointId: "rewind-start",
+        restoreFiles: false,
+      }),
+    ),
+  );
+
+  const editor = screen.getByTestId("composer-editor");
+  expect(editor.element().closest("[inert]")).not.toBeNull();
+  const progress = page.getByRole("status").filter({ hasText: "Rewinding conversation" });
+  await expect.element(progress).toBeVisible();
+
+  await act(async () => {
+    await emitThreadEvent(thread.id, {
+      type: "provider-thread.updated",
+      payload: { ...providerThread, lastRunOrdinal: null },
+    });
+    await emitThreadEvent(thread.id, {
+      type: "run.updated",
+      payload: { ...history.runs[0]!, status: "rolled_back" },
+    });
+  });
+  await expect.element(progress).not.toBeInTheDocument();
+  await expect.element(editor).toHaveTextContent(question);
+  await editor.click();
+  await expect.element(editor).toHaveFocus();
+  await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}");
+  await insertText("Revised prompt");
+  await expect.element(editor).toHaveTextContent("Revised prompt");
 });
 
 it("a sent message keeps its prompt in the saved draft until its file finishes uploading", async () => {

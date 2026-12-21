@@ -680,7 +680,7 @@ describe("deriveMessagesTimelineRows", () => {
     expect(rows.at(-1)).toMatchObject({ kind: "thinking" });
   });
 
-  it("does not show Thinking once the provider turn has ended or its reply is streaming", () => {
+  it("does not show Thinking once the provider turn has ended or below its latest reply", () => {
     const input = {
       timelineEntries: [
         {
@@ -739,6 +739,32 @@ describe("deriveMessagesTimelineRows", () => {
     });
     expect(streamingReply.at(-1)?.id).toBe("assistant-entry");
     expect(streamingReply.some((row) => row.kind === "thinking")).toBe(false);
+
+    const completedReply = (phase?: "final_answer") =>
+      deriveMessagesTimelineRows({
+        ...input,
+        timelineEntries: [
+          ...input.timelineEntries,
+          {
+            id: "assistant-entry",
+            kind: "message" as const,
+            createdAt: "2026-01-01T00:00:05Z",
+            message: {
+              id: "assistant" as never,
+              role: "assistant" as const,
+              text: "Done",
+              runId: "turn-1" as never,
+              createdAt: "2026-01-01T00:00:05Z",
+              updatedAt: "2026-01-01T00:00:06Z",
+              streaming: false,
+            },
+            projectedItem: { item: { type: "assistant_message", phase } } as never,
+          },
+        ],
+      });
+    expect(completedReply("final_answer").some((row) => row.kind === "thinking")).toBe(false);
+    // Untagged replies may be narration before a slow tool call, so Thinking stays.
+    expect(completedReply().at(-1)?.kind).toBe("thinking");
   });
 
   it("keeps an actually running tool in the shared activity row", () => {
@@ -1820,6 +1846,7 @@ describe("v2 run and attempt history", () => {
       })),
     });
     expect(deferredTailRows.some((row) => row.kind === "attempt-fold")).toBe(true);
+    expect(deferredTailRows.some((row) => row.id === "superseded-assistant-entry")).toBe(false);
   });
 
   describe("a steer that supersedes an attempt", () => {
@@ -1875,6 +1902,7 @@ describe("v2 run and attempt history", () => {
       toolCallVisibility: "showAll" | "zen" = "showAll",
       phase?: "commentary" | "partial_answer" | "final_answer",
       nativeSteer = false,
+      trailingToolSecond = 11,
     ) =>
       deriveMessagesTimelineRows({
         toolCallVisibility,
@@ -1903,8 +1931,40 @@ describe("v2 run and attempt history", () => {
               attempt: supersededAttempt,
               entry: { id: "old-work", createdAt: at(1), runId, label: "Read", tone: "tool" },
             },
+            {
+              id: "answered-question",
+              kind: "work",
+              createdAt: at(1),
+              attempt: supersededAttempt,
+              entry: {
+                id: "answered-question",
+                createdAt: at(1),
+                runId,
+                label: "Answered questions",
+                tone: "info",
+                itemType: "user_input_request",
+                questionAnswer: {
+                  requestId: RuntimeRequestId.make("scope"),
+                  answers: { scope: "Web" },
+                  attachmentsByQuestionId: {},
+                },
+              },
+            },
             assistantEntry("status-entry", supersededAttempt, 1, "commentary"),
             assistantEntry("old-reply-entry", supersededAttempt, replyCompletedSecond, phase),
+            {
+              id: "late-tool",
+              kind: "work",
+              createdAt: at(trailingToolSecond),
+              attempt: supersededAttempt,
+              entry: {
+                id: "late-tool",
+                createdAt: at(trailingToolSecond),
+                runId,
+                label: "Read",
+                tone: "tool",
+              },
+            },
             {
               id: "steer-user-entry",
               kind: "message",
@@ -1947,6 +2007,8 @@ describe("v2 run and attempt history", () => {
           for (const visibility of ["showAll", "zen"] as const) {
             const rows = rowsFor(completedSecond, runStatus, visibility, phase);
             expect(rows.some((row) => row.id === "old-reply-entry")).toBe(retained);
+            expect(rows.some((row) => row.id === "late-tool")).toBe(false);
+            expect(rows.some((row) => row.id === "answered-question")).toBe(retained);
             if (phase !== undefined && runStatus === "completed") {
               const nativeRows = rowsFor(completedSecond, runStatus, visibility, phase, true);
               expect(nativeRows.some((row) => row.id === "old-reply-entry")).toBe(retained);
@@ -1955,6 +2017,24 @@ describe("v2 run and attempt history", () => {
             if (runStatus === "completed") {
               expect(rows.some((row) => row.id === "status-entry")).toBe(false);
             }
+          }
+        }
+      },
+    );
+
+    it.each([
+      ["pre-tool foreground call", undefined, 8, false],
+      ["background tool started before the reply", undefined, 1, true],
+      ["final_answer before a foreground call", "final_answer", 8, true],
+    ] as const)(
+      "handles %s after a superseded reply (phase %s, tool at %ss): retained=%s",
+      (_label, phase, trailingToolSecond, retained) => {
+        for (const runStatus of ["running", "completed"] as const) {
+          for (const visibility of ["showAll", "zen"] as const) {
+            const rows = rowsFor(4, runStatus, visibility, phase, false, trailingToolSecond);
+            expect(rows.some((row) => row.id === "old-reply-entry")).toBe(retained);
+            expect(rows.some((row) => row.id === "late-tool")).toBe(false);
+            expect(rows.some((row) => row.id === "answered-question")).toBe(retained);
           }
         }
       },

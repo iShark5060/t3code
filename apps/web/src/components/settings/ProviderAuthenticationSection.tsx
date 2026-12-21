@@ -95,7 +95,7 @@ export function ProviderAuthenticationSection({
           ? gt`Complete sign-in in the terminal below.`
           : interaction?.type === "credentials"
             ? gt`Enter your credentials below.`
-            : gt`Finish signing in in your browser.`
+            : (auth?.message ?? gt`Finish signing in in your browser.`)
     : signedIn
       ? gt`Signed in.`
       : isDiscovering

@@ -5,6 +5,7 @@ const UNSPACED_SCRIPTS = "\\p{scx=Han}\\p{scx=Hiragana}\\p{scx=Katakana}";
 const LETTER = `[[\\p{L}\\p{M}\\p{N}]--[${UNSPACED_SCRIPTS}]]`;
 const WORD_CHARACTER = `[[\\p{L}\\p{M}\\p{N}\\p{Pc}]--[${UNSPACED_SCRIPTS}]]`;
 const TOKEN = new RegExp(`${LETTER}(?:[^\\s${UNSPACED_SCRIPTS}]*${LETTER})?`, "gv");
+const WORD_CHAR = new RegExp(`^${WORD_CHARACTER}$`, "v");
 
 /** Fuzzy-matches preferred terms and rewrites aliases to their preferred spelling. */
 export function makeSpeechTextCorrector(
@@ -14,11 +15,11 @@ export function makeSpeechTextCorrector(
   const MATCH_THRESHOLD = 0.18;
 
   const ASCII_SIMPLE = /^[a-z0-9]+$/i;
-  const NON_ALNUM = /[^\p{L}\p{N}]+/gu;
+  const NON_ALNUM = /[^\p{L}\p{M}\p{N}]+/gu;
   const matchKey = (value: string) =>
     ASCII_SIMPLE.test(value)
       ? value.toLocaleLowerCase()
-      : value.replace(NON_ALNUM, "").toLocaleLowerCase();
+      : value.normalize("NFC").replace(NON_ALNUM, "").toLocaleLowerCase();
 
   const isAsciiKey = (value: string) => ASCII_SIMPLE.test(value);
 
@@ -171,6 +172,8 @@ export function makeSpeechTextCorrector(
       const lenDiff = candLen > custLen ? candLen - custLen : custLen - candLen;
       if (lenDiff > (longest * 0.25 > 2 ? longest * 0.25 : 2)) continue;
       const distance = editDistance(candidate, custom.key) / longest;
+      // Digits are not misheard spellings: "to code" is not "T3 Code".
+      if (candidate.replace(/\D/g, "") !== custom.key.replace(/\D/g, "")) continue;
       // Even with a 0.3x phonetic discount, distances >= 0.6 can never beat MATCH_THRESHOLD (0.18).
       if (distance >= 0.6) continue;
       let score = distance;
@@ -186,8 +189,40 @@ export function makeSpeechTextCorrector(
     return best;
   };
 
+  // Native streaming partials repeat prefixes. Cache misses too, within this dictation only.
+  const phrases = new Map<string, Match | null>();
+  const matchPhrase = (phrase: string) => {
+    if (phrase.length > 128) return bestMatch(phrase, keys);
+    const cached = phrases.get(phrase);
+    if (cached !== undefined) return cached;
+    const match = bestMatch(phrase, keys) ?? null;
+    if (phrases.size >= 512) phrases.clear();
+    phrases.set(phrase, match);
+    return match;
+  };
+
   const apply = (text: string): string => {
     if (keys.length === 0) return text;
+    const codePointBefore = (at: number) => {
+      for (const start of at > 1 ? [at - 2, at - 1] : [at - 1]) {
+        const value = text.codePointAt(start);
+        if (value !== undefined && start + String.fromCodePoint(value).length === at)
+          return String.fromCodePoint(value);
+      }
+      return undefined;
+    };
+    const codePointAt = (at: number) => {
+      const value = text.codePointAt(at);
+      return value === undefined ? undefined : String.fromCodePoint(value);
+    };
+    const boundsOk = (start: number, end: number) => {
+      const before = start > 0 ? codePointBefore(start) : undefined;
+      const after = end < text.length ? codePointAt(end) : undefined;
+      return (
+        !(before !== undefined && WORD_CHAR.test(before)) &&
+        !(after !== undefined && WORD_CHAR.test(after))
+      );
+    };
     // Leave surrounding punctuation in the source; only horizontal whitespace can join words.
     const tokens: { start: number; end: number }[] = [];
     for (const match of text.matchAll(TOKEN)) {
@@ -208,10 +243,8 @@ export function makeSpeechTextCorrector(
       while (maxCount < limit && joined[index + maxCount - 1] === 1) maxCount += 1;
       let best: (Match & { readonly count: number }) | undefined;
       for (let count = maxCount; count >= 1; count -= 1) {
-        const match = bestMatch(
-          text.slice(tokens[index]!.start, tokens[index + count - 1]!.end),
-          keys,
-        );
+        if (!boundsOk(tokens[index]!.start, tokens[index + count - 1]!.end)) continue;
+        const match = matchPhrase(text.slice(tokens[index]!.start, tokens[index + count - 1]!.end));
         if (
           match &&
           (!best || match.score < best.score || (match.score === best.score && count < best.count))
@@ -239,20 +272,34 @@ export function makeSpeechTextCorrector(
   const keys = customWordKeys(words);
   const escapePattern = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const foldApostrophes = (value: string) => value.replaceAll("’", "'");
-  const escapeSpelling = (value: string) => escapePattern(value).replace(/['’]/g, "['’]");
+  const escapeSpelling = (value: string) =>
+    escapePattern(value).replace(/['’]/g, "['’]").replaceAll(" ", "[\\t\\p{Zs}]+");
 
-  const spellings = dictionary
-    .flatMap(({ term, aliases }) => [term, ...aliases].map((spelling) => ({ spelling, term })))
+  const literal = dictionary.flatMap(({ term, aliases }) =>
+    [term, ...aliases].map((spelling) => ({ spelling, term })),
+  );
+  // Recognizers may return either composed or decomposed accents for the same spelling.
+  const spellings = literal
+    .flatMap(({ spelling, term }) =>
+      [...new Set([spelling, spelling.normalize("NFC"), spelling.normalize("NFD")])].map(
+        (form) => ({ spelling: form, term }),
+      ),
+    )
     .sort((left, right) => right.spelling.length - left.spelling.length);
   if (spellings.length === 0) return apply;
   const lookup = new Map(
-    spellings.map(({ spelling, term }) => [spelling.toLocaleLowerCase(), term]),
+    [...spellings, ...literal].map(({ spelling, term }) => [spelling.toLocaleLowerCase(), term]),
   );
   const foldedLookup = new Map<string, string>();
   for (const { spelling, term } of spellings) {
     const key = foldApostrophes(spelling).toLocaleLowerCase();
     if (!foldedLookup.has(key)) foldedLookup.set(key, term);
   }
+  const lowercaseTerms = new Set(
+    dictionary
+      .map(({ term }) => foldApostrophes(term))
+      .filter((term) => term === term.toLocaleLowerCase()),
+  );
   const branches = [...new Set(spellings.map(({ spelling }) => escapeSpelling(spelling)))];
   const pattern = new RegExp(
     `(?<!${WORD_CHARACTER})(?:${branches.join("|")})(?!${WORD_CHARACTER})`,
@@ -263,8 +310,18 @@ export function makeSpeechTextCorrector(
     let cursor = 0;
     for (const match of text.matchAll(pattern)) {
       output += apply(text.slice(cursor, match.index));
-      const matched = match[0].toLocaleLowerCase();
-      output += lookup.get(matched) ?? foldedLookup.get(foldApostrophes(matched)) ?? match[0];
+      const matched = normalizeWord(match[0]).toLocaleLowerCase();
+      const exact = lookup.get(matched) ?? foldedLookup.get(foldApostrophes(matched));
+      // Unicode `iv` uses simple case folding, which can differ from toLocaleLowerCase() (e.g. ς/σ, ſ/s).
+      const folded =
+        exact === undefined
+          ? spellings.find(({ spelling }) =>
+              new RegExp(`^(?:${escapeSpelling(match[0])})$`, "iv").test(spelling),
+            )?.term
+          : undefined;
+      const term = exact ?? folded ?? match[0];
+      // An all-lowercase term has no casing to impose, so the spoken capitals stay.
+      output += lowercaseTerms.has(foldApostrophes(matched)) ? match[0] : term;
       cursor = match.index + match[0].length;
     }
     return output + apply(text.slice(cursor));

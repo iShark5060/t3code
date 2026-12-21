@@ -29,6 +29,18 @@ describe("textDirection", () => {
       "راجع @apps/web/src/components/ChatView.tsx وأصلح الخطأ",
       "rtl",
     ],
+    ["sentences split by unspaced ideographic full stops", "שלום! This is English。مرحبا", "rtl"],
+    ["a sentence tie at an unspaced ideographic full stop", "Done。تم إصلاح", "rtl"],
+    [
+      "Arabic lines split by line separators",
+      "This is a long English heading\u2028مرحبا\u2028شكرا",
+      "rtl",
+    ],
+    [
+      "Arabic lines split by paragraph separators",
+      "This is a long English heading\u2029مرحبا\u2029شكرا",
+      "rtl",
+    ],
   ])("reads %s", (_, text, direction) => {
     expect(textDirection(text)).toBe(direction);
   });

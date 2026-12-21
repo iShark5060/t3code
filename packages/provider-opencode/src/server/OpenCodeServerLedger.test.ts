@@ -127,7 +127,9 @@ const recordFromDeadServer = (stateDir: string, server: { readonly pid: number }
       stateDir,
       ownerPid: previousServer.pid,
     });
-    yield* Effect.asVoid(previousLedger.track({ pid: server.pid, port: 4096, args: SERVE_ARGS }));
+    yield* Effect.asVoid(
+      previousLedger.track({ pid: server.pid, port: 4096, args: SERVE_ARGS, marker: "marker" }),
+    );
     yield* killGroup(previousServer.pid);
     yield* previousServer.exited;
   });
@@ -188,7 +190,12 @@ describe.each(observedPlatforms)("OpenCodeServerLedger observing as %s", (platfo
       const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-opencode-ledger-" });
       const running = yield* OpenCodeServerLedger.make({ stateDir });
       const server = yield* spawnGroup(SERVE_ARGS);
-      const forget = yield* running.track({ pid: server.pid, port: 4096, args: SERVE_ARGS });
+      const forget = yield* running.track({
+        pid: server.pid,
+        port: 4096,
+        args: SERVE_ARGS,
+        marker: "marker",
+      });
 
       const other = yield* OpenCodeServerLedger.make({ stateDir });
       yield* other.reapOrphans;

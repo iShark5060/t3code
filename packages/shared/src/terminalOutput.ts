@@ -733,6 +733,23 @@ class Terminal {
         }
         return;
       }
+      case "S":
+      case "T": {
+        // Only the single-parameter forms scroll; a five-parameter CSI T is mouse tracking.
+        if (numbers.length > 1) return;
+        const rows = Math.min(count, LIVE_LINES);
+        if (final === "S") this.lines.splice(0, rows);
+        else {
+          this.lines.unshift(...Array.from({ length: rows }, () => []));
+          this.lines.length = Math.min(this.lines.length, LIVE_LINES);
+        }
+        // Blanks below the cursor need not materialize. Neither scroll moves the cursor or
+        // appends the displaced rows to scrollback.
+        while (this.lines.length > this.row + 1 && this.lines.at(-1)!.length === 0)
+          this.lines.pop();
+        this.moveTo(this.row, this.col);
+        return;
+      }
       case "L":
         // Lines pushed past the live window fall off, as they do below a screen's bottom.
         this.lines.splice(
@@ -868,11 +885,19 @@ class Terminal {
           if (STRING_SEQUENCE_INTRODUCERS.has(sequence[1]!)) {
             return sequence.slice(0, 2) + (sequence.endsWith(ESC) ? ESC : "");
           }
+          // DEL makes csi() ignore the sequence, so later chunks are consumed through its final byte.
+          // A trailing high surrogate stays so the next chunk decides whether it ends the CSI.
+          if (sequence[1] === "[") {
+            const last = sequence.charCodeAt(sequence.length - 1);
+            return `${ESC}[\u007f${last >= 0xd800 && last <= 0xdbff ? sequence.at(-1) : ""}`;
+          }
           return "";
         }
         this.escape(sequence);
         index = end - 1;
         printable = end;
+      } else if (code === 0x85) {
+        this.newline(); // NEL is the C1 form of ESC E.
       } else {
         this.control(code);
       }
@@ -1307,8 +1332,15 @@ export function terminalOutputSpans(
 // charset designations (`tput sgr0` emits ESC ( B) and cursor save/restore and keypad modes.
 const PLAIN_TEXT_ESCAPES = new RegExp(`${ESC}(?:\\[[0-?]*[ -/]*[@-~]|[ -/]+[0-~]|[78=>])`, "gu");
 
+// Only complete OSC 8 hyperlink wrappers on one line, so a cancelled opener never hides the label.
+const HYPERLINK_PATTERN = /\u001b\]8;[^\u0000-\u001f\u007f-\u009f]*(?:\u0007|\u001b\\)/gu;
+
+export function terminalOutputStripHyperlinks(text: string): string {
+  return text.replace(HYPERLINK_PATTERN, "");
+}
+
 export function terminalOutputPlainText(text: string): string {
-  return text.replace(PLAIN_TEXT_ESCAPES, "");
+  return terminalOutputStripHyperlinks(text).replace(PLAIN_TEXT_ESCAPES, "");
 }
 
 // tqdm redraws a progress bar after a carriage return; JupyterLab shows only what the last

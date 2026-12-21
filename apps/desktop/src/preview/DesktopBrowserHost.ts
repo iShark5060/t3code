@@ -42,6 +42,16 @@ const ANNOTATING_MESSAGE =
 const FOCUS_IDLE = "5 seconds";
 /** How long a screenshot waits for the client to draw its guest at full detail. */
 const CAPTURE_DRAW_WAIT = "1 second";
+/** How long a screenshot of an undrawn guest waits for its finite animations to finish. */
+const CAPTURE_SETTLE_WAIT = "1 second";
+/** Two frames start pending animations; then the finite ones that run finish. */
+const SETTLE_ANIMATIONS = `new Promise((done) => {
+  setTimeout(done, 1000);
+  const frame = () => new Promise((next) => requestAnimationFrame(next));
+  frame().then(frame).then(() => Promise.all(document.getAnimations()
+    .filter((a) => a.playState === "running" && Number.isFinite(a.effect?.getComputedTiming().endTime))
+    .map((a) => a.finished.catch(() => {})))).then(frame).then(done, done);
+}).then(() => 0)`;
 /** Most waits settle within a frame or two of this, so a quick one is never prodded. */
 const PAINT_NUDGE_FIRST_MS = 250;
 /** A long wait, such as a page awaiting a timer, is prodded less often as it goes on. */
@@ -52,6 +62,7 @@ const PAINT_NUDGE_IN_FLIGHT = 2;
 const FIRST_PAGE_TIMEOUT = "5 seconds";
 const DOWNLOAD_COPY_TIMEOUT = "30 seconds";
 const ERR_ABORTED = -3;
+const DIAGNOSTIC_BACKLOG_LIMIT = 64;
 
 export interface DesktopBrowserTabKey {
   readonly threadId: string;
@@ -220,6 +231,11 @@ export class DesktopBrowserHost extends Context.Service<
     readonly attach: (key: DesktopBrowserTabKey, debuggee: DesktopBrowserTabDebugger) => void;
     readonly detach: (key: DesktopBrowserTabKey) => void;
     readonly loadFailed: (key: DesktopBrowserTabKey, failure: PreviewAutomationLoadError) => void;
+    /** Tells the server about the tab's pending HTTP sign-in, or null once it is settled. */
+    readonly authChallenge: (
+      key: DesktopBrowserTabKey,
+      challenge: DesktopAuthChallenge | null,
+    ) => void;
     readonly isShown: (key: DesktopBrowserTabKey) => boolean;
     readonly setShown: (key: DesktopBrowserTabKey, shown: boolean | undefined) => void;
     /** Whether the client draws the guest at full detail while it is captured. */
@@ -247,11 +263,26 @@ export class DesktopBrowserHost extends Context.Service<
       readonly key: DesktopBrowserTabKey;
       readonly size: { readonly width: number; readonly height: number } | null;
     }>;
+    /** The server's answers to a tab's sign-in: an agent's dismissal or a streamed viewer's. */
+    readonly authResponses: Stream.Stream<{
+      readonly key: DesktopBrowserTabKey;
+      readonly challengeId: string;
+      readonly credentials: { readonly username: string; readonly password: string } | null;
+    }>;
   }
 >()("@t3tools/desktop/preview/DesktopBrowserHost") {}
 
+type DesktopAuthChallenge = { readonly id: string; readonly message: string };
+
 export const make = Effect.gen(function* () {
   const outbox = yield* PubSub.unbounded<DesktopBrowserEventType>();
+  const authResponses = yield* PubSub.unbounded<{
+    readonly key: DesktopBrowserTabKey;
+    readonly challengeId: string;
+    readonly credentials: { readonly username: string; readonly password: string } | null;
+  }>();
+  // Replayed on announce, since a page can ask before the server connects to its tab.
+  const authChallenges = new Map<string, DesktopAuthChallenge>();
   const pointers = yield* PubSub.sliding<{
     readonly key: DesktopBrowserTabKey;
     readonly phase: "move" | "click";
@@ -276,7 +307,7 @@ export const make = Effect.gen(function* () {
   const isShown = (key: DesktopBrowserTabKey) => shownTabs.get(keyOf(key)) === true;
   const drawnTabs = new Set<string>();
   const drawWaiters = new Map<string, Set<() => void>>();
-  const emit = (event: DesktopBrowserEventType) => runFork(PubSub.publish(outbox, event));
+  const emit = (event: DesktopBrowserEventType) => PubSub.publishUnsafe(outbox, event);
 
   const nextScreenshot = (tab: AttachedTab) => {
     tab.screenshotTurn = null;
@@ -506,6 +537,25 @@ export const make = Effect.gen(function* () {
       runFork(Effect.sleep(CAPTURE_DRAW_WAIT).pipe(Effect.andThen(Effect.sync(done))));
     });
 
+  /**
+   * An undrawn guest defers its animations, so they only start once the capture makes it draw.
+   * The page settles before the capture; a page that cannot answer only delays it.
+   */
+  const settleAnimations = (tab: AttachedTab) =>
+    new Promise<void>((resolve) => {
+      runFork(Effect.sleep(CAPTURE_SETTLE_WAIT).pipe(Effect.andThen(Effect.sync(resolve))));
+      tab.debuggee.debugger
+        .sendCommand("Runtime.evaluate", {
+          expression: SETTLE_ANIMATIONS,
+          awaitPromise: true,
+          returnByValue: true,
+        })
+        .then(
+          () => resolve(),
+          () => resolve(),
+        );
+    });
+
   /** Chromium answers a capture, and frees its wake lock, only once the guest paints a frame. */
   const paintUntilAnswered = <A>(tab: AttachedTab, send: () => Promise<A>) => {
     const sent = {};
@@ -513,12 +563,16 @@ export const make = Effect.gen(function* () {
     syncPainting(tab);
     const sendNudged = () => nudgedUntilSettled(tab, () => tab.capturing.has(sent), send);
     // Sent at once when already drawn, so it keeps its place among the commands after it.
-    return (drawnTabs.has(keyOf(tab.key)) ? sendNudged() : whenDrawn(tab).then(sendNudged)).finally(
-      () => {
-        tab.capturing.delete(sent);
-        syncPainting(tab);
-      },
-    );
+    return (
+      drawnTabs.has(keyOf(tab.key))
+        ? sendNudged()
+        : whenDrawn(tab)
+            .then(() => settleAnimations(tab))
+            .then(sendNudged)
+    ).finally(() => {
+      tab.capturing.delete(sent);
+      syncPainting(tab);
+    });
   };
 
   /**
@@ -756,6 +810,8 @@ export const make = Effect.gen(function* () {
           detachedOwners.add(owner);
           dropSessionHolds(tab, owner);
         },
+        // A stalled backend must not accumulate even rate-limited diagnostics across tabs.
+        isBacklogged: () => PubSub.sizeUnsafe(outbox) >= DIAGNOSTIC_BACKLOG_LIMIT,
         receivesScreencast: (owner) => tab.screencasts.has(owner),
         ackScreencastFrame: (frameId) =>
           void debuggee
@@ -789,6 +845,9 @@ export const make = Effect.gen(function* () {
             flatten: true,
           })
           .catch(() => {});
+        // The shared debugger would keep delivering a looping page's exceptions to this process.
+        void debuggee.sendCommand("Runtime.disable").catch(() => {});
+        void debuggee.sendCommand("Log.disable").catch(() => {});
         if (tab.screencasts.size > 0) {
           void debuggee.sendCommand("Page.stopScreencast").catch(() => {});
         }
@@ -841,6 +900,7 @@ export const make = Effect.gen(function* () {
     const tab = tabs.get(id);
     if (!tab) return;
     tabs.delete(id);
+    authChallenges.delete(id);
     const announced = tab.stopWaiting === null;
     tab.stopWaiting?.();
     tab.relay = null;
@@ -962,6 +1022,8 @@ export const make = Effect.gen(function* () {
       emit({ type: "attached", ...key });
       const shown = shownTabs.get(id);
       if (shown !== undefined) emit({ type: "shown", ...key, shown });
+      const challenge = authChallenges.get(id);
+      if (challenge) emit({ type: "authChallenge", ...key, challenge });
     };
     if (!debuggee.webContents.isLoadingMainFrame()) {
       announce();
@@ -1028,6 +1090,13 @@ export const make = Effect.gen(function* () {
     if (tabs.has(keyOf(key))) emit({ type: "loadFailed", ...key, ...failure });
   };
 
+  const authChallenge: DesktopBrowserHost["Service"]["authChallenge"] = (key, challenge) => {
+    const id = keyOf(key);
+    if (challenge) authChallenges.set(id, challenge);
+    else if (!authChallenges.delete(id)) return;
+    if (tabs.get(id)?.stopWaiting === null) emit({ type: "authChallenge", ...key, challenge });
+  };
+
   const handleCommandLine = (line: string) =>
     Effect.sync(() => {
       const command = decodeCommand(line);
@@ -1050,6 +1119,13 @@ export const make = Effect.gen(function* () {
       }
       if (command.value.type === "viewerSize") {
         setViewerSize(tab, command.value.size);
+        return;
+      }
+      if (command.value.type === "authRespond") {
+        const { threadId, tabId, challengeId, credentials } = command.value;
+        runFork(
+          PubSub.publish(authResponses, { key: { threadId, tabId }, challengeId, credentials }),
+        );
         return;
       }
       if (AGENT_INPUT_COMMAND.test(command.value.message)) tab.agentInputAt = performance.now();
@@ -1076,10 +1152,16 @@ export const make = Effect.gen(function* () {
         // Announced once its first page is up.
         if (tab.stopWaiting !== null) return Effect.void;
         const shown = shownTabs.get(keyOf(tab.key));
+        const challenge = authChallenges.get(keyOf(tab.key));
         return PubSub.publish(outbox, { type: "attached", ...tab.key }).pipe(
           Effect.andThen(
             shown !== undefined
               ? PubSub.publish(outbox, { type: "shown", ...tab.key, shown })
+              : Effect.void,
+          ),
+          Effect.andThen(
+            challenge
+              ? PubSub.publish(outbox, { type: "authChallenge", ...tab.key, challenge })
               : Effect.void,
           ),
         );
@@ -1092,6 +1174,7 @@ export const make = Effect.gen(function* () {
     pointers: Stream.fromPubSub(pointers),
     painting: Stream.fromPubSub(painting),
     viewerSizes: Stream.fromPubSub(viewerSizes),
+    authResponses: Stream.fromPubSub(authResponses),
     // Subscribes before announcing, so no attach falls between the two.
     events: Stream.unwrap(
       Effect.gen(function* () {
@@ -1112,6 +1195,7 @@ export const make = Effect.gen(function* () {
     attach,
     detach,
     loadFailed,
+    authChallenge,
     isShown,
     setShown,
     setCaptureDrawn,

@@ -790,12 +790,16 @@ const layerBase: Layer.Layer<
           const imported = input.unlessNativeThreadOwned;
           if (imported?.nativeThreadRef != null) {
             const owners = yield* sql`
-              SELECT provider_thread_id
+              SELECT 1
               FROM orchestration_v2_projection_provider_threads
               WHERE driver = ${imported.driver}
                 AND provider_instance_id = ${imported.providerInstanceId}
                 AND thread_id IS NOT ${imported.appThreadId}
-                AND json_extract(payload_json, '$.nativeThreadRef.nativeId') = ${imported.nativeThreadRef.nativeId}
+                AND (
+                  CASE
+                    WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.nativeThreadRef.nativeId')
+                  END
+                ) = ${imported.nativeThreadRef.nativeId}
               LIMIT 1
             `;
             if (owners.length > 0) return { committed: [], outcomes: [] };
@@ -1121,17 +1125,39 @@ const layerBase: Layer.Layer<
           }
 
           // Planning does not lock the source. Once deletion commits, maintenance
-          // can remove its checkpoints, so a new fork must not revive that history.
-          if (input.commandType === "thread.fork") {
+          // can remove its checkpoints or runs, so a new fork or merge-back must
+          // not reference that history. A fork may still use a run a live fork shows.
+          if (input.commandType === "thread.fork" || input.commandType === "thread.merge_back") {
+            const missingSourceError =
+              input.commandType === "thread.fork"
+                ? "Cannot fork a missing or deleted thread."
+                : "Cannot merge back from a missing or deleted thread.";
             for (const event of input.events) {
-              if (event.type !== "thread.created" || event.payload.forkedFrom?.type !== "run")
-                continue;
-              const sourceId = event.payload.forkedFrom.threadId;
+              let sourceId: ThreadId | null = null;
+              let runId: RunId | null = null;
+              if (
+                input.commandType === "thread.fork" &&
+                event.type === "thread.created" &&
+                event.payload.forkedFrom?.type === "run"
+              ) {
+                sourceId = event.payload.forkedFrom.threadId;
+                runId = event.payload.forkedFrom.runId;
+              } else if (
+                input.commandType === "thread.merge_back" &&
+                event.type === "context-transfer.created" &&
+                event.payload.type === "merge_back"
+              ) {
+                sourceId = event.payload.sourceThreadId;
+              }
+              if (sourceId === null) continue;
               const source = yield* sql`
                 SELECT 1 FROM orchestration_v2_projection_threads
                 WHERE thread_id = ${sourceId} AND deleted_at IS NULL
               `;
-              if (source.length === 0) {
+              if (
+                source.length === 0 &&
+                (runId === null || !(yield* projectionStore.isRunShownByLiveFork(sourceId, runId)))
+              ) {
                 const receipt: CommandReceiptStore.CommandReceiptV2 = {
                   commandId: input.commandId,
                   threadId: input.threadId,
@@ -1139,7 +1165,7 @@ const layerBase: Layer.Layer<
                   acceptedAt: input.acceptedAt,
                   resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
                   status: "rejected",
-                  error: "Cannot fork a missing or deleted thread.",
+                  error: missingSourceError,
                 };
                 yield* commandReceipts.upsert(receipt);
                 return {

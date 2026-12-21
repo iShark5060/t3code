@@ -5,6 +5,8 @@ import {
   injectMcpAppCsp,
   injectMcpAppCookieBootstrap,
   injectMcpAppDocumentBootstrap,
+  injectMcpAppThemeBootstrap,
+  MCP_APP_DOCUMENT_MESSAGE,
   mcpAppContentSecurityPolicy,
   mcpAppToolCallableByApp,
   mcpAppToolResourceUri,
@@ -27,8 +29,16 @@ describe("mcpAppContentSecurityPolicy", () => {
       resourceDomains: ["https://*.cdn.test"],
     });
     expect(policy).toContain("connect-src https://api.weather.test");
-    expect(policy).toContain("script-src 'unsafe-inline' https://*.cdn.test");
+    expect(policy).toContain("script-src 'unsafe-inline' 'wasm-unsafe-eval' https://*.cdn.test");
     expect(policy).toContain("img-src data: blob: https://*.cdn.test");
+  });
+
+  it("lets apps compile WebAssembly without allowing eval", () => {
+    const scriptSrc = mcpAppContentSecurityPolicy(undefined)
+      .split("; ")
+      .find((directive) => directive.startsWith("script-src "));
+    expect(scriptSrc?.split(" ")).toContain("'wasm-unsafe-eval'");
+    expect(scriptSrc?.split(" ")).not.toContain("'unsafe-eval'");
   });
 });
 
@@ -36,15 +46,60 @@ describe("injectMcpAppCsp", () => {
   it("puts the policy after the doctype and ahead of every script", () => {
     const html = "<!DOCTYPE html><html><head><script>x()</script></head></html>";
     const injected = injectMcpAppCsp(html, undefined);
-    expect(injected.startsWith('<!DOCTYPE html><meta http-equiv="Content-Security-Policy"')).toBe(
-      true,
-    );
+    expect(
+      injected.startsWith('<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy"'),
+    ).toBe(true);
     expect(injected.indexOf("connect-src 'none'")).toBeLessThan(injected.indexOf("<script>"));
     expect(injectMcpAppCsp("<p>hi</p>", undefined).startsWith("<!doctype html><meta")).toBe(true);
+  });
+
+  it("keeps the app's head opener and its attributes ahead of T3's injected tags", () => {
+    const head = `<head data-widget-mode="chart" data-note='a > b'>`;
+    const served = injectMcpAppDocumentBootstrap(
+      injectMcpAppCookieBootstrap(
+        injectMcpAppThemeBootstrap(
+          injectMcpAppCsp(
+            `<!doctype html>\n<html lang="en">\n${head}<title>Demo</title><script>vendor()</script></head></html>`,
+            undefined,
+          ),
+        ),
+      ),
+    );
+    const prefix = `<!doctype html>\n<html lang="en">\n${head}`;
+    expect(served.startsWith(prefix)).toBe(true);
+    expect(served.indexOf("Content-Security-Policy")).toBe(
+      prefix.length + '<meta http-equiv="'.length,
+    );
+    expect(served.indexOf(MCP_APP_DOCUMENT_MESSAGE)).toBeLessThan(served.indexOf("vendor()"));
+  });
+
+  it("drops a leading BOM so it does not land after the injected doctype", () => {
+    const body = "<html><head><title>App</title></head><body>Hi</body></html>";
+    const injected = injectMcpAppCsp(`\uFEFF${body}`, undefined);
+    expect(injected).not.toContain("\uFEFF");
+    expect(injected.startsWith("<!doctype html><meta")).toBe(true);
+    expect(injected.endsWith(body)).toBe(true);
   });
 });
 
 describe("injectMcpAppDocumentBootstrap", () => {
+  it("keeps non-HTML5 doctypes and captured CSP ahead of bootstrap scripts", () => {
+    for (const doctype of [
+      '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd">',
+      '<!DOCTYPE html SYSTEM "about:legacy-compat">',
+    ]) {
+      const saved = injectMcpAppCsp(`${doctype}<html><body>hi</body></html>`, undefined);
+      const served = injectMcpAppDocumentBootstrap(
+        injectMcpAppCookieBootstrap(saved),
+        "document-proof",
+      );
+      expect(served.startsWith(`${doctype}<html><meta http-equiv="Content-Security-Policy"`)).toBe(
+        true,
+      );
+      expect(served.indexOf("Content-Security-Policy")).toBeLessThan(served.indexOf("<script>"));
+    }
+  });
+
   it("stops processing port messages once the document's listeners are cleared", () => {
     const html = injectMcpAppDocumentBootstrap("<p>App</p>", "document-proof");
     const script = html.slice(html.indexOf("<script>") + 8, html.indexOf("</script>"));

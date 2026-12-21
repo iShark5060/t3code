@@ -62,6 +62,7 @@ import * as Stream from "effect/Stream";
 import { brokenVersionDetail } from "@t3tools/provider-core/server/compatibility";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
+import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import {
@@ -542,6 +543,8 @@ interface PendingOpenCodeRequest {
   readonly createdAt: DateTime.Utc;
   readonly permission?: PermissionRequest;
   readonly question?: QuestionRequest;
+  // Retained across delivery failures so late acknowledgements preserve T3's answer.
+  response?: Pick<OrchestrationV2RuntimeRequest, "decision" | "answers">;
 }
 
 export interface OpenCodeAdapterOptions {
@@ -1234,6 +1237,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           hasT3Mcp,
           mcpSession?.capabilities?.has("device") === true,
           mcpSession?.capabilities?.has("preview") === true,
+          "deferred-proxy",
         );
         if (hasT3Mcp) {
           yield* OpenCodeRuntime.runOpenCodeSdk("mcp.add", () =>
@@ -1242,7 +1246,10 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               config: {
                 type: "remote",
                 url: mcpSession.endpoint,
-                headers: { Authorization: mcpSession.authorizationHeader },
+                headers: {
+                  Authorization: mcpSession.authorizationHeader,
+                  [McpProviderSession.MCP_TOOL_EXPOSURE_HEADER]: "deferred-proxy",
+                },
                 oauth: false,
               },
             }),
@@ -1567,6 +1574,13 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         ) {
           if (part.type === "text" && (part.ignored === true || part.synthetic === true)) return;
           if (part.text.length === 0) return;
+          // Some models send a "\n\n" text part before tool calls; publishing it leaves an empty message.
+          if (
+            part.type === "text" &&
+            part.text.trim().length === 0 &&
+            !turn.itemOrdinals.has(part.id)
+          )
+            return;
           const emittedAt = yield* DateTime.now;
           const isCompleted = forceCompleted || part.time?.end !== undefined;
           const startedAt = dateTimeFromEpoch(part.time?.start, emittedAt);
@@ -2381,6 +2395,16 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           yield* updateProviderSession("waiting", null);
         });
 
+        const updateRequestWaitingStatus = () =>
+          updateProviderSession(
+            Array.from(pendingRequests.values()).some(
+              (pending) => pending.turn.isRoot && pending.response === undefined,
+            )
+              ? "waiting"
+              : "running",
+            null,
+          );
+
         const resolveRuntimeRequest = Effect.fnUntraced(function* (
           nativeRequestId: string,
           status: "resolved" | "cancelled",
@@ -2392,17 +2416,24 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           if (current !== undefined) {
             const resolved: OrchestrationV2RuntimeRequest = {
               ...current,
-              status,
+              ...pending.response,
+              status: pending.response === undefined ? status : "resolved",
               resolvedAt: now,
             };
             pending.state.runtimeRequests.set(String(pending.requestId), resolved);
-            yield* emitProviderEvent({
-              type: "runtime_request.updated",
-              driver: OPENCODE_PROVIDER,
-              threadId: pending.turn.threadId,
-              runtimeRequest: resolved,
-            });
+            if (pending.response === undefined) {
+              yield* emitProviderEvent({
+                type: "runtime_request.updated",
+                driver: OPENCODE_PROVIDER,
+                threadId: pending.turn.threadId,
+                runtimeRequest: resolved,
+              });
+            }
           }
+          pendingRequests.delete(String(pending.requestId));
+          pendingRequestsByNativeId.delete(nativeRequestId);
+          // T3 persisted its response, card and node before delivery; native settlement is only cleanup.
+          if (pending.response !== undefined) return yield* updateRequestWaitingStatus();
           yield* emitProviderEvent({
             type: "node.updated",
             driver: OPENCODE_PROVIDER,
@@ -2434,12 +2465,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               now,
             ),
           });
-          pendingRequests.delete(String(pending.requestId));
-          pendingRequestsByNativeId.delete(nativeRequestId);
-          const hasOtherPending = Array.from(pendingRequests.values()).some(
-            (candidate) => candidate.turn.isRoot,
-          );
-          if (!hasOtherPending) yield* updateProviderSession("running", null);
+          yield* updateRequestWaitingStatus();
         });
 
         const resolveSessionOwner = Effect.fnUntraced(function* (sessionId: string) {
@@ -3764,19 +3790,22 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           return {
             ...(agent === undefined ? {} : { agent }),
             ...(variant === undefined ? {} : { variant }),
-            system: [
-              orchestrationSystemPrompt,
-              buildRuntimeInstructions({
-                harness: "OpenCode",
-                model: turn.modelSelection.model,
-                agentFeedback: hasT3Mcp ? turn.agentFeedback : "off",
-                runtimePolicy: turn.runtimePolicy,
-              }),
-            ]
-              .filter(Boolean)
-              .join("\n\n"),
           };
         };
+        // Built from the variant actually sent, which drops one the catalog does not list.
+        const turnSystemPrompt = (turn: ActiveOpenCodeTurn, variant: string | undefined) =>
+          [
+            orchestrationSystemPrompt,
+            buildRuntimeInstructions({
+              harness: "OpenCode",
+              model: turn.modelSelection.model,
+              reasoningEffort: variant,
+              agentFeedback: hasT3Mcp ? turn.agentFeedback : "off",
+              runtimePolicy: turn.runtimePolicy,
+            }),
+          ]
+            .filter(Boolean)
+            .join("\n\n");
 
         // Native commands await generation; user-message receipts admit their background requests.
         const submitPrompt = Effect.fn("OpenCode.submitPrompt")(function* (
@@ -3809,6 +3838,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           );
           const payload = {
             ...payloadWithoutVariant,
+            system: turnSystemPrompt(turn, selectedVariant),
             ...(selectedVariant === undefined ? {} : { variant: selectedVariant }),
           };
           const match = messageText.trim().match(/^\/(\S+)(?:\s+([\s\S]*))?$/);
@@ -5171,6 +5201,8 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                   pending.question,
                   requestInput.answers,
                 );
+                pending.response = { answers: requestInput.answers };
+                yield* updateRequestWaitingStatus();
                 yield* sdkCall(
                   "question.reply",
                   { requestID: pending.nativeRequestId, answers },
@@ -5191,6 +5223,8 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 );
               }
               const reply = OpenCodeRuntime.toOpenCodePermissionReply(requestInput.decision);
+              pending.response = { decision: requestInput.decision };
+              yield* updateRequestWaitingStatus();
               yield* sdkCall(
                 "permission.reply",
                 { requestID: pending.nativeRequestId, reply },

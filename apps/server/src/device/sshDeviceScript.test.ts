@@ -3,12 +3,17 @@ import * as Effect from "effect/Effect";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { expect, it } from "@effect/vitest";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeVM from "node:vm";
+import * as NodeModule from "node:module";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
-import { DEVICE_HUB_VERSION } from "./DeviceToolchain.ts";
+import { AGENT_DEVICE_VERSION, DEVICE_HUB_VERSION } from "./DeviceToolchain.ts";
 import { quoteRemoteArg, remoteDeviceEnvironment, remoteDeviceScript } from "./sshDeviceScript.ts";
+
+const require = NodeModule.createRequire(import.meta.url);
 
 const exec = NodeUtil.promisify(NodeChildProcess.execFile);
 
@@ -116,18 +121,202 @@ it.effect("preserves shell metacharacters and newlines in remote arguments", () 
   }),
 );
 
+it.each(["success", "worker failure", "worker exit"] as const)(
+  "Windows agent-start relays the isolated worker's %s and cleans up the bootstrap",
+  async (scenario) => {
+    const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-ssh-O'Neil-‘O’Brien‚‛-"));
+    const execPath = "C:\\Program Files\\nodejs\\node.exe";
+    const owner = "test-owner";
+    const state = NodePath.join(home, ".t3/device/hosts", owner);
+    const tools = NodePath.join(home, ".t3/device/tools");
+    const sdk = NodePath.join(home, "sdk");
+    const messages: Array<string> = [];
+    const errors: Array<string> = [];
+    let launches = 0;
+    let workers = 0;
+    let launcherExitCode = 0;
+    let workerExited = scenario === "worker exit";
+    const markWorkerExited = () => {
+      workerExited = true;
+    };
+    const psQuote = (value: string) => `'${value.replace(/['\u2018-\u201b]/g, (c) => c + c)}'`;
+    const run = (script: string, worker: boolean, directory = state): Promise<void> => {
+      if (worker) workers++;
+      return NodeVM.runInNewContext(script, {
+        __dirname: directory,
+        require: (name: string) => {
+          if (name === "node:fs")
+            return {
+              ...NodeFS,
+              symlinkSync: (target: string, file: string) =>
+                NodeFS.writeFileSync(file, target, { flag: "wx" }),
+              readlinkSync: (file: string) => NodeFS.readFileSync(file, "utf8"),
+            };
+          if (name === "node:os") return { ...NodeOS, homedir: () => home };
+          if (name === "node:child_process")
+            return {
+              spawn: () => {
+                throw Error("Unexpected service restart");
+              },
+              spawnSync: (command: string, args: Array<string>) => {
+                if (command === "powershell.exe" && args.includes("-EncodedCommand")) {
+                  const launchScript = Buffer.from(
+                    args[args.indexOf("-EncodedCommand") + 1]!,
+                    "base64",
+                  ).toString("utf16le");
+                  expect(launchScript).toContain(
+                    "EnvironmentVariables = [string[]]@([Environment]::GetEnvironmentVariables()",
+                  );
+                  expect(launchScript).toContain("ProcessStartupInformation = $startup");
+                  expect(launchScript).toContain("t3-ssh-O''Neil-‘‘O’’Brien‚‚‛‛-");
+                  expect(launchScript).toContain(`CurrentDirectory = ${psQuote(home)}`);
+                  expect([command, ...args].join(" ").length + 1).toBeLessThan(30000);
+                  launches++;
+                  if (scenario === "worker exit")
+                    return {
+                      status: 0,
+                      stdout: JSON.stringify({ ReturnValue: 0, ProcessId: 1234 }),
+                    };
+                  const directory = NodeFS.readdirSync(state).find((name) =>
+                    name.startsWith(".bootstrap-"),
+                  )!;
+                  const file = NodePath.join(state, directory, "bootstrap.cjs");
+                  const commandLine = `"${execPath}" "${file}"`;
+                  expect(launchScript).toContain(`CommandLine = ${psQuote(commandLine)}`);
+                  void run(NodeFS.readFileSync(file, "utf8"), true, NodePath.dirname(file)).then(
+                    markWorkerExited,
+                    markWorkerExited,
+                  );
+                  return { status: 0, stdout: JSON.stringify({ ReturnValue: 0, ProcessId: 1234 }) };
+                }
+                return {
+                  status:
+                    command === "xcrun" ||
+                    (worker &&
+                      scenario === "worker failure" &&
+                      command === NodePath.join(sdk, "platform-tools", "adb"))
+                      ? 1
+                      : 0,
+                  stdout: command === "powershell.exe" ? "[]" : "",
+                  stderr: "",
+                };
+              },
+            };
+          return require(name);
+        },
+        process: {
+          platform: "win32",
+          execPath,
+          pid: worker ? 1234 : 5678,
+          set exitCode(code: number) {
+            if (!worker) launcherExitCode = code;
+          },
+          versions: process.versions,
+          env: { ANDROID_HOME: sdk },
+          cwd: () => home,
+          kill: (pid: number) => {
+            if (pid === 1234 && workerExited)
+              throw Object.assign(Error("exited"), { code: "ESRCH" });
+          },
+        },
+        fetch: async () => ({ ok: true }),
+        AbortSignal,
+        Buffer,
+        setTimeout: (callback: () => void) => {
+          void Promise.resolve().then(callback);
+        },
+        console: {
+          log: (value: string) => {
+            messages.push(value);
+          },
+          error: (error: string) => {
+            errors.push(error);
+          },
+        },
+      });
+    };
+    try {
+      await NodeFSP.mkdir(state, { recursive: true });
+      await completeSdk(sdk);
+      const abandoned = NodePath.join(state, ".bootstrap-abandoned");
+      await NodeFSP.mkdir(abandoned);
+      await NodeFSP.utimes(abandoned, 0, 0);
+      for (const [name, version, entry] of [
+        ["expo-device-hub", DEVICE_HUB_VERSION, "dist/server/cli.mjs"],
+        ["agent-device", AGENT_DEVICE_VERSION, "bin/agent-device.mjs"],
+      ] as const) {
+        const directory = NodePath.join(tools, `${name}@${version}`);
+        const entryPath = NodePath.join(directory, "node_modules", name, entry);
+        await NodeFSP.mkdir(NodePath.dirname(entryPath), { recursive: true });
+        await NodeFSP.writeFile(entryPath, "");
+        await NodeFSP.writeFile(NodePath.join(directory, ".install-complete"), version);
+        if (name === "expo-device-hub")
+          await NodeFSP.writeFile(
+            NodePath.join(state, "hub.json"),
+            JSON.stringify({
+              owner,
+              pid: 42,
+              token: "test-hub-token",
+              port: 12345,
+              entryPath,
+              platform: "android",
+              emulatorExtraArgs: "",
+            }),
+          );
+        else {
+          await NodeFSP.writeFile(
+            NodePath.join(state, "agent.json"),
+            JSON.stringify({ entryPath }),
+          );
+          await NodeFSP.writeFile(
+            NodePath.join(state, "daemon.json"),
+            JSON.stringify({ pid: 43, httpPort: 23456, token: "test-token" }),
+          );
+        }
+      }
+      await run(remoteDeviceScript(owner, "agent-start"), false);
+      expect(launches).toBe(1);
+      expect(workers).toBe(scenario === "worker exit" ? 0 : 1);
+      expect(launcherExitCode).toBe(scenario === "success" ? 0 : 1);
+      if (scenario !== "success") {
+        expect(messages).toEqual([]);
+        expect(errors).toEqual([
+          expect.stringContaining(
+            scenario === "worker exit" ? "exited without a response" : "failed to run",
+          ),
+        ]);
+      } else {
+        expect(errors).toEqual([]);
+        expect(messages).toHaveLength(1);
+        expect(JSON.parse(messages[0]!)).toMatchObject({
+          hubPort: 12345,
+          hubToken: "test-hub-token",
+          daemonPort: 23456,
+          token: "test-token",
+        });
+      }
+      expect(
+        (await NodeFSP.readdir(state)).filter((name) => name.startsWith(".bootstrap-")),
+      ).toEqual([]);
+    } finally {
+      await NodeFSP.rm(home, { recursive: true, force: true });
+    }
+  },
+);
+
 it.effect("starts the hub requiring a session token and reports the one it printed", () =>
   Effect.gen(function* () {
     if ((yield* HostProcess.Platform) === "win32") return;
     yield* Effect.promise(async () => {
       const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-ssh-hub-"));
-      const run = (mode: "start" | "stop") =>
+      const run = (mode: "start" | "stop", env: Record<string, string> = {}) =>
         NodeChildProcess.spawnSync(process.execPath, [], {
           input: remoteDeviceScript("owner", mode),
           env: {
             HOME: home,
             PATH: `${NodePath.join(home, "bin")}:/usr/bin:/bin`,
             ANDROID_HOME: NodePath.join(home, "sdk"),
+            ...env,
           },
           encoding: "utf8",
         });
@@ -151,6 +340,7 @@ const token = args.includes("--require-token") ? "printed-token" : undefined;
 http.createServer((_request, response) => response.end("ok")).listen(Number(args[args.indexOf("--port") + 1]), "127.0.0.1", () => {
   console.log("  Local:   http://localhost/" + (token ? "?token=" + token : ""));
   console.log("state-dir=" + process.env.EXPO_DEVICE_HUB_STATE_DIR);
+  console.log("runtime-dir=" + process.env.XDG_RUNTIME_DIR);
 });`,
         );
 
@@ -171,6 +361,11 @@ http.createServer((_request, response) => response.end("ok")).listen(Number(args
         expect((await NodeFSP.stat(NodePath.join(state, "hub.log"))).mode & 0o077).toBe(0);
         expect(await NodeFSP.readFile(NodePath.join(state, "hub.log"), "utf8")).toContain(
           `state-dir=${state}\n`,
+        );
+        const explicitRuntimeDir = NodePath.join(home, "runtime");
+        expect(run("start", { XDG_RUNTIME_DIR: explicitRuntimeDir }).stderr).toBe("");
+        expect(await NodeFSP.readFile(NodePath.join(state, "hub.log"), "utf8")).toContain(
+          `runtime-dir=${explicitRuntimeDir}\n`,
         );
       } finally {
         run("stop");

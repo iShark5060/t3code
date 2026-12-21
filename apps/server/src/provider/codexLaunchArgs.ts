@@ -8,7 +8,27 @@ export const resolveCodexLaunchArgs = (
   environment: NodeJS.ProcessEnv = process.env,
 ) => {
   const override = environment[T3CODE_CODEX_LAUNCH_ARGS_ENV];
-  return override?.trim() ? override : launchArgs?.trim() ? launchArgs : "";
+  return override?.trim() ? override : (launchArgs ?? "");
+};
+
+// Settings composed from the override must not meet it again downstream, where it would discard
+// arguments added after resolution. Hide it behind a view, not a copy: host refreshes (PATH from
+// the login shell) write to the original object and must keep reaching later launches.
+export const consumeCodexLaunchArgsOverride = (
+  launchArgs: string | undefined,
+  environment: NodeJS.ProcessEnv,
+) => {
+  const hidden = (key: string | symbol) => key === T3CODE_CODEX_LAUNCH_ARGS_ENV;
+  return {
+    launchArgs: resolveCodexLaunchArgs(launchArgs, environment),
+    environment: new Proxy(environment, {
+      get: (target, key) => (hidden(key) ? undefined : Reflect.get(target, key)),
+      has: (target, key) => !hidden(key) && Reflect.has(target, key),
+      ownKeys: (target) => Reflect.ownKeys(target).filter((key) => !hidden(key)),
+      getOwnPropertyDescriptor: (target, key) =>
+        hidden(key) ? undefined : Reflect.getOwnPropertyDescriptor(target, key),
+    }),
+  };
 };
 
 const codexLaunchArgv = (launchArgs?: string): ReadonlyArray<string> => tokenizeCliArgs(launchArgs);
@@ -24,7 +44,13 @@ export const codexAppServerArgs = (launchArgs?: string, strictConfigVersion?: st
     (strictConfigVersion != null &&
       parseSemver(strictConfigVersion) !== null &&
       compareSemverVersions(strictConfigVersion, "0.154.0") >= 0);
-  return ["app-server", ...(setUnloadDelay ? ["-c", "thread_unload_delay_secs=0"] : []), ...args];
+  return [
+    "app-server",
+    ...(setUnloadDelay ? ["-c", "thread_unload_delay_secs=0"] : []),
+    "-c",
+    "plugins.codex-app-tools@openai-bundled.enabled=false",
+    ...args,
+  ];
 };
 
 interface LaunchArgFilter {

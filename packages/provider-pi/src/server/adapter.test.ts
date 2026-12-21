@@ -2563,6 +2563,28 @@ describe("PiAdapter", () => {
   );
 
   piTest(
+    "declines a steer while the finished turn is still reading usage",
+    Effect.gen(function* () {
+      const release = yield* Deferred.make<void>();
+      const fake = yield* makeFakePi({
+        override: (request, response) =>
+          request.type === "get_session_stats"
+            ? Deferred.await(release).pipe(Effect.as(response))
+            : Effect.succeed(response),
+      });
+      const { thread } = yield* openPi({ fake });
+      const turn = yield* beginTurn(thread, fake);
+      yield* fake.emitAll(pi.agentEnd(), pi.settled());
+      yield* fake.takeRequest("get_session_stats");
+      const error = yield* Effect.flip(turn.steer("Delegated result"));
+      yield* Deferred.succeed(release, undefined);
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      assert.equal(error._tag, "ProviderAdapterSteerDeclinedError");
+      assert.lengthOf(fake.requestsOf("prompt"), 1);
+    }),
+  );
+
+  piTest(
     "does not report an unread steer as delivered when Pi exits",
     Effect.gen(function* () {
       const { fake, harness, thread } = yield* openPi();
@@ -2781,6 +2803,33 @@ describe("PiAdapter", () => {
       );
       const pending = yield* harness.awaitRequest(
         (r) => r.nativeRequestRef?.nativeId === "ui-trust",
+      );
+      const beforeRequest = harness.events().slice(
+        0,
+        harness
+          .events()
+          .findIndex(
+            (event) =>
+              event.type === "runtime_request.updated" && event.runtimeRequest.id === pending.id,
+          ),
+      );
+      assert.isTrue(
+        beforeRequest.some(
+          (event) =>
+            event.type === "node.updated" &&
+            event.node.id === pending.nodeId &&
+            event.node.status === "waiting",
+        ),
+        "the node must exist before an immediately answerable request",
+      );
+      assert.isTrue(
+        beforeRequest.some(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nodeId === pending.nodeId &&
+            event.turnItem.status === "waiting",
+        ),
+        "the card must exist before an immediately answerable request",
       );
       yield* harness.session.respondToRuntimeRequest({
         requestId: pending.id,

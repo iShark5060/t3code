@@ -110,6 +110,11 @@ export type IssueInvolvementFilter =
 export interface IssueTrackerApi {
   readonly kind: IssueTrackerKind;
   readonly capabilities: IssueCapabilities;
+  /**
+   * Names the scope in every request and authenticates by host, so an issue on the host
+   * definition's `publicHost` can be read from a project with no checkout on that host.
+   */
+  readonly readsPublicHostWithoutCheckout?: boolean;
 
   /** The signed-in account, which is what involvement filtering compares against. */
   readonly getViewer: (input: {
@@ -135,6 +140,12 @@ export interface IssueTrackerApi {
         readonly refresh?: boolean | undefined;
       },
   ) => Effect.Effect<TrackerIssuePage, IssueTrackerError>;
+
+  /**
+   * The address the tracker's server gives a scope's own pages, for a tracker whose server may be
+   * reached under another host than its pages name. Absent means `host` serves them.
+   */
+  readonly getScopeUrl?: (input: IssueScopeTarget) => Effect.Effect<string, IssueTrackerError>;
 
   /** Summaries for the requested keys only. Omit issues the viewer cannot read. */
   readonly getIssueSummaries?: (

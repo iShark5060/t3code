@@ -1,4 +1,5 @@
 import { ThreadDetailsMoreButton } from "./ThreadDetailsControl";
+import { LegendList } from "@legendapp/list/react";
 import type {
   EnvironmentId,
   ProjectId,
@@ -13,7 +14,12 @@ import {
   threadPullRequestKeyOf,
 } from "@t3tools/client-runtime/thread-pull-requests";
 import { useMessages } from "gt-react";
-import type { ComponentProps, MouseEvent as ReactMouseEvent } from "react";
+import {
+  useState,
+  type ComponentProps,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import {
@@ -35,6 +41,47 @@ import {
 } from "../ThreadStatusIndicators";
 
 import { ThreadDetailsPrRow } from "./ThreadDetailsPrRow";
+import { visibleRowCount } from "./visibleRowCount";
+
+const MAX_UNVIRTUALIZED_LINKED_PR_ROWS = 8;
+
+function scrollParentOf(node: HTMLElement): HTMLElement | null {
+  for (let element = node.parentElement; element; element = element.parentElement) {
+    const { overflowY } = getComputedStyle(element);
+    if (overflowY === "auto" || overflowY === "scroll") return element;
+  }
+  return null;
+}
+
+/** Mounts only the rows near the surrounding scroller's viewport, since each row reads detail and checks. */
+function VirtualizedLinkRows({
+  links,
+  renderLink,
+}: {
+  links: ReadonlyArray<ThreadPullRequestLink>;
+  renderLink: (link: ThreadPullRequestLink) => ReactNode;
+}) {
+  // Scrolls with the card instead of nesting a scroller, so a long list keeps the card's layout.
+  const [scroller, setScroller] = useState<HTMLElement | "window">();
+  const findScroller = (node: HTMLDivElement | null) => {
+    if (node) setScroller(scrollParentOf(node) ?? "window");
+  };
+  return (
+    <div ref={findScroller} data-thread-details-pr-list>
+      {scroller === undefined ? null : (
+        <LegendList
+          data={links}
+          keyExtractor={threadPullRequestKeyOf}
+          renderItem={({ item }) => renderLink(item)}
+          extraData={renderLink}
+          estimatedItemSize={28}
+          recycleItems={false}
+          {...(scroller === "window" ? { useWindowScroll: true } : { scrollElement: scroller })}
+        />
+      )}
+    </div>
+  );
+}
 
 function ThreadDetailsPrLinkRow({
   environmentId,
@@ -44,6 +91,7 @@ function ThreadDetailsPrLinkRow({
   onActed,
   onStopWatching,
   composerTarget,
+  handoffDisabled,
 }: {
   environmentId: EnvironmentId;
   projectId: ProjectId | null;
@@ -52,6 +100,7 @@ function ThreadDetailsPrLinkRow({
   onActed?: (() => void) | undefined;
   onStopWatching?: (() => void) | undefined;
   composerTarget?: ComposerThreadTarget | undefined;
+  handoffDisabled?: boolean | undefined;
 }) {
   const m = useMessages();
   const projects = useProjects();
@@ -77,6 +126,7 @@ function ThreadDetailsPrLinkRow({
       onOpen={onOpen}
       onStopWatching={onStopWatching}
       composerTarget={composerTarget}
+      handoffDisabled={handoffDisabled}
       {...(onActed ? { onActed } : {})}
     />
   );
@@ -88,6 +138,7 @@ function ThreadDetailsPrRows({
   links,
   currentLink,
   onOpenLink,
+  composerTargetFor,
   ...row
 }: ComponentProps<typeof ThreadDetailsPrRow> & {
   threadRef: ScopedThreadRef;
@@ -95,6 +146,7 @@ function ThreadDetailsPrRows({
   links: ReadonlyArray<ThreadPullRequestLink>;
   currentLink: ThreadPullRequestLink | null;
   onOpenLink: (event: ReactMouseEvent<HTMLElement>, url: string) => void;
+  composerTargetFor: (url: string) => ComposerThreadTarget | undefined;
 }) {
   const expanded = useThreadDetailsExpanded(threadRef, "pullRequests");
   const watch = useAtomCommand(threadEnvironment.watchPullRequest, { reportFailure: true });
@@ -121,6 +173,29 @@ function ThreadDetailsPrRows({
           .filter((link) => threadPullRequestKeyOf(link) !== threadPullRequestKeyOf(currentLink));
   if (rest.length === 0) return currentRow;
 
+  const renderLink = (link: ThreadPullRequestLink) => (
+    <ThreadDetailsPrLinkRow
+      key={threadPullRequestKeyOf(link)}
+      environmentId={row.environmentId}
+      projectId={projectId}
+      link={link}
+      onOpen={(event) => onOpenLink(event, link.url)}
+      onActed={row.onActed}
+      onStopWatching={stopWatching(link)}
+      composerTarget={composerTargetFor(link.url)}
+      handoffDisabled={row.handoffDisabled}
+    />
+  );
+  const linkRows = rest.map(renderLink);
+  if (visibleRowCount(rest.length, 0) === rest.length) {
+    return (
+      <>
+        {currentRow}
+        {linkRows}
+      </>
+    );
+  }
+
   // Open, the toggle stays where it was pressed, above the rows it revealed, so it folds them
   // without a scroll past the list.
   return (
@@ -132,20 +207,13 @@ function ThreadDetailsPrRows({
         onToggle={() => setThreadDetailsExpanded(threadRef, "pullRequests", !expanded)}
       />
       {expanded ? (
-        <div data-thread-details-pr-list className="flex flex-col">
-          {rest.map((link) => (
-            <ThreadDetailsPrLinkRow
-              key={threadPullRequestKeyOf(link)}
-              environmentId={row.environmentId}
-              projectId={projectId}
-              link={link}
-              onOpen={(event) => onOpenLink(event, link.url)}
-              onActed={row.onActed}
-              onStopWatching={stopWatching(link)}
-              composerTarget={row.composerTarget}
-            />
-          ))}
-        </div>
+        rest.length > MAX_UNVIRTUALIZED_LINKED_PR_ROWS ? (
+          <VirtualizedLinkRows links={rest} renderLink={renderLink} />
+        ) : (
+          <div data-thread-details-pr-list className="flex flex-col">
+            {linkRows}
+          </div>
+        )
       ) : null}
     </>
   );
@@ -159,13 +227,19 @@ export function ThreadDetailsThreadPrRows({
   branchSourceControlProvider,
   onActed,
   composerTarget,
+  checkout,
+  handoffDisabled,
 }: {
   threadRef: ScopedThreadRef;
   project: EnvironmentProject | null;
   branchPr?: VcsStatusResult["pr"];
   branchSourceControlProvider?: VcsStatusResult["sourceControlProvider"];
   onActed?: () => void;
+  /** Every row's Fix and Resolve write here, for threads without a checkout of their own. */
   composerTarget?: ComposerThreadTarget | undefined;
+  /** Only the row for the pull request this thread has checked out writes to its composer. */
+  checkout?: { target: ComposerThreadTarget; pullRequestUrl: string } | undefined;
+  handoffDisabled?: boolean | undefined;
 }) {
   const thread = useQuietThreadShell(threadRef);
   const displayed = useThreadDisplayedPullRequest(
@@ -189,6 +263,12 @@ export function ThreadDetailsThreadPrRows({
           projects.filter((candidate) => candidate.environmentId === threadRef.environmentId),
           parsed,
         ) ?? project);
+  const composerTargetFor = (prUrl: string) =>
+    composerTarget ??
+    (checkout !== undefined &&
+    sourceControlClients.isSameChangeRequest(prUrl, checkout.pullRequestUrl)
+      ? checkout.target
+      : undefined);
   if (number === undefined || url === undefined) return null;
   return (
     <ThreadDetailsPrRows
@@ -205,7 +285,9 @@ export function ThreadDetailsThreadPrRows({
       project={rowProject}
       label={`#${number}${pr?.title.trim() ? `: ${pr.title}` : ""}`}
       onOpen={(event) => openPrLink(event, url)}
-      composerTarget={composerTarget}
+      composerTarget={composerTargetFor(url)}
+      composerTargetFor={composerTargetFor}
+      handoffDisabled={handoffDisabled}
       {...(onActed ? { onActed } : {})}
     />
   );

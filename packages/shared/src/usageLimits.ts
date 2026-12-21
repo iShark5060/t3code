@@ -1,16 +1,19 @@
 import {
+  defaultInstanceIdForDriver,
   type EnvironmentId,
   type ModelSelection,
   type ServerSettings,
   type ProjectId,
   resolveProjectProviderInstanceEnabled,
   type UsageLimitsReport,
+  ProviderDriverKind,
   type ProviderInstanceId,
   type ProviderConsumeResetCreditInput,
   type ServerProviderSlashCommand,
   isProviderAvailable,
   PROVIDER_DISPLAY_NAMES,
   type ServerProvider,
+  type ServerProviderResetCredits,
   type ServerProviderUsageLimits,
   type ServerProviderUsageWindow,
   type UsageLimitSourceAccount,
@@ -96,12 +99,17 @@ export function exhaustedUsageWindow(
           return limits.find(({ id }) => id === "totalPercentUsed");
         return limits.filter(({ id }) => id === "apiPercentUsed" || id === "autoPercentUsed")[1];
       case "antigravity": {
+        const requiredPools =
+          windows.some(({ id }) => id.startsWith("gemini-")) &&
+          windows.some(({ id }) => id.startsWith("3p-"))
+            ? 2
+            : 1;
         const pools = new Set<string>();
         return limits.find(({ id }) => {
           const pool = /^(gemini|3p)-/.exec(id)?.[1];
           if (!pool) return true;
           pools.add(pool);
-          return pools.size === 2;
+          return pools.size === requiredPools;
         });
       }
       default:
@@ -114,7 +122,12 @@ export function exhaustedUsageWindow(
     case "cursor": {
       const api = exhausted.find((window) => window.id === "apiPercentUsed");
       const auto = exhausted.find((window) => window.id === "autoPercentUsed");
-      return /^(auto|default|grok|composer)/.test(model) ? auto && api : api;
+      const total =
+        !windows.some(({ id }) => id === "apiPercentUsed") ||
+        !windows.some(({ id }) => id === "autoPercentUsed")
+          ? exhausted.find((window) => window.id === "totalPercentUsed")
+          : undefined;
+      return total ?? (/^(auto|default|grok|composer)/.test(model) ? auto && api : api);
     }
     case "antigravity": {
       // `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets.
@@ -172,9 +185,16 @@ export function resolveNewThreadModelSelection(input: {
       ))
   )
     return unchanged;
+  const recovery = (provider.usageLimits?.windows ?? [])
+    .flatMap((candidate) => {
+      const at = resetMillis(candidate);
+      return at !== null && at > input.now ? [{ at, resetsAt: candidate.resetsAt }] : [];
+    })
+    .sort((a, b) => a.at - b.at)
+    .find(({ at }) => !exhaustedUsageWindow(provider, at, selection.model));
   return {
     selection: input.fallbackSelection,
-    fallback: { provider, resetsAt: window.resetsAt ?? null },
+    fallback: { provider, resetsAt: recovery?.resetsAt ?? null },
   };
 }
 
@@ -238,12 +258,38 @@ export type LimitPresentations = ReadonlyMap<
   EnvironmentId,
   {
     readonly entry: { readonly target: { readonly label: string } };
+    /** Absent when the caller reads its own environment, which counts as connected. */
+    readonly connection?: { readonly phase: string };
     readonly serverConfig: {
       readonly providers: readonly ServerProvider[];
+      readonly settings?: Pick<ServerSettings, "providerInstances"> | undefined;
       readonly usageLimitSources?: UsageLimitSourceSnapshots | undefined;
     } | null;
   }
 >;
+
+function orderAntigravityLimitProviders(
+  providers: readonly ServerProvider[],
+  settings: Pick<ServerSettings, "providerInstances"> | undefined,
+): readonly ServerProvider[] {
+  if (!settings) return providers;
+
+  const profileOrder = new Map(
+    Object.keys(settings.providerInstances).map((id, index) => [id, index]),
+  );
+  // Provider Settings lists the built-in profile first, even when it was configured later.
+  profileOrder.set(defaultInstanceIdForDriver(ProviderDriverKind.make("antigravity")), -1);
+  const rank = (provider: ServerProvider) =>
+    profileOrder.get(provider.instanceId) ?? profileOrder.size;
+  const antigravity = providers
+    .filter((provider) => provider.driver === "antigravity")
+    .sort((left, right) => rank(left) - rank(right))
+    .values();
+
+  return providers.map((provider) =>
+    provider.driver === "antigravity" ? (antigravity.next().value ?? provider) : provider,
+  );
+}
 
 export function collectExternalUsageLinks(
   presentations: LimitPresentations,
@@ -262,7 +308,7 @@ export function collectExternalUsageLinks(
   for (const presentation of presentations.values()) {
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
       const external = provider.usageLimits?.externalUsage;
-      if (external && provider.auth.status === "authenticated") {
+      if (external && provider.auth.status !== "unauthenticated") {
         const account = accountLabel(
           provider.displayName ?? provider.instanceId,
           presentation.entry.target.label,
@@ -380,6 +426,8 @@ export interface LimitAccount {
     readonly label: string;
   }>;
   readonly sourceLabel: string | null;
+  /** Whether any environment reporting this account is connected, so its reading can refresh. */
+  readonly connected: boolean;
   readonly redeem: {
     readonly environmentId: EnvironmentId;
     readonly input: ProviderConsumeResetCreditInput;
@@ -414,6 +462,10 @@ export function collectHttpQuotaSources(presentations: Parameters<typeof collect
         ? `${[...environmentLabels][0]} · ${source.label}`
         : source.label,
   }));
+}
+
+function isConnected({ connection }: { readonly connection?: { readonly phase: string } }) {
+  return connection === undefined || connection.phase === "connected";
 }
 
 export function collectLimitAccounts(presentations: LimitPresentations): readonly LimitAccount[] {
@@ -478,6 +530,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       accentColor: previous.accentColor ?? next.accentColor,
       environments,
       sourceLabel: environments.length > 0 ? null : (previous.sourceLabel ?? next.sourceLabel),
+      connected: previous.connected || next.connected,
       redeem:
         hubRedeems.get(key)?.redeem ??
         (creditSource ? creditSource.redeem : (winner.redeem ?? previous.redeem ?? next.redeem)),
@@ -492,7 +545,12 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
   const resolveKey = limitAccountKeyResolver(presentations);
   for (const [environmentId, presentation] of presentations) {
     const label = presentation.entry.target.label;
-    for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
+    const config = presentation.serverConfig;
+    const providers = orderAntigravityLimitProviders(
+      providersWithLimits(config?.providers ?? []),
+      config?.settings,
+    );
+    for (const provider of providers) {
       if (!provider.usageLimits || limitsNotice(provider.usageLimits) !== null) continue;
       merge(nativeRowKey(resolveKey, environmentId, provider), {
         key: `${environmentId}:${provider.instanceId}`,
@@ -503,6 +561,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
         accentColor: provider.accentColor,
         environments: [{ environmentId, label }],
         sourceLabel: null,
+        connected: isConnected(presentation),
         redeem: { environmentId, input: { instanceId: provider.instanceId } },
         limits: provider.usageLimits,
       });
@@ -529,6 +588,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
           accentColor: undefined,
           environments: [],
           sourceLabel,
+          connected: isConnected(presentation),
           redeem: account.usageLimits.resetCredits?.nextCreditId
             ? {
                 environmentId,
@@ -622,12 +682,11 @@ function hasDuplicateCursorTotal(pool: LimitPool): boolean {
     auto !== undefined &&
     total.members.length === auto.members.length &&
     total.members.every(({ account, window }) =>
-      account.limits.windows.some(
+      auto.members.some(
         (candidate) =>
-          candidate.id === auto.id &&
-          candidate.kind === auto.kind &&
-          candidate.usedPercent === window.usedPercent &&
-          candidate.resetsAt === window.resetsAt,
+          candidate.account === account &&
+          candidate.window.usedPercent === window.usedPercent &&
+          candidate.window.resetsAt === window.resetsAt,
       ),
     )
   );
@@ -726,6 +785,10 @@ export function collectLimitPools(
     else byDriver.set(account.driver, [account]);
   }
   return [...byDriver].map(([driver, members]) => {
+    // Keep profile columns fixed while poolWindows orders the reset timeline by time.
+    if (driver === "antigravity") {
+      return { driver, accounts: members, windows: poolWindows(members, now) };
+    }
     const orderWindow = members
       .flatMap((account) => account.limits.windows)
       .sort((left, right) => compareUsageWindows(driver, left, right))[0];
@@ -754,8 +817,9 @@ function accountSortName(account: LimitAccount): string {
 
 const CODEX_PLAN_CAPACITY: Record<string, number> = {
   "ChatGPT Plus Subscription": 1,
-  "ChatGPT Pro 100 Subscription": 5,
+  "ChatGPT Pro 100 Subscription": 10,
   "ChatGPT Pro 200 Subscription": 20,
+  "ChatGPT Pro 500 Subscription": 50,
 };
 // Claude's published plan multipliers describe the session allowance only.
 const CLAUDE_SESSION_CAPACITY: Record<string, number> = { Pro: 1, Max: 5, Ultra: 20 };
@@ -778,15 +842,41 @@ function poolKey(driver: ServerProvider["driver"], window: ServerProviderUsageWi
     : `${window.kind}:${window.id}`;
 }
 
-function poolMember(account: LimitAccount, reported: ServerProviderUsageWindow, now: number) {
+function hasLapsed(window: ServerProviderUsageWindow, now: number): boolean {
+  const at = resetMillis(window);
+  return at !== null && at <= now;
+}
+
+// A snapshot taken before its window reset reports spend that no longer applies, and the next
+// reset is unknown until the account reports again.
+function currentWindow(window: ServerProviderUsageWindow, now: number): ServerProviderUsageWindow {
+  return hasLapsed(window, now) ? { ...window, usedPercent: 0, resetsAt: undefined } : window;
+}
+
+function isBlockingWeeklyWindow(
+  driver: ServerProvider["driver"],
+  session: ServerProviderUsageWindow,
+  candidate: ServerProviderUsageWindow,
+): boolean {
+  if (candidate.usedPercent < 100) return false;
+  if (driver === "claudeAgent") return candidate.id === "seven_day";
+  if (driver === "codex") return candidate.kind === "weekly";
+  if (driver === "antigravity") {
+    return (
+      candidate.kind === "weekly" &&
+      antigravityWindowGroup(candidate).key === antigravityWindowGroup(session).key
+    );
+  }
+  return false;
+}
+
+function poolMember(account: LimitAccount, raw: ServerProviderUsageWindow, now: number) {
+  const reported = currentWindow(raw, now);
   const spentWeekly =
     reported.kind === "session"
       ? account.limits.windows.find(
           (window) =>
-            window.usedPercent >= 100 &&
-            (account.driver === "claudeAgent"
-              ? window.id === "seven_day"
-              : account.driver === "codex" && window.kind === "weekly"),
+            !hasLapsed(window, now) && isBlockingWeeklyWindow(account.driver, reported, window),
         )
       : undefined;
   if (!spentWeekly) return { account, window: reported, refillPercent: reported.usedPercent };
@@ -796,22 +886,23 @@ function poolMember(account: LimitAccount, reported: ServerProviderUsageWindow, 
   const cutoff = Math.max(now, Date.parse(account.limits.checkedAt));
   let resetsAt: string | undefined;
   let refillPercent = 0;
-  // A stale or missing clock cannot tell us when blocked quota becomes usable.
-  if (
-    weeklyReset !== null &&
-    sessionReset !== null &&
-    weeklyReset > cutoff &&
-    sessionReset > cutoff
-  ) {
-    if (sessionReset <= weeklyReset) {
+  // A stale or missing clock cannot tell us when blocked quota becomes usable,
+  // except Antigravity omits the 5h clock when disabled or untouched so weeklyReset governs.
+  if (weeklyReset !== null && weeklyReset > cutoff) {
+    if (account.driver === "antigravity" && reported.resetsAt === undefined) {
       resetsAt = spentWeekly.resetsAt;
       refillPercent = 100;
-    } else if (reported.usedPercent >= 100) {
-      resetsAt = reported.resetsAt;
-      refillPercent = 100;
-    } else {
-      resetsAt = spentWeekly.resetsAt;
-      refillPercent = 100 - Math.max(0, Math.min(100, reported.usedPercent));
+    } else if (sessionReset !== null && sessionReset > cutoff) {
+      if (sessionReset <= weeklyReset) {
+        resetsAt = spentWeekly.resetsAt;
+        refillPercent = 100;
+      } else if (reported.usedPercent >= 100) {
+        resetsAt = reported.resetsAt;
+        refillPercent = 100;
+      } else {
+        resetsAt = spentWeekly.resetsAt;
+        refillPercent = 100 - Math.max(0, Math.min(100, reported.usedPercent));
+      }
     }
   }
   return {
@@ -836,10 +927,15 @@ function compensatedSum(values: readonly number[]): number {
 
 function poolWindows(accounts: readonly LimitAccount[], now: number): readonly LimitPoolWindow[] {
   const byKey = new Map<string, LimitPoolMember[]>();
+  const unrefreshable = new Set<LimitPoolMember>();
+  const live = new Set<LimitPoolMember>();
   for (const account of accounts) {
     for (const reported of account.limits.windows) {
       const member = poolMember(account, reported, now);
       const { window } = member;
+      if (!hasLapsed(reported, now)) {
+        if (account.connected) live.add(member);
+      } else if (!account.connected) unrefreshable.add(member);
       const pooled = poolKey(account.driver, window);
       const key = byKey.get(pooled)?.some((member) => member.account === account)
         ? `${window.kind}:${window.id}`
@@ -849,7 +945,12 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
       else byKey.set(key, [member]);
     }
   }
-  const pools = [...byKey].map(([key, members]): LimitPoolWindow => {
+  const pools = [...byKey].map(([key, reported]): LimitPoolWindow => {
+    // An offline environment may hold an unidentified copy of an account reported live elsewhere,
+    // so its lapsed window must not add unused allowance beside a live reading.
+    const members = reported.some((member) => live.has(member))
+      ? reported.filter((member) => !unrefreshable.has(member))
+      : reported;
     const memberByAccount = new Map(members.map((member) => [member.account.key, member]));
     const first = members[0]!.window;
     const id = members[0]!.account.driver === "codex" ? key : first.id;
@@ -969,14 +1070,22 @@ function paceOfShares(usedPercent: number, elapsed: number): LimitPace {
   return "on";
 }
 
-/** One redeemable reset as clients offer it; `input` already names the chosen credit. */
+/** One reset option with its pinned redemption input. */
 export interface ResetCreditChoice {
   readonly key: string;
   readonly summary: string;
   readonly actionLabel: string;
   readonly confirmDescription: string;
-  readonly availableCount: number;
+  readonly canUse: boolean;
   readonly input: ProviderConsumeResetCreditInput;
+}
+
+export function bankedResetCreditCount(credits: ServerProviderResetCredits | undefined): number {
+  return (
+    credits?.bankedOptions?.reduce((count, option) => count + option.availableCount, 0) ??
+    credits?.availableCount ??
+    0
+  );
 }
 
 export type ResetCountdown =

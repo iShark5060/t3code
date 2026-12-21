@@ -26,8 +26,9 @@ export function resolveVisibleWorktreeSetup(input: {
   const latestFollowUp =
     sentAt.size > 1 ? Math.max(...[...sentAt.values()].map((at) => Date.parse(at))) : null;
   if (latestFollowUp !== null && !worktreeSetupSettledAfter(snapshot, latestFollowUp)) return null;
-  if (snapshot.phase !== "done") return snapshot;
-  if (!input.runs.some((run) => run.startedAt !== null)) return snapshot;
+  const runStarted = input.runs.some((run) => run.startedAt !== null);
+  if (snapshot.phase !== "done") return runStarted ? null : snapshot;
+  if (!runStarted) return snapshot;
   return snapshot.stages.some((stage) => stage.status === "failed") ? snapshot : null;
 }
 

@@ -18,6 +18,7 @@ const makeInstance = Effect.all({
   discovery: ForgejoSourceControlProvider.makeDiscovery,
   pullRequests: ForgejoPullRequestProvider.make,
   issues: ForgejoIssueTracker.make,
+  fetchMedia: Effect.map(ForgejoCli.ForgejoCli, (cli) => cli.fetchMedia),
 });
 
 export const driver = defineSourceControlDriver({

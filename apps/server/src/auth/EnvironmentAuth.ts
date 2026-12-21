@@ -596,14 +596,27 @@ export class EnvironmentAuth extends Context.Service<
     readonly revokeConnectDevice: (
       proofKeyThumbprint: string,
     ) => Effect.Effect<boolean, ServerAuthInternalError>;
-    readonly issuePairingCredential: (
-      input?: AuthCreatePairingCredentialInput,
-      /** Only a proof from this key redeems the code. */
-      proofKeyThumbprint?: string,
-    ) => Effect.Effect<
-      AuthPairingCredentialResult,
-      ServerAuthInternalError | ManagedLimits.ManagedPolicyRefusedError
-    >;
+    readonly issuePairingCredential: {
+      (
+        input?: AuthCreatePairingCredentialInput,
+        /** Only a proof from this key redeems the code. */
+        proofKeyThumbprint?: string,
+      ): Effect.Effect<
+        AuthPairingCredentialResult,
+        ServerAuthInternalError | ManagedLimits.ManagedPolicyRefusedError
+      >;
+      (
+        input: AuthCreatePairingCredentialInput | undefined,
+        proofKeyThumbprint: string | undefined,
+        /** Re-checked inside `connectTrustLock` so a revoked caller cannot leave a live link. */
+        callerSessionId: AuthSessionId,
+      ): Effect.Effect<
+        AuthPairingCredentialResult,
+        | ServerAuthInvalidCredentialError
+        | ServerAuthInternalError
+        | ManagedLimits.ManagedPolicyRefusedError
+      >;
+    };
     readonly issueStartupPairingCredential: () => Effect.Effect<
       AuthPairingCredentialResult,
       ServerAuthInternalError
@@ -672,6 +685,7 @@ export class EnvironmentAuth extends Context.Service<
        * refused when "revoke all others" has run since.
        */
       readonly approvedAtRevocationCount?: number;
+      readonly ttl?: Duration.Duration;
     }) => Effect.Effect<
       {
         readonly sessionId: AuthSessionId;
@@ -840,17 +854,24 @@ function isBrowserOriginAllowed(
   if (origin === undefined) return true;
   if (request.headers["sec-fetch-site"] === "same-origin") return true;
   if (trustedOrigins.has(origin)) return true;
-  let originHost: string;
+  let originUrl: URL;
   try {
-    originHost = new URL(origin).host.toLowerCase();
+    originUrl = new URL(origin);
   } catch {
     return false;
   }
+  const originHost = originUrl.host.toLowerCase();
   if (originHost === "") return false;
-  return (
-    originHost === firstHeaderValue(request.headers.host) ||
-    originHost === firstHeaderValue(request.headers["x-forwarded-host"])
-  );
+  const matchesHost = (value: string | undefined) => {
+    const host = firstHeaderValue(value);
+    if (!host || /[\s\\/?#@]/.test(host)) return false;
+    try {
+      return new URL(`${originUrl.protocol}//${host}`).host.toLowerCase() === originHost;
+    } catch {
+      return false;
+    }
+  };
+  return matchesHost(request.headers.host) || matchesHost(request.headers["x-forwarded-host"]);
 }
 
 /** @public */
@@ -1167,7 +1188,9 @@ export const make = Effect.gen(function* () {
         Effect.mapError((cause) =>
           isServerAuthCredentialError(cause) || isServerAuthInternalError(cause)
             ? cause
-            : toSessionVerificationError(cause),
+            : cause._tag === "SessionTokenNotRenewableError" && cause.proofKeyMismatch === true
+              ? new ServerAuthInvalidCredentialError({ cause, dpopFailureReason: "key_mismatch" })
+              : toSessionVerificationError(cause),
         ),
       );
     return yield* toAccessTokenResult(session);
@@ -1199,12 +1222,14 @@ export const make = Effect.gen(function* () {
               if (grantedScopes.length === 0) {
                 return yield* new ServerAuthScopeNotGrantedError({});
               }
-              // Only plain pairing links renew. T3 Connect, CLI, desktop and peer sessions keep
-              // their own lifetimes, so unlinking Connect or rotating a credential still cuts off.
+              // Only plain pairing links and the startup code renew. T3 Connect, CLI, desktop and
+              // peer sessions keep their own lifetimes, so unlinking Connect or rotating a
+              // credential still cuts off.
               const renewable =
                 input?.proofKeyThumbprint !== undefined &&
                 grant.method === "one-time-token" &&
-                grant.subject === PAIRING_LINK_SUBJECT;
+                (grant.subject === PAIRING_LINK_SUBJECT ||
+                  grant.subject === INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT);
               if (renewable && input?.consumeProof !== undefined) {
                 yield* input.consumeProof;
               }
@@ -1280,9 +1305,9 @@ export const make = Effect.gen(function* () {
     Effect.mapError((cause) => new ServerAuthPairingLinkCreationError({ cause })),
   );
 
-  const createPairingLink: EnvironmentAuth["Service"]["createPairingLink"] = Effect.fn(
-    "EnvironmentAuth.createPairingLink",
-  )(function* (input) {
+  const createPairingLinkLocked = Effect.fnUntraced(function* (
+    input: Parameters<EnvironmentAuth["Service"]["createPairingLink"]>[0],
+  ) {
     // The startup link is for a browser on this machine; every other link lets a device pair.
     if (input?.purpose !== "startup" && !ManagedLimits.allowsRemoteClients(managedPolicy)) {
       return yield* ManagedLimits.refuseRemoteClients(
@@ -1291,6 +1316,12 @@ export const make = Effect.gen(function* () {
       );
     }
     return yield* issuePairingLink(input);
+  });
+
+  const createPairingLink: EnvironmentAuth["Service"]["createPairingLink"] = Effect.fn(
+    "EnvironmentAuth.createPairingLink",
+  )(function* (input) {
+    return yield* createPairingLinkLocked(input).pipe(connectTrustLock.withPermits(1));
   });
 
   const listPairingLinks: EnvironmentAuth["Service"]["listPairingLinks"] = (input) =>
@@ -1353,7 +1384,7 @@ export const make = Effect.gen(function* () {
         return { credential: pending.value.credential, expiresAt: pending.value.expiresAt };
       }
     }
-    const issued = yield* createPairingLink({
+    const issued = yield* createPairingLinkLocked({
       scopes: AuthStandardClientScopes,
       subject: CLOUD_CONNECT_SUBJECT,
       // Long enough for someone to notice the request and approve it.
@@ -1454,6 +1485,7 @@ export const make = Effect.gen(function* () {
 
   const revokeSession: EnvironmentAuth["Service"]["revokeSession"] = (sessionId) =>
     sessions.revoke(sessionId).pipe(
+      connectTrustLock.withPermits(1),
       Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })),
       Effect.withSpan("EnvironmentAuth.revokeSession"),
     );
@@ -1464,29 +1496,34 @@ export const make = Effect.gen(function* () {
       Effect.withSpan("EnvironmentAuth.revokeOtherSessionsExcept"),
     );
 
-  const issuePairingCredential: EnvironmentAuth["Service"]["issuePairingCredential"] = (
-    input,
-    proofKeyThumbprint,
-  ) =>
-    createPairingLink({
-      ...(proofKeyThumbprint ? { proofKeyThumbprint } : {}),
-      scopes: input?.access
-        ? mcpClientScopes(input.access)
-        : (input?.scopes ?? AuthStandardClientScopes),
-      subject:
-        input?.purpose === "peer-link" && input.access
-          ? `${PEER_LINK_PAIRING_SUBJECT_PREFIX}${input.access}`
-          : "one-time-token",
-      ...(input?.label ? { label: input.label } : {}),
-      ...(input?.access && input.purpose !== "peer-link" ? { mcpApproval: input.access } : {}),
-    }).pipe(
-      Effect.map((issued) => ({
+  const issuePairingCredential = Effect.fn("EnvironmentAuth.issuePairingCredential")(function* (
+    input?: AuthCreatePairingCredentialInput,
+    proofKeyThumbprint?: string,
+    callerSessionId?: AuthSessionId,
+  ) {
+    return yield* Effect.gen(function* () {
+      if (callerSessionId !== undefined) {
+        yield* sessions.verifyActive(callerSessionId).pipe(mapSessionVerificationErrors);
+      }
+      const issued = yield* createPairingLinkLocked({
+        ...(proofKeyThumbprint ? { proofKeyThumbprint } : {}),
+        scopes: input?.access
+          ? mcpClientScopes(input.access)
+          : (input?.scopes ?? AuthStandardClientScopes),
+        subject:
+          input?.purpose === "peer-link" && input.access
+            ? `${PEER_LINK_PAIRING_SUBJECT_PREFIX}${input.access}`
+            : "one-time-token",
+        ...(input?.label ? { label: input.label } : {}),
+        ...(input?.access && input.purpose !== "peer-link" ? { mcpApproval: input.access } : {}),
+      });
+      return {
         ...toPairingCredential(issued),
         ...(input?.access ? { access: input.access } : {}),
         ...(input?.access && input.purpose === "peer-link" ? { purpose: input.purpose } : {}),
-      })),
-      Effect.withSpan("EnvironmentAuth.issuePairingCredential"),
-    );
+      };
+    }).pipe(connectTrustLock.withPermits(1));
+  }) as EnvironmentAuth["Service"]["issuePairingCredential"];
 
   const issueStartupPairingCredential: EnvironmentAuth["Service"]["issueStartupPairingCredential"] =
     () => {
@@ -1756,7 +1793,7 @@ export const make = Effect.gen(function* () {
         subject: MCP_CLIENT_SUBJECT,
         method: "bearer-access-token",
         scopes: mcpClientScopes(input.access),
-        ttl: MCP_CLIENT_SESSION_TTL,
+        ttl: input.ttl ?? MCP_CLIENT_SESSION_TTL,
         ...(input.access === "read-only" ? {} : { runtimeModeCeiling: input.access }),
         peerLink: input.peerLink,
         client: { ...input.client, label: input.label, deviceType: "bot" },

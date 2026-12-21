@@ -39,7 +39,11 @@ import * as SourceControlProvider from "@t3tools/source-control-core/server/Sour
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
 import { sourceControlDefinitions } from "./sourceControlDefinitions.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { cloneUrlForProtocol, cloneUrlProtocol } from "@t3tools/shared/cloneUrl";
+import {
+  cloneUrlForProtocol,
+  cloneUrlProtocol,
+  cloneUrlRepositoryPath,
+} from "@t3tools/shared/cloneUrl";
 const isSourceControlRepositoryError = Schema.is(SourceControlRepositoryError);
 const isSourceControlProviderError = Schema.is(SourceControlProviderError);
 const isGitCommandError = Schema.is(GitCommandError);
@@ -179,6 +183,26 @@ function publishPushFailureDetail(input: {
     default:
       return `${created}. Fix the problem, then push again.`;
   }
+}
+
+function cloneFailureDetail(
+  cloneUrl: string,
+  stderrTail: ReadonlyArray<string>,
+  cause: unknown,
+): string {
+  const detail =
+    stderrTail.length > 0 ? stderrTail.join(" ") : "The repository could not be cloned.";
+  const url = URL.parse(cloneUrl);
+  if (
+    !isGitCommandError(cause) ||
+    cause.reason !== "authentication_failed" ||
+    !detail.includes("terminal prompts disabled") ||
+    url === null ||
+    (url.protocol !== "https:" && url.protocol !== "http:")
+  ) {
+    return detail;
+  }
+  return `${detail} Git has no credentials for ${url.host} and T3 Code cannot prompt for them. Set up a Git credential helper for ${url.host} on the server (your host's CLI may offer one), or clone with the SSH URL and an SSH key, then retry.`;
 }
 
 type CloneFallback =
@@ -446,8 +470,11 @@ export const make = Effect.gen(function* () {
         if (stderrTail.length > 4) stderrTail.shift();
       });
     };
-    // Git misreads @ in a pathless URL's query as userinfo and echoes its suffix as the host.
-    const normalizedCloneUrl = cloneUrl.replace(/^([a-z][a-z0-9+.-]*:\/\/[^/?#]+)\?/i, "$1/?");
+    // Git rejects uppercase http/https/ssh schemes (looking up `git-remote-<SCHEME>`) and misreads
+    // `@` in a pathless URL's query as userinfo, echoing its suffix as the host.
+    const normalizedCloneUrl = cloneUrl
+      .replace(/^(https?|ssh):\/\//i, (_match, scheme: string) => `${scheme.toLowerCase()}://`)
+      .replace(/^([a-z][a-z0-9+.-]*:\/\/[^/?#]+)\?/i, "$1/?");
     const provider = input.provider ?? SourceControlProviderKind.make("unknown");
     const timeoutMs = options?.timeoutMs === undefined ? CLONE_TIMEOUT_MS : options.timeoutMs;
     const clone = git
@@ -470,10 +497,7 @@ export const make = Effect.gen(function* () {
             new SourceControlRepositoryError({
               operation: "cloneRepository",
               provider,
-              detail:
-                stderrTail.length > 0
-                  ? stderrTail.join(" ")
-                  : "The repository could not be cloned.",
+              detail: cloneFailureDetail(normalizedCloneUrl, stderrTail, cause),
               cause,
             }),
         ),
@@ -519,14 +543,37 @@ export const make = Effect.gen(function* () {
           Effect.catchIf(
             (error) => isRetryableFallbackError(fallback, error),
             (primaryError) =>
-              runClone(
-                input,
-                prepared.destinationPath,
-                fallback.url,
-                options,
-                fallback.protocol === "ssh" ? SSH_FALLBACK_ENV : CLONE_ENV,
-              ).pipe(
-                Effect.as(redactRemoteUrl(fallback.url)),
+              Effect.gen(function* () {
+                let fallbackUrl = fallback.url;
+                if (
+                  fallback.protocol === "https" &&
+                  prepared.repository === null &&
+                  input.provider !== undefined &&
+                  input.provider !== "unknown"
+                ) {
+                  const forge = yield* lookupRepository({
+                    provider: input.provider,
+                    repository: fallback.url,
+                    cwd: path.dirname(prepared.destinationPath),
+                  }).pipe(Effect.orElseSucceed(() => null));
+                  const wanted = cloneUrlRepositoryPath(fallback.url)?.toLowerCase() ?? null;
+                  if (
+                    forge !== null &&
+                    wanted !== null &&
+                    (cloneUrlRepositoryPath(forge.url)?.toLowerCase() === wanted ||
+                      cloneUrlRepositoryPath(forge.sshUrl)?.toLowerCase() === wanted)
+                  ) {
+                    fallbackUrl = forge.url;
+                  }
+                }
+                return yield* runClone(
+                  input,
+                  prepared.destinationPath,
+                  fallbackUrl,
+                  options,
+                  fallback.protocol === "ssh" ? SSH_FALLBACK_ENV : CLONE_ENV,
+                ).pipe(Effect.as(redactRemoteUrl(fallbackUrl)));
+              }).pipe(
                 Effect.mapError(
                   (fallbackError) =>
                     new SourceControlRepositoryError({
@@ -612,6 +659,21 @@ export const make = Effect.gen(function* () {
         preferredName: input.remoteName?.trim() || "origin",
         url: remoteUrl,
       });
+      // ensureRemote keeps the matching remote's URL; a retry choosing a protocol must apply it.
+      if (input.protocol === "ssh" || input.protocol === "https") {
+        const current = yield* git.execute({
+          operation: "SourceControlRepositoryService.publishRepository.remoteUrl",
+          cwd: input.cwd,
+          args: ["remote", "get-url", remoteName],
+        });
+        if (current.stdout.trim() !== remoteUrl) {
+          yield* git.execute({
+            operation: "SourceControlRepositoryService.publishRepository.applyProtocol",
+            cwd: input.cwd,
+            args: ["remote", "set-url", remoteName, remoteUrl],
+          });
+        }
+      }
 
       // Empty repos cannot push HEAD; report partial success because the remote already exists.
       const hasCommits = yield* git

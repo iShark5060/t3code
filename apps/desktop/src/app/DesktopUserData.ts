@@ -37,17 +37,17 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
     readonly userDataDirectoryOverride?: string | undefined;
     readonly isDevelopment: boolean;
     readonly platform: NodeJS.Platform;
+    readonly stateDir: string;
   }) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     if (input.isDevelopment && input.userDataDirectoryOverride !== undefined) {
       return path.resolve(input.userDataDirectoryOverride);
     }
-    const names = input.isDevelopment
-      ? { current: "t3code-dev", legacy: "T3 Code (Dev)" }
-      : { current: "t3code-v2", legacy: "T3 Code (Alpha)" };
-    const destinationPath = path.join(input.appDataDirectory, names.current);
-    const legacyPath = path.join(input.appDataDirectory, names.legacy);
+    // Dev renderers share the t3code-dev://app origin, so each T3 home needs its own profile.
+    if (input.isDevelopment) return path.join(input.stateDir, "electron");
+    const destinationPath = path.join(input.appDataDirectory, "t3code-v2");
+    const legacyPath = path.join(input.appDataDirectory, "T3 Code (Alpha)");
     const inspect = (resourcePath: string) =>
       fs
         .exists(resourcePath)
@@ -56,9 +56,6 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
             DesktopUserDataInitializationError.fromFileSystem(cause, "inspect", resourcePath),
           ),
         );
-    if (input.isDevelopment) {
-      return (yield* inspect(legacyPath)) ? legacyPath : destinationPath;
-    }
     // Chromium databases require their own profile for each running version.
     if (input.platform !== "win32") return destinationPath;
     const destinationState = path.join(destinationPath, "Local State");
@@ -107,26 +104,35 @@ const GPU_CACHE_DIRECTORIES = [
   "DawnGraphiteCache",
   "DawnWebGPUCache",
   "GPUPersistentCache",
+  "DawnCache",
+  "GraphiteDawnCache",
 ];
 
 // Keyed on Electron, not Chromium: Electron patches ship Chromium backports under the same Chrome version.
+// The marker also names the directories, so adding one clears profiles marked before it was tracked.
 export const clearStaleGpuCaches = Effect.fn("desktop.userData.clearStaleGpuCaches")(
-  function* (input: { readonly userDataPath: string; readonly electronVersion: string }) {
+  function* (input: {
+    readonly userDataPath: string;
+    readonly electronVersion: string | undefined;
+  }) {
+    const electronVersion = input.electronVersion?.trim();
+    if (!electronVersion) return;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const markerPath = path.join(input.userDataPath, "gpu-cache-electron-version");
-    const cachedVersion = yield* fs.readFileString(markerPath).pipe(
+    const marker = `${electronVersion}\n${GPU_CACHE_DIRECTORIES.join(",")}`;
+    const cachedMarker = yield* fs.readFileString(markerPath).pipe(
       Effect.catchIf(
         (error) => error.reason._tag === "NotFound",
         () => Effect.undefined,
       ),
     );
-    if (cachedVersion?.trim() === input.electronVersion) return;
+    if (cachedMarker?.trim() === marker) return;
     for (const name of GPU_CACHE_DIRECTORIES) {
       yield* fs.remove(path.join(input.userDataPath, name), { recursive: true, force: true });
     }
     yield* fs.makeDirectory(input.userDataPath, { recursive: true });
-    yield* fs.writeFileString(markerPath, input.electronVersion);
+    yield* fs.writeFileString(markerPath, marker);
   },
   (effect, input) =>
     effect.pipe(

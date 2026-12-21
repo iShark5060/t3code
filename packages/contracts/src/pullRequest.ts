@@ -117,6 +117,8 @@ export const PullRequestCheck = Schema.Struct({
   description: Schema.NullOr(Schema.String),
   url: Schema.NullOr(Schema.String),
   required: Schema.optional(Schema.Boolean),
+  /** Branch protection requires this check, but no status has been posted for it on this head. */
+  unreported: Schema.optional(Schema.Boolean),
   /**
    * Not a check: it stands for ones the host could not list, such as workflow runs awaiting
    * approval when that read fails, so nothing waits on it or counts it as passing.
@@ -421,6 +423,8 @@ export const PullRequestListInput = Schema.Struct({
   projectIds: Schema.optional(
     Schema.Array(ProjectId).check(Schema.isMaxLength(PULL_REQUEST_LIST_PROJECT_LIMIT)),
   ),
+  /** Skips the repositories a multi-repository project tracks; older servers list them all. */
+  rootRepositoryOnly: Schema.optional(Schema.Boolean),
   host: Schema.optional(TrimmedNonEmptyString),
   limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 }))),
   cursors: Schema.optional(PullRequestListCursors),
@@ -735,6 +739,8 @@ export const PullRequestDetail = Schema.Struct({
   closedAt: Schema.NullOr(IsoDateTime),
   reviewers: Schema.Array(PullRequestActor),
   labels: Schema.Array(PullRequestLabel),
+  /** True when the host did not establish every label: a label missing from `labels` may be applied. */
+  labelsIncomplete: Schema.optional(Schema.Boolean),
   checks: Schema.Array(PullRequestCheck),
   mergeCapabilities: PullRequestMergeCapabilities,
   viewer: Schema.optional(TrimmedNonEmptyString),
@@ -962,9 +968,9 @@ export const PullRequestReviewPosition = Schema.Union([
 export type PullRequestReviewPosition = typeof PullRequestReviewPosition.Type;
 
 export const PullRequestReviewCommentDraft = Schema.Struct({
-  path: TrimmedNonEmptyString,
+  path: Schema.NonEmptyString,
   /** GitLab needs both names for renamed-file comments; hosts using one path ignore this. */
-  oldPath: Schema.optional(TrimmedNonEmptyString),
+  oldPath: Schema.optional(Schema.NonEmptyString),
   position: PullRequestReviewPosition,
   /**
    * The first line of a comment on a range, which ends at `position`. Sent only to a host whose

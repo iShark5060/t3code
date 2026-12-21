@@ -1168,3 +1168,36 @@ it.effect("catches up after startup without polling after success", () =>
     assert.equal(publications[1]?.state?.threadId, THREAD_ID);
   }),
 );
+
+it.effect("publishes what changed while disabled once another process re-enables publishing", () =>
+  Effect.gen(function* () {
+    const catchUpThreads = [shell()];
+    const { relay, secrets, publications, currentShell } = yield* makeTestRelay({
+      catchUpThreads,
+    });
+    yield* relay.start();
+    yield* TestClock.adjust("1 second");
+    yield* relay.drain;
+    assert.equal(publications.at(-1)?.state?.phase, "running");
+
+    yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("false"));
+    const createdAt = yield* DateTime.now;
+    const waiting = shell({
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("approval-while-disabled"),
+        kind: "command",
+        createdAt,
+      },
+      updatedAt: createdAt,
+    });
+    catchUpThreads[0] = waiting;
+    yield* Ref.set(currentShell, waiting);
+    yield* relay.publishThread(THREAD_ID);
+    assert.equal(publications.at(-1)?.state?.phase, "running");
+
+    yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("true"));
+    yield* TestClock.adjust("5 seconds");
+    yield* relay.drain;
+    assert.equal(publications.at(-1)?.state?.phase, "waiting_for_approval");
+  }),
+);

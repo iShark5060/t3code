@@ -145,8 +145,9 @@ const CODEX_CATALOG_REFRESH_TIMEOUT_MS = 3_000;
 const CODEX_CONFIG_PROBE_TIMEOUT_MS = 3_000;
 const CODEX_CATALOG_REFRESH_POLL = "100 millis" as const;
 const CODEX_CLIENT_NAME = "T3 Code";
-// Handshake plus account/models/skills requests can exceed the shared 10s probe budget.
-const CODEX_AUTH_PROBE_TIMEOUT_MS = 20_000;
+// Old machines can take ~25s to start app-server and answer initialize, before
+// account/models/skills discovery runs.
+export const CODEX_APP_SERVER_PROBE_TIMEOUT_MS = 60_000;
 const CODEX_DISCOVERY_MARGIN_MS = 250;
 // `codex-cli 0.159.0`, `codex-cli 0.160.0-alpha.1` or the npm CLI's bare `0.1.4161006`.
 // Keep a prerelease suffix so compatibility stays unknown for it, as it does for `initialize`.
@@ -270,9 +271,13 @@ export function codexPlanLabel(planType: string | null | undefined): string | un
   }
 }
 
-function codexAccountEmail(account: CodexSchema.V2GetAccountResponse["account"]) {
-  if (!account || account.type !== "chatgpt") return undefined;
-  return account.email;
+function codexAccountIdentity({ account, workspaceRouting }: CodexSchema.V2GetAccountResponse) {
+  if (account?.type !== "chatgpt") return undefined;
+  const workspaceId = workspaceRouting?.chatgptAccountId?.trim();
+  return {
+    ...(account.email ? { email: account.email } : {}),
+    ...(workspaceId ? { workspaceId } : {}),
+  };
 }
 
 export function codexDefaultReasoningEffortOverride(model: string): "medium" | undefined {
@@ -702,6 +707,16 @@ export const withCodexAppServerClient = Effect.fn("withCodexAppServerClient")(fu
           }),
       ),
     );
+  // Windows' first kill step is an immediate `taskkill /T /F`. Codex exits on stdin EOF once the
+  // client below closes, so give it the grace first; a probe still running then is tree-killed.
+  if ((yield* HostProcess.Platform) === "win32") {
+    yield* Effect.addFinalizer(() =>
+      child.exitCode.pipe(
+        Effect.ignore,
+        Effect.timeoutOption(CODEX_APP_SERVER_PROBE_FORCE_KILL_AFTER),
+      ),
+    );
+  }
   const clientContext = yield* Layer.build(CodexClient.layerChildProcess(child));
   const client = yield* Effect.service(CodexClient.CodexAppServerClient).pipe(
     Effect.provide(clientContext),
@@ -1022,7 +1037,7 @@ export const probeCodexUsageLimits = Effect.fn("probeCodexUsageLimits")(function
   const resolvedEnvironment = providerProbeEnvironment(input.environment ?? process.env);
   const probeTimeoutMs = resolveProviderProbeTimeoutMs(
     "codex",
-    CODEX_AUTH_PROBE_TIMEOUT_MS,
+    CODEX_APP_SERVER_PROBE_TIMEOUT_MS,
     resolvedEnvironment,
   );
   const startedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
@@ -1050,8 +1065,7 @@ export const probeCodexUsageLimits = Effect.fn("probeCodexUsageLimits")(function
         if (!accountResponse.account && accountResponse.requiresOpenaiAuth) {
           return undefined;
         }
-        const email = codexAccountEmail(accountResponse.account);
-        const baseAuth = email ? { email } : undefined;
+        const baseAuth = codexAccountIdentity(accountResponse);
         if (configResponse === undefined) {
           return {
             usageLimits: makeUnavailableUsageLimits({
@@ -1089,7 +1103,7 @@ export const probeCodexUsageLimits = Effect.fn("probeCodexUsageLimits")(function
             checkedAt,
           }),
           auth: {
-            ...(email ? { email } : {}),
+            ...baseAuth,
             ...(workspaceId ? { workspaceId } : {}),
             ...(label ? { label } : {}),
           },
@@ -1190,14 +1204,13 @@ function accountProbeStatus(
     account.account,
     rateLimits && "snapshot" in rateLimits ? rateLimits.snapshot.planType : undefined,
   );
-  const authEmail = codexAccountEmail(account.account);
   const workspaceId =
     rateLimits && "accountId" in rateLimits ? rateLimits.accountId?.trim() : undefined;
   const auth = {
     status: account.account ? ("authenticated" as const) : ("unknown" as const),
     ...(account.account?.type ? { type: account.account?.type } : {}),
     ...(authLabel ? { label: authLabel } : {}),
-    ...(authEmail ? { email: authEmail } : {}),
+    ...codexAccountIdentity(account),
     ...(workspaceId ? { workspaceId } : {}),
   } satisfies ServerProvider["auth"];
 
@@ -1264,7 +1277,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
 
   const probeTimeoutMs = resolveProviderProbeTimeoutMs(
     "codex",
-    CODEX_AUTH_PROBE_TIMEOUT_MS,
+    CODEX_APP_SERVER_PROBE_TIMEOUT_MS,
     resolvedEnvironment,
   );
   const probeResult = yield* probe({

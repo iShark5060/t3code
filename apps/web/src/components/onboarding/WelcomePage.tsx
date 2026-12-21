@@ -291,6 +291,8 @@ export function WelcomePage({
   // Without import permission, or while the projects are hidden, starting skips them.
   const selected = projectImport.canWrite && projectsOpen ? projectImport.selected : [];
   const newCount = selected.filter(projectImport.isNew).length;
+  // Importing chosen history needs no agent, as in Settings before any agent is ready.
+  const canStart = agentReady || selected.length > 0;
   const start = () => {
     keepChoicesRef.current =
       scans.some((scan) => scan.data === null) ||
@@ -369,12 +371,12 @@ export function WelcomePage({
                     <T context="verb, leaves without importing">Back</T>
                   </InlineButton>
                 )}
-                {agentReady ? null : (
+                {canStart ? null : (
                   <InlineButton tone="muted" disabled={isImporting} onClick={start}>
                     <T>Start without an agent</T>
                   </InlineButton>
                 )}
-                <Button disabled={!agentReady || isImporting} onClick={start}>
+                <Button disabled={!canStart || isImporting} onClick={start}>
                   {isImporting
                     ? selected.length > 0
                       ? gt`Importing…`
@@ -1834,31 +1836,41 @@ function useProjectImport({
           stopForDeniedAccess();
           return false;
         }
-        const threadImportResult = await importThreads({
-          environmentId,
-          input: { projectId, expectedWorkspaceRoot: candidate.path },
-        });
-        if (importGeneration !== importGenerationRef.current) return false;
-        if (threadImportResult._tag === "Success") {
+        // Each call imports a bounded batch and reports the rest as skipped, so repeat
+        // while a call makes progress; the last call's skips are the ones that failed.
+        let projectSkippedCount = 0;
+        while (true) {
+          const threadImportResult = await importThreads({
+            environmentId,
+            input: { projectId, expectedWorkspaceRoot: candidate.path },
+          });
+          if (importGeneration !== importGenerationRef.current) return false;
+          if (threadImportResult._tag !== "Success") {
+            if (!isAtomCommandInterrupted(threadImportResult)) {
+              projectAttempts.delete(candidate.key);
+              refreshEnvironments.add(environmentId);
+            }
+            break;
+          }
+          const { importedCount, skippedCount } = threadImportResult.value;
           importedThreads.set(
             candidate.key,
-            (importedThreads.get(candidate.key) ?? 0) + threadImportResult.value.importedCount,
+            (importedThreads.get(candidate.key) ?? 0) + importedCount,
           );
-          skippedThreadCount += threadImportResult.value.skippedCount;
-          if (threadImportResult.value.importedCount > 0) {
+          projectSkippedCount = skippedCount;
+          if (importedCount > 0) {
             projectsWithImportedHistoryRef.current.set(
               candidate.key,
               scopeProjectRef(environmentId, projectId),
             );
           }
-          if (threadImportResult.value.skippedCount === 0) {
+          if (skippedCount === 0) {
             importedProjectsCount += 1;
             importedProjects.set(candidate.key, scopeProjectRef(environmentId, projectId));
           }
-        } else if (!isAtomCommandInterrupted(threadImportResult)) {
-          projectAttempts.delete(candidate.key);
-          refreshEnvironments.add(environmentId);
+          if (importedCount === 0 || skippedCount === 0) break;
         }
+        skippedThreadCount += projectSkippedCount;
       }
       return true;
     };

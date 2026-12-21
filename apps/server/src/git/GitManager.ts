@@ -108,6 +108,12 @@ import * as SourceControlProviderRegistry from "../sourceControl/SourceControlPr
 import type { WithLocalChanges } from "../workspace/workspaceLease.ts";
 import type { ChangeRequest } from "@t3tools/contracts";
 
+const RevListCount = Schema.NumberFromString.check(
+  Schema.isInt(),
+  Schema.isGreaterThanOrEqualTo(0),
+);
+const decodeRevListCounts = Schema.decodeUnknownOption(Schema.Tuple([RevListCount, RevListCount]));
+
 export interface GitActionProgressReporter {
   readonly publish: (event: GitActionProgressEvent) => Effect.Effect<void, never>;
 }
@@ -332,6 +338,9 @@ const STATUS_RESULT_CACHE_TTL = Duration.seconds(1);
 const STATUS_RESULT_CACHE_CAPACITY = 2_048;
 const PR_LOOKUP_CACHE_TTL = Duration.seconds(60);
 const PR_LOOKUP_NO_OPEN_PR_CACHE_TTL = Duration.minutes(5);
+// The default branch rarely heads a PR, so idle checkouts on it would otherwise spend the
+// forge's rate limit on lookups. Turn completion and PR creation still refresh it at once.
+const DEFAULT_BRANCH_NO_OPEN_PR_CACHE_TTL = Duration.minutes(30);
 const PR_LOOKUP_FAILURE_BASE_TTL = Duration.seconds(20);
 const PR_LOOKUP_FAILURE_MAX_TTL = Duration.minutes(15);
 const PR_LOOKUP_CACHE_CAPACITY = 2_048;
@@ -1481,13 +1490,16 @@ export const make = Effect.gen(function* () {
                   const remoteName = yield* gitCore.resolvePrimaryRemoteName(cwd);
                   const remoteUrl = yield* readRemoteUrl(cwd, remoteName);
                   const pullRequestKey = pullRequestRepositoryKey(pullRequest.url);
+                  // Owner and repository only: an SSH host alias spells the host differently.
+                  const repositoryPath = (key: string) => {
+                    const canonical = sourceControlDefinitions.canonicalRepositoryKey(key);
+                    return canonical.slice(canonical.indexOf("/") + 1);
+                  };
                   if (
                     remoteUrl === null ||
                     pullRequestKey === null ||
-                    sourceControlDefinitions.canonicalRepositoryKey(pullRequestKey) !==
-                      sourceControlDefinitions.canonicalRepositoryKey(
-                        sourceControlDefinitions.repositoryKeyFromRemote(remoteUrl),
-                      )
+                    repositoryPath(pullRequestKey) !==
+                      repositoryPath(sourceControlDefinitions.repositoryKeyFromRemote(remoteUrl))
                   ) {
                     return yield* cause;
                   }
@@ -1840,8 +1852,14 @@ export const make = Effect.gen(function* () {
       timeToLive: (exit, key) => {
         if (Exit.isSuccess(exit)) {
           prLookupFailureStreakByKey.delete(key);
-          return exit.value.latest?.state === "open"
-            ? PR_LOOKUP_CACHE_TTL
+          if (exit.value.latest?.state === "open") return PR_LOOKUP_CACHE_TTL;
+          const [, branch = "", , defaultBranch = ""] = key.split("\u0000");
+          const isDefaultBranch =
+            defaultBranch.length > 0
+              ? branch === defaultBranch
+              : branch === "main" || branch === "master";
+          return isDefaultBranch
+            ? DEFAULT_BRANCH_NO_OPEN_PR_CACHE_TTL
             : PR_LOOKUP_NO_OPEN_PR_CACHE_TTL;
         }
         return nextPrLookupFailureTtl(key);
@@ -1912,7 +1930,12 @@ export const make = Effect.gen(function* () {
       const cached = yield* Cache.getOption(prLookupCache, cacheKey).pipe(
         Effect.orElseSucceed(() => Option.none()),
       );
-      if (Option.isSome(cached) && cached.value.latest === null) {
+      // Status hides a default branch's closed or merged PR, so that also counts as missing.
+      const latest = Option.isSome(cached) ? cached.value.latest : undefined;
+      if (
+        latest === null ||
+        (latest !== undefined && details.isDefaultBranch && latest.state !== "open")
+      ) {
         yield* Cache.invalidate(prLookupCache, cacheKey);
       }
     }
@@ -2004,7 +2027,8 @@ export const make = Effect.gen(function* () {
           )
         : { pr: null, headSha: null };
     // Squash and rebase merges land new commits, so HEAD never becomes reachable from the base.
-    let shippedByMergedPr = false;
+    // Commits after the merged head are the only branch work left, so the counts stop at that head.
+    let aheadOfMergedHead: number | null = null;
     if (pr?.state === "merged" && headSha !== null) {
       const defaultBranch =
         details.defaultBranch ??
@@ -2017,19 +2041,41 @@ export const make = Effect.gen(function* () {
           ? pr.baseRef === "main" || pr.baseRef === "master"
           : pr.baseRef === defaultBranch;
       if (mergedIntoDefault) {
-        shippedByMergedPr = yield* gitCore.resolveCommit({ cwd, revision: "HEAD" }).pipe(
-          Effect.map(({ commitSha }) => commitSha === headSha),
-          Effect.orElseSucceed(() => false),
-        );
+        // Left side counts merged-head commits missing from HEAD; only a descendant HEAD qualifies.
+        aheadOfMergedHead = yield* gitCore
+          .execute({
+            operation: "GitManager.readRemoteStatus.aheadOfMergedHead",
+            cwd,
+            args: [
+              "rev-list",
+              "--left-right",
+              "--count",
+              "--end-of-options",
+              `${headSha}...HEAD`,
+              "--",
+            ],
+            timeoutMs: 5_000,
+          })
+          .pipe(
+            Effect.map(({ stdout }) =>
+              Option.match(decodeRevListCounts(stdout.trim().split(/\s+/)), {
+                onNone: () => null,
+                onSome: ([missing, ahead]) => (missing === 0 ? ahead : null),
+              }),
+            ),
+            Effect.orElseSucceed(() => null),
+          );
       }
     }
+    const capAhead = (count: number) =>
+      aheadOfMergedHead === null ? count : Math.min(count, aheadOfMergedHead);
 
     return {
       hasUpstream: details.hasUpstream,
       // A real upstream delta stays; only the no-upstream fallback counts against the base.
-      aheadCount: shippedByMergedPr && !details.hasUpstream ? 0 : details.aheadCount,
+      aheadCount: details.hasUpstream ? details.aheadCount : capAhead(details.aheadCount),
       behindCount: details.behindCount,
-      aheadOfDefaultCount: shippedByMergedPr ? 0 : details.aheadOfDefaultCount,
+      aheadOfDefaultCount: capAhead(details.aheadOfDefaultCount),
       pr,
     } satisfies VcsStatusRemoteResult;
   });
@@ -3098,6 +3144,7 @@ export const make = Effect.gen(function* () {
     cwd: string,
     status: { branch: string; upstreamRef: string | null; hasUpstream: boolean },
     changeRequestLabel: string,
+    requestedBase?: string,
   ) {
     const target = yield* gitCore.resolvePushTarget(cwd, status);
     if (!target) return;
@@ -3107,12 +3154,9 @@ export const make = Effect.gen(function* () {
       remoteName: target.remoteName,
     });
     if (headContext.isCrossRepository) return;
-    const { baseBranch } = yield* resolvePrBase(
-      cwd,
-      status.branch,
-      status.upstreamRef,
-      headContext,
-    );
+    const baseBranch =
+      requestedBase ??
+      (yield* resolvePrBase(cwd, status.branch, status.upstreamRef, headContext)).baseBranch;
     if (baseBranch !== target.branchName) return;
     if (yield* findOpenPr(cwd, headContext)) return;
     return yield* new GitManagerError({
@@ -3278,7 +3322,7 @@ export const make = Effect.gen(function* () {
       phase: "pr",
       label: `Creating ${terms.singular}...`,
     });
-    yield* provider
+    const creation = yield* provider
       .createChangeRequest({
         cwd,
         baseRefName: baseBranch,
@@ -3297,7 +3341,29 @@ export const make = Effect.gen(function* () {
         bodyFile,
         ...(draft ? { draft: true } : {}),
       })
-      .pipe(Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)));
+      .pipe(
+        Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)),
+        Effect.asVoid,
+        Effect.catch((error) => Effect.succeed(error)),
+      );
+
+    // A second creator may have won after our preflight. Never replay a write.
+    if (creation !== undefined) {
+      if (provider.kind !== "github" || !/pull request already exists\b/iu.test(creation.detail))
+        return yield* creation;
+      const winner = yield* findOpenPr(cwd, headContext, undefined, baseBranch).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (!winner) return yield* creation;
+      return {
+        status: "opened_existing" as const,
+        url: winner.url,
+        number: winner.number,
+        baseBranch: winner.baseRefName,
+        headBranch: winner.headRefName,
+        title: winner.title,
+      };
+    }
 
     // The PR already exists at this point, so a failed lookup only loses its metadata.
     const created = yield* findOpenPr(cwd, headContext, undefined, baseBranch).pipe(
@@ -3494,20 +3560,21 @@ export const make = Effect.gen(function* () {
     yield* gitCore
       .setBranchUpstream({ cwd, branch, remoteName, remoteBranch: branch })
       .pipe(Effect.ensuring(invalidateStatus(cwd)), afterPush);
-    const findOpen = provider
-      .listChangeRequests({ cwd, headSelector: branch, state: "open" })
-      .pipe(
+    const listOpen = provider.listChangeRequests({ cwd, headSelector: branch, state: "open" });
+    const findOpen = (base: string | undefined) =>
+      listOpen.pipe(
         Effect.map(
           (listed) =>
             listed.find(
               (pr) =>
                 pr.headRefName === branch &&
+                (base === undefined || pr.baseRefName === base) &&
                 pr.headRepositoryNameWithOwner?.toLowerCase() ===
                   companion.repository.toLowerCase(),
             ) ?? null,
         ),
       );
-    const existing = yield* findOpen.pipe(afterPush);
+    const existing = yield* findOpen(input.baseBranch).pipe(afterPush);
     if (existing) {
       return {
         status: "opened_existing" as const,
@@ -3544,7 +3611,7 @@ export const make = Effect.gen(function* () {
         afterPush,
       );
     // The PR already exists at this point, so a failed lookup only loses its metadata.
-    const created = yield* findOpen.pipe(Effect.orElseSucceed(() => null));
+    const created = yield* findOpen(baseBranch).pipe(Effect.orElseSucceed(() => null));
     return {
       status: "created" as const,
       ...(created ? { url: created.url, number: created.number } : {}),
@@ -3572,6 +3639,7 @@ export const make = Effect.gen(function* () {
         input.cwd,
         { ...status, branch: status.branch },
         (yield* changeRequestTermsFor(input.cwd)).shortLabelWithArticle,
+        input.baseBranch,
       );
       yield* requireApprovedPushHooks(input.cwd, status.branch);
     }

@@ -17,6 +17,7 @@ import {
   type AcpChangedPaths,
 } from "./clientPolicy.ts";
 import type {
+  ProviderApprovalPromptSummary,
   OrchestrationV2ProviderThreadNativeMetadata,
   ThreadTokenUsageSnapshot,
   ToolLifecycleItemType,
@@ -235,6 +236,8 @@ export type AcpPlanUpdate =
 export interface AcpPermissionRequest {
   readonly kind: string | "unknown";
   readonly detail?: string;
+  /** Set when `detail` is the generated summary of the tool kind, not text the agent sent. */
+  readonly detailSummary?: ProviderApprovalPromptSummary;
   readonly toolCall?: AcpToolCallState;
 }
 
@@ -311,7 +314,8 @@ const boundedContentMetadata = (value: string | null | undefined, maximumLength:
 
 const MAX_ACP_CONTENT_TEXT_LENGTH = 65_536;
 
-const boundedContentText = (value: string): string => value.slice(0, MAX_ACP_CONTENT_TEXT_LENGTH);
+export const boundedContentText = (value: string): string =>
+  value.slice(0, MAX_ACP_CONTENT_TEXT_LENGTH);
 
 const boundedContentUri = (value: string | null | undefined): string => {
   const uri = boundedContentMetadata(value, 4_096);
@@ -1005,17 +1009,89 @@ function toolCallLocationsChanged(previous: AcpToolCallState, next: AcpToolCallS
   return before !== after && JSON.stringify(before) !== JSON.stringify(after);
 }
 
-export function toolCallVisibleOutputChanged(
+// A bounded tail is searched for where it continues the previous text; each try compares at
+// most the bound, so the tries are capped to keep one update's work small.
+const TOOL_CALL_TAIL_OVERLAP_TRIES = 8;
+
+const withoutTruncationMarker = (text: string) =>
+  text.startsWith(TOOL_CALL_CONTENT_TRUNCATION_MARKER)
+    ? text.slice(TOOL_CALL_CONTENT_TRUNCATION_MARKER.length)
+    : text;
+
+/** How many characters `after` adds to the end of `before`, or undefined when it does not continue it. */
+function toolOutputTextGrowth(before: string, after: string): number | undefined {
+  if (after.startsWith(before)) return after.length - before.length;
+  // Only output this module bounded is a tail whose front moves while the text grows. Requiring
+  // half of `before` to carry over keeps a rewrite that happens to share an edge from passing.
+  if (
+    !after.startsWith(TOOL_CALL_CONTENT_TRUNCATION_MARKER) ||
+    before.length > after.length + TOOL_CALL_CONTENT_MAX_CHARS
+  ) {
+    return undefined;
+  }
+  const from = withoutTruncationMarker(before);
+  const to = withoutTruncationMarker(after);
+  const probe = to.slice(0, 64);
+  let cut = from.indexOf(probe);
+  for (let tries = 0; tries < TOOL_CALL_TAIL_OVERLAP_TRIES; tries++) {
+    if (cut === -1 || cut * 2 > from.length) return undefined;
+    const added = to.length - (from.length - cut);
+    if (added >= 0 && to.startsWith(from.slice(cut))) return added;
+    cut = from.indexOf(probe, cut + 1);
+  }
+  return undefined;
+}
+
+function toolCallOutputTexts(state: AcpToolCallState): {
+  readonly texts: Readonly<Record<string, string>>;
+  readonly rest: string | undefined;
+} {
+  const texts: Record<string, string> = {
+    detail: state.detail ?? "",
+    content: toolCallContentTexts(state),
+  };
+  const rawOutput = state.data.rawOutput;
+  if (typeof rawOutput === "string") {
+    return { texts: { ...texts, rawOutput }, rest: "string" };
+  }
+  if (!isRecord(rawOutput)) {
+    return { texts, rest: JSON.stringify(rawOutput) };
+  }
+  const rest: Record<string, unknown> = {};
+  for (const [field, value] of Object.entries(rawOutput)) {
+    if (typeof value === "string") texts[`rawOutput.${field}`] = value;
+    else rest[field] = value;
+  }
+  return { texts, rest: JSON.stringify(rest) };
+}
+
+/**
+ * How much text a tool's visible output gained and how much it now holds, or undefined when
+ * anything visible changed other than by growing. Agents resend all output so far with each
+ * chunk, often mirrored in `content` and `rawOutput`, so every text is judged together.
+ */
+export function toolCallOutputGrowth(
   previous: AcpToolCallState,
   next: AcpToolCallState,
-): boolean {
-  return (
-    previous.detail !== next.detail ||
-    toolCallLocationsChanged(previous, next) ||
-    toolCallContentTexts(previous) !== toolCallContentTexts(next) ||
-    (previous.data.rawOutput !== next.data.rawOutput &&
-      JSON.stringify(previous.data.rawOutput) !== JSON.stringify(next.data.rawOutput))
-  );
+): { readonly appended: number; readonly size: number } | undefined {
+  if (toolCallLocationsChanged(previous, next)) return undefined;
+  const before = toolCallOutputTexts(previous);
+  const after = toolCallOutputTexts(next);
+  const fields = Object.keys(after.texts);
+  if (before.rest !== after.rest || fields.length !== Object.keys(before.texts).length) {
+    return undefined;
+  }
+  let appended = 0;
+  let size = 0;
+  for (const field of fields) {
+    const from = before.texts[field];
+    const to = after.texts[field]!;
+    const added = from === undefined ? undefined : toolOutputTextGrowth(from, to);
+    if (added === undefined) return undefined;
+    appended += added;
+    size += to.length;
+  }
+  return { appended, size };
 }
 
 export function decideToolCallUpdateEmission(
@@ -1052,7 +1128,10 @@ export interface AcpMcpToolCallIdentity {
   readonly input?: Record<string, unknown>;
 }
 
-const ACP_MCP_FALLBACK_CALL = /(?:^|[\s"'=])acp-mcp-call[\s"']+([A-Za-z0-9_.-]+)(?!\S)/gu;
+// Windows agents run the generated acp-mcp-call.cmd by path or through T3_ACP_MCP_CALL
+// (`& $env:T3_ACP_MCP_CALL`, `"%T3_ACP_MCP_CALL%"`, `"$T3_ACP_MCP_CALL"`); PowerShell also writes `$Env:`.
+const ACP_MCP_FALLBACK_CALL =
+  /(?:(?:^|[\s"'=])acp-mcp-call|(?:^|[\s"'=/\\])acp-mcp-call\.cmd|\$(?:[Ee][Nn][Vv]:)?T3_ACP_MCP_CALL|\$\{(?:[Ee][Nn][Vv]:)?T3_ACP_MCP_CALL\}|%T3_ACP_MCP_CALL%)[\s"']+([A-Za-z0-9_.-]+)(?!\S)/gu;
 const SHELL_HEREDOC_START = /(?<![<'"])<<-?\s*['"\\]?([^\s'"\\<>;&|()]+)/u;
 
 function acpMcpFallbackInput(value: string | undefined): Record<string, unknown> | undefined {
@@ -1095,6 +1174,8 @@ const ANTIGRAVITY_TOOL_TITLE = /^Run(?:ning)? (?<name>[^\s?]+)\??$/;
 
 const T3_MCP_TOOL_CALL_PROXY = "tool_call";
 
+const t3ToolCallProxyTargets = new WeakSet<AcpMcpToolCallIdentity>();
+
 function unwrapT3ToolCallProxy(
   identity: AcpMcpToolCallIdentity,
   rawInput: Record<string, unknown> | undefined,
@@ -1120,11 +1201,9 @@ function unwrapT3ToolCallProxy(
     return identity;
   }
   const delegatedInput = isRecord(innerRaw?.arguments) ? innerRaw.arguments : {};
-  return {
-    server: "t3-code",
-    tool: delegated,
-    input: delegatedInput,
-  };
+  const target = { server: "t3-code", tool: delegated, input: delegatedInput };
+  t3ToolCallProxyTargets.add(target);
+  return target;
 }
 
 /** ACP lacks typed MCP calls; recognize provider metadata and terminal fallback commands. */
@@ -1265,7 +1344,12 @@ export function extractMcpToolCallIdentity(
   ];
   for (const command of commands) {
     const identity = acpMcpFallbackCall(command);
-    if (identity !== undefined) return unwrapT3ToolCallProxy(identity, identity.input);
+    if (identity !== undefined) {
+      const unwrapped = unwrapT3ToolCallProxy(identity, identity.input);
+      // A shell line may run other commands beside the proxy call, so its approval keeps the whole line.
+      t3ToolCallProxyTargets.delete(unwrapped);
+      return unwrapped;
+    }
   }
   return undefined;
 }
@@ -1490,6 +1574,13 @@ const GENERIC_TOOL_SUMMARIES = new Set([
   TOOL_FALLBACK_SUMMARY,
 ]);
 
+const GENERATED_SUMMARY_KINDS: ReadonlyMap<string, ProviderApprovalPromptSummary> = new Map([
+  ["Ran command", "command"],
+  ["Changed files", "file_change"],
+  ["Read file", "file_read"],
+  ["Searched files", "file_search"],
+]);
+
 function dedupPermissionPathKey(path: string): string {
   return path.startsWith("file://") ? path.slice("file://".length) : path;
 }
@@ -1648,7 +1739,14 @@ export function parsePermissionRequest(
         ? sentTitle
         : toolCall.title
       : undefined;
-  const detail =
+  const mcpIdentity = toolCall === undefined ? undefined : extractMcpToolCallIdentity(toolCall);
+  // The proxy's own title names only `tool_call`; approve the T3 tool and arguments that will run.
+  const proxyTarget =
+    mcpIdentity !== undefined && t3ToolCallProxyTargets.has(mcpIdentity)
+      ? `${mcpIdentity.tool} ${JSON.stringify(mcpIdentity.input ?? {})}`
+      : undefined;
+  const named =
+    proxyTarget ??
     subjectCommand ??
     (toolCall?.command === undefined
       ? undefined
@@ -1658,12 +1756,20 @@ export function parsePermissionRequest(
     readDetail ??
     specificPresentationTitle ??
     sentTitle ??
-    toolCall?.detail ??
+    toolCall?.detail;
+  const detail =
+    named ??
     toolCall?.title ??
     (typeof params.sessionId === "string" ? `Session ${params.sessionId}` : undefined);
+  // The agent sent no title here, so the state title is the summary T3 Code made of the kind.
+  const detailSummary =
+    named === undefined && toolCall?.title !== undefined
+      ? GENERATED_SUMMARY_KINDS.get(toolCall.title)
+      : undefined;
   return {
     kind,
     ...(detail ? { detail } : {}),
+    ...(detailSummary ? { detailSummary } : {}),
     ...(toolCall ? { toolCall } : {}),
   };
 }

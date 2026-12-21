@@ -24,8 +24,10 @@ function imageEmbed(path: string): string {
 // An unclosed fence or raw HTML block swallows the rest of the reply. Only a root-level block
 // can swallow appended embeds; nested ones end with their container.
 function unclosedBlockEnd(text: string): string | undefined {
+  // Remark offsets skip a leading byte-order mark.
+  const markdown = text.replace(/^\uFEFF/, "");
   const last = parser.parse(text).children.at(-1);
-  const source = text.slice(last?.position?.start.offset, last?.position?.end.offset);
+  const source = markdown.slice(last?.position?.start.offset, last?.position?.end.offset);
   if (last?.type === "html") {
     const tag = /^ {0,3}<(script|pre|style|textarea)(?=[\s>]|$)/i.exec(source)?.[1];
     if (tag !== undefined) {
@@ -46,17 +48,25 @@ function unclosedBlockEnd(text: string): string | undefined {
   return closed ? undefined : fence;
 }
 
+// Hosts open `/a/./b` as `/a/b`; `..` may cross a symlink, so it stays. POSIX names keep
+// edge whitespace, and a leading `/.` stays so the key never reads as a `//` network path.
+function comparisonKey(path: string): string {
+  return /^\/(?!\/)/.test(path)
+    ? path.replace(/(?<=[^/])\/\.(?=\/)/g, "")
+    : normalizeProjectPathForComparison(path);
+}
+
 /** Appends an embed for each saved image the reply does not already show. */
 export function appendGeneratedImageEmbeds(text: string, savedPaths: Iterable<string>): string {
   const shown = new Set(
-    chatMarkdownImageSources(text).flatMap((source) => {
+    chatMarkdownImageSources(text, { overIndentedListItemsAsCode: true }).flatMap((source) => {
       const path = markdownDestinationHostPath(source);
-      return path === null ? [] : [normalizeProjectPathForComparison(path)];
+      return path === null ? [] : [comparisonKey(path)];
     }),
   );
   const missing = new Map<string, string>();
   for (const path of savedPaths) {
-    const key = normalizeProjectPathForComparison(path);
+    const key = comparisonKey(path);
     if (!shown.has(key) && !missing.has(key)) missing.set(key, path);
   }
   if (missing.size === 0) return text;

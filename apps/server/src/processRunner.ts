@@ -29,6 +29,8 @@ export interface ProcessRunInput {
   readonly shell?: boolean | undefined;
   readonly cwd?: string | undefined;
   readonly spawnCwd?: string | undefined;
+  /** POSIX children start in their own session and process group unless this is false. */
+  readonly detached?: boolean | undefined;
   readonly timeout?: Duration.Input | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly stdin?: string | undefined;
@@ -117,10 +119,14 @@ export class ProcessOutputLimitError extends Schema.TaggedError<ProcessOutputLim
 export class ProcessReadError extends Schema.TaggedError<ProcessReadError>()("ProcessReadError", {
   ...ProcessInvocationFields,
   stream: Schema.Literals(["stdout", "stderr", "exitCode"]),
+  // Deliberate Safe-values exception (DeviceBootError.diagnostics pattern): the tail surfaces host
+  // setup failures like dyld load errors in the UI. Capped and whitespace-normalized in `message`.
+  stderr: Schema.optional(Schema.String),
   cause: Schema.Defect(),
 }) {
   override get message(): string {
-    return `Failed to read ${this.stream} for process ${formatProcessInvocation(this)}`;
+    const detail = this.stderr?.replace(/\s+/g, " ").trim();
+    return `Failed to read ${this.stream} for process ${formatProcessInvocation(this)}${detail ? `: ${detail.slice(-800)}` : ""}`;
   }
 }
 
@@ -327,6 +333,7 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
           extendEnv,
         }
       : {}),
+    ...(input.detached !== undefined ? { detached: input.detached } : {}),
     forceKillAfter: FORCE_KILL_AFTER,
   } satisfies ChildProcess.CommandOptions;
   const spawn = spawner
@@ -413,6 +420,7 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
           cwd: input.cwd,
           spawnCwd: input.spawnCwd,
           stream: "exitCode",
+          stderr: stderr.text,
           cause,
         }),
     ),

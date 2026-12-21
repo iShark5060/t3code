@@ -29,9 +29,12 @@ import {
   disabledServiceTask,
   encodeServiceTask,
   parseServiceState,
+  renderSystemdServiceUnit,
   serviceTaskIsDisabled,
   serviceUnitBaseDirOf,
+  serviceUnitEnvironmentValueOf,
   serviceUnitLogPathOf,
+  serviceUnitProgramOf,
   SERVICE_ENV_FILE,
   SERVICE_LAUNCHER_LOCK_FILE,
   SERVICE_SERVING_LOCK_FILE,
@@ -53,8 +56,8 @@ const HANDOFF_DELAY_MS = 2_000;
 const UPDATE_REPLY_TIMEOUT_MS = 30_000;
 const UPDATE_SELECTION_BUDGET_MS = UPDATE_REPLY_TIMEOUT_MS - 5_000;
 /**
- * Migrations count toward it and can scale with the database: tens of GB on a cold page cache
- * take minutes. A missed window rolls back the database, so the next attempt pays the same cost.
+ * Restarts whenever the trial reports it is still migrating: migrations scale with the database,
+ * and a missed window rolls back the database, so the next attempt would pay the same cost.
  */
 const PREPARED_TIMEOUT_MS = 30 * 60_000;
 const TERMINATE_GRACE_MS = 5_000;
@@ -68,7 +71,11 @@ const LOCK_RETRY_MS = 500;
 const LOCK_ATTEMPTS = 240;
 // Match contracts' SERVER_EXIT_CODE_STATE_DIR_OWNED without depending on Effect.
 const STATE_DIR_OWNED_EXIT_CODE = 78;
-const STATE_DIR_OWNER_POLL_MS = 30_000;
+const STATE_DIR_OWNER_POLL_MS = 1_000;
+// A relaunching desktop app frees the home for a few seconds; leave it that gap.
+const STATE_DIR_FREE_PROBES = 30;
+const STATE_DIR_OWNED_MESSAGE =
+  "[service-launcher] Another T3 Code server owns this T3 home. This service starts again once it stops.\n";
 
 type TerminalStatus = "committed" | "rolled-back" | "failed";
 type ChildRole = "active" | "trial";
@@ -285,6 +292,26 @@ function repointServiceUnit(contents: string, version: string): string {
     return contents.replace(program, () => `${prefix}${version}${suffix}`);
   }
   return contents;
+}
+
+/**
+ * A systemd unit started at `version`, re-rendered from this runtime's template so directives
+ * a newer template dropped do not outlive the update. Other units are returned unchanged.
+ */
+function rerenderSystemdUnit(contents: string, version: string): string {
+  if (SERVICE_UNIT_PROGRAMS[0].exec(contents)?.[2] !== version) return contents;
+  if (!/^ExecStart=\S.* __service-launcher$/m.test(contents)) return contents;
+  const program = serviceUnitProgramOf(contents);
+  const baseDir = serviceUnitBaseDirOf(contents);
+  const logPath = serviceUnitLogPathOf(contents);
+  if (program === undefined || baseDir === undefined || logPath === undefined) return contents;
+  const installBinDir = serviceUnitEnvironmentValueOf(contents, "T3CODE_INSTALL_BIN_DIR");
+  return renderSystemdServiceUnit({
+    program: [program, "__service-launcher"],
+    baseDir,
+    logPath,
+    ...(installBinDir === undefined ? {} : { installBinDir }),
+  });
 }
 
 /**
@@ -1801,12 +1828,15 @@ export class Launcher {
       this.#enqueue(() => this.#handleExit(managed, code, signal)),
     );
 
-    if (role === "trial") {
-      this.#timer = setTimeout(
-        () => this.#enqueue(() => this.#handlePreparedTimeout(managed)),
-        PREPARED_TIMEOUT_MS,
-      );
-    }
+    if (role === "trial") this.#armPreparedTimeout(managed);
+  }
+
+  #armPreparedTimeout(child: ManagedChild): void {
+    this.#clearTimer();
+    this.#timer = setTimeout(
+      () => this.#enqueue(() => this.#handlePreparedTimeout(child)),
+      PREPARED_TIMEOUT_MS,
+    );
   }
 
   async #handleMessage(
@@ -1817,6 +1847,17 @@ export class Launcher {
     if (this.#child !== child || this.#stopping) return;
     if (message.type === "request-update") {
       await this.#handleUpdateRequest(child, message, receivedAt);
+      return;
+    }
+    if (message.type === "migrating") {
+      const pending = this.#state.update;
+      if (
+        child.role === "trial" &&
+        pending?.status === "pending" &&
+        pending.id === message.updateId
+      ) {
+        this.#armPreparedTimeout(child);
+      }
       return;
     }
     await this.#handlePrepared(child, message.updateId);
@@ -1830,7 +1871,9 @@ export class Launcher {
     // Replies have no request id. A late rejection could reach a subsequent retry.
     const reject = async (reason: string) => {
       if (performance.now() - receivedAt < UPDATE_REPLY_TIMEOUT_MS) {
-        await sendMessage(child.process, { type: "update-rejected", reason });
+        await sendMessage(child.process, { type: "update-rejected", reason }).catch(
+          () => undefined,
+        );
       }
     };
     if (child.role !== "active") {
@@ -1890,7 +1933,9 @@ export class Launcher {
       await reject(error instanceof Error ? error.message : String(error));
       return;
     }
-    await sendMessage(child.process, { type: "update-accepted", updateId: pending.id });
+    await sendMessage(child.process, { type: "update-accepted", updateId: pending.id }).catch(
+      () => undefined,
+    );
     this.#timer = setTimeout(() => this.#enqueue(() => this.#beginTrial(child)), HANDOFF_DELAY_MS);
   }
 
@@ -1938,7 +1983,9 @@ export class Launcher {
     // The commit is already durable, so answer before the cleanup: the trial waits only
     // 30 seconds for this reply, and dropping the backup can take longer than that.
     try {
-      await sendMessage(child.process, { type: "committed", updateId: committed.id });
+      await sendMessage(child.process, { type: "committed", updateId: committed.id }).catch(
+        () => undefined,
+      );
     } finally {
       await this.#discardDatabaseBackup(committed.id).catch(() => undefined);
       await this.#repointServiceUnit(committed.targetVersion);
@@ -1973,7 +2020,8 @@ export class Launcher {
         }
         const launchAgent = launcherCopyServiceUnit(contents, version);
         if (launchAgent !== undefined) await refreshServiceLauncher(this.#baseDir, version);
-        const repointed = launchAgent ?? repointServiceUnit(contents, version);
+        const repointed =
+          launchAgent ?? rerenderSystemdUnit(repointServiceUnit(contents, version), version);
         if (repointed !== contents) {
           await replaceFileDurably(
             unit.path,
@@ -2063,9 +2111,7 @@ export class Launcher {
       }
     }
     this.#releaseServing();
-    this.#log(
-      "[service-launcher] Another T3 Code server owns this T3 home. This service starts again once it stops.\n",
-    );
+    this.#log(STATE_DIR_OWNED_MESSAGE);
     this.#stateDirFreeProbes = 0;
     // The interval also keeps Node alive: signal listeners alone do not.
     this.#timer = setInterval(
@@ -2083,12 +2129,25 @@ export class Launcher {
     const owned = await stateDirOwned(this.#baseDir);
     // A stop during the probe clears the timer.
     if (this.#timer === undefined) return;
-    // A relaunching desktop app frees the home for a few seconds; leave it that gap.
-    this.#stateDirFreeProbes = owned ? 0 : this.#stateDirFreeProbes + 1;
-    if (this.#stateDirFreeProbes < 2) return;
-    this.#clearTimer();
+    if (owned) {
+      if (this.#stateDirFreeProbes > 0) {
+        this.#releaseServing();
+        this.#log(STATE_DIR_OWNED_MESSAGE);
+      }
+      this.#stateDirFreeProbes = 0;
+      return;
+    }
+    // Claim the home at once so a reconnecting SSH launch waits for this server instead of
+    // starting its own in the gap.
     await this.#claimServing();
-    this.#log("[service-launcher] The T3 home is free again. Starting the server.\n");
+    if (this.#timer === undefined) return;
+    if (this.#stateDirFreeProbes++ === 0) {
+      this.#log(
+        "[service-launcher] The T3 home is free again. Starting the server once it stays free.\n",
+      );
+    }
+    if (this.#stateDirFreeProbes < STATE_DIR_FREE_PROBES) return;
+    this.#clearTimer();
     const update = this.#state.update;
     if (update?.status === "pending") await this.#startTrial(update);
     else await this.#startChild(this.#state.activeVersion, "active", update);

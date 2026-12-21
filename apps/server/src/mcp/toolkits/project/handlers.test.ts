@@ -32,6 +32,7 @@ import * as Project from "../../../project/ProjectService.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as ProviderRegistryMock from "../../../provider/testUtils/providerRegistryMock.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import * as TaskFolders from "../../../workspace/TaskFolders.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { idleThreadProjection, liveThreadShell } from "../../McpToolAccess.testkit.ts";
@@ -53,6 +54,7 @@ const clientLaunchHarness = (input: {
   readonly defaultAutoPull?: boolean;
   readonly launched: Array<ThreadLaunch.ThreadLaunchInput>;
   readonly workspaceRoot?: string;
+  readonly trackedFolders?: ReadonlyArray<{ readonly path: string; readonly name: string }>;
   readonly checkWorktreeBase?: ThreadLaunch.ThreadLaunchService["Service"]["checkWorktreeBase"];
   readonly hostedAppUrl?: string;
   /** The orchestrator refuses the new thread's mode, as under a managed ceiling. */
@@ -118,6 +120,7 @@ const clientLaunchHarness = (input: {
           projectId,
           title: "client-target",
           workspaceRoot,
+          ...(input.trackedFolders === undefined ? {} : { trackedFolders: input.trackedFolders }),
           defaultModelSelection: projectDefaultModel,
           scripts: [],
           createdAt: "2026-01-01T00:00:00.000Z",
@@ -739,7 +742,7 @@ it.effect("a launch binds only an existing checkout that is one of the project's
       yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-worktree-" }),
     );
     const repo = path.join(root, "repo");
-    const worktree = path.join(root, "feature");
+    const worktree = path.join(root, "feature\u00a0");
     const outside = path.join(root, "outside");
     const alias = path.join(root, "alias");
     yield* fileSystem.makeDirectory(repo);
@@ -815,6 +818,111 @@ it.effect("a launch binds only an existing checkout that is one of the project's
     yield* fileSystem.remove(worktree, { recursive: true });
     yield* fileSystem.makeDirectory(worktree);
     expect((yield* launchInto(worktree)).at(-1)?.result).toMatchObject({
+      code: "invalid_request",
+    });
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a launch binds a worktree when the project path's case differs from Git's", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fileSystem.realPath(
+      yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-case-" }),
+    );
+    const repo = path.join(root, "Repo");
+    const worktree = path.join(root, "feature");
+    yield* fileSystem.makeDirectory(repo);
+    const differentCase = path.join(root, "repo");
+    if (!(yield* fileSystem.exists(differentCase))) return;
+
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const { projectId, built, call } = yield* clientLaunchHarness({
+      runtimeModeCeiling: "auto",
+      launched,
+      workspaceRoot: differentCase,
+      linked: true,
+    });
+    const git = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provideContext(built));
+    for (const args of [
+      ["init", "-b", "main"],
+      ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init"],
+      ["worktree", "add", "-b", "feature", worktree],
+    ]) {
+      yield* git.execute({ operation: "test.setupRepo", cwd: repo, args });
+    }
+    const result = yield* call("t3_thread_launch", {
+      title: "Fix",
+      projectId,
+      workspaceStrategy: { type: "existing_worktree", worktreePath: worktree },
+    });
+    expect(result.at(-1)?.result).toMatchObject({ projectId });
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a launch binds a task folder of a project whose folder is not a repository", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fileSystem.realPath(
+      yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-task-folder-" }),
+    );
+    const projectRoot = path.join(root, "project");
+    const repositories = ["api", "web"].map((name) => ({
+      name,
+      path: path.join(projectRoot, name),
+    }));
+    for (const repository of repositories)
+      yield* fileSystem.makeDirectory(repository.path, { recursive: true });
+
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const { projectId, built, call } = yield* clientLaunchHarness({
+      runtimeModeCeiling: "auto",
+      launched,
+      workspaceRoot: projectRoot,
+      trackedFolders: repositories,
+    });
+    const git = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provideContext(built));
+    for (const repository of repositories) {
+      for (const args of [
+        ["init", "-b", "main"],
+        ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init"],
+      ]) {
+        yield* git.execute({ operation: "test.setupRepo", cwd: repository.path, args });
+      }
+    }
+    // The task folder an earlier worktree thread of this project got.
+    const taskFolders = yield* TaskFolders.TaskFolders.pipe(Effect.provideContext(built));
+    const plan = yield* taskFolders.plan({ projectId });
+    const { taskFolder } = yield* taskFolders.create({
+      plan: plan!,
+      branch: "task",
+      projectStart: { refName: "main", baseRefName: "main" },
+      startFromOrigin: false,
+      projectCommands: "permitted",
+    });
+    expect(taskFolder.repositories).toHaveLength(2);
+
+    const launchInto = (worktreePath: string) =>
+      call("t3_thread_launch", {
+        title: "Continue",
+        projectId,
+        workspaceStrategy: { type: "existing_worktree", worktreePath },
+      });
+    const repositoryWorktree = taskFolder.repositories[0]!.worktreePath;
+    expect((yield* launchInto(taskFolder.projectPath)).at(-1)?.result).toMatchObject({
+      projectId,
+    });
+    expect((yield* launchInto(repositoryWorktree)).at(-1)?.result).toMatchObject({ projectId });
+    expect(launched.map((launch) => launch.workspaceStrategy)).toEqual([
+      { type: "existing_worktree", worktreePath: taskFolder.projectPath },
+      { type: "existing_worktree", worktreePath: repositoryWorktree },
+    ]);
+
+    // The task folder's record alone does not vouch for a checkout Git no longer lists.
+    yield* fileSystem.remove(repositoryWorktree, { recursive: true });
+    yield* fileSystem.makeDirectory(repositoryWorktree);
+    expect((yield* launchInto(repositoryWorktree)).at(-1)?.result).toMatchObject({
       code: "invalid_request",
     });
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -1040,6 +1148,47 @@ it.effect("a client launches with the fallback for an exhausted default", () =>
       });
       expect(launched[0]?.modelSelection).toEqual(fallbackModel);
     }),
+  ),
+);
+
+it.effect("creating a project in a worktree of a registered project points to a launch", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-create-worktree-" }),
+      );
+      const repo = path.join(root, "app");
+      const worktree = path.join(root, "app-feature");
+      yield* fileSystem.makeDirectory(repo);
+      const { projectId, built, call } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched: [],
+        workspaceRoot: repo,
+      });
+      const git = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provideContext(built));
+      for (const args of [
+        ["init", "-b", "main"],
+        ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init"],
+        ["worktree", "add", "-b", "feature", worktree],
+      ]) {
+        yield* git.execute({ operation: "test.setupRepo", cwd: repo, args });
+      }
+
+      const refused = yield* call("t3_project_create", {
+        title: "app-feature",
+        workspaceRoot: worktree,
+      });
+
+      expect(refused.at(-1)?.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("t3_thread_launch"),
+      });
+      expect(refused.at(-1)?.result).toMatchObject({
+        message: expect.stringContaining(projectId),
+      });
+    }).pipe(Effect.provide(NodeServices.layer)),
   ),
 );
 

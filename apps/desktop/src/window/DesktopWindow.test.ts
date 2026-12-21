@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
@@ -51,6 +52,7 @@ import * as DesktopWindow from "./DesktopWindow.ts";
 import { QUIT_HOLD_DURATION_MS } from "./QuitHold.ts";
 import {
   PASSKEY_BRIDGE_ARGUMENT,
+  PASSKEY_GATE_ARGUMENT,
   PRIMARY_PASTE_DISABLED_ARGUMENT,
 } from "../preview/GuestProtocol.ts";
 import * as PreviewManager from "../preview/Manager.ts";
@@ -100,7 +102,16 @@ function makeFakeBrowserWindow() {
       goForward: vi.fn(),
     },
     on: vi.fn((eventName: string, listener: (...args: readonly unknown[]) => void) => {
-      webContentsListeners.set(eventName, listener);
+      const previous = webContentsListeners.get(eventName);
+      webContentsListeners.set(
+        eventName,
+        previous === undefined
+          ? listener
+          : (...args: readonly unknown[]) => {
+              previous(...args);
+              listener(...args);
+            },
+      );
     }),
     once: vi.fn<(eventName: string, listener: (...args: readonly unknown[]) => void) => void>(),
     openDevTools: vi.fn(),
@@ -260,6 +271,7 @@ function layerTest(input: {
   }>;
   readonly primaryPasteEnabled?: boolean;
   readonly previewPasskeyBridgeEnabled?: boolean;
+  readonly previewPasskeyGateEnabled?: boolean;
 }) {
   let desktopSettings = input.desktopSettings ?? DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS;
   const layerDesktopAppSettings = Layer.succeed(DesktopAppSettings.DesktopAppSettings, {
@@ -371,6 +383,7 @@ function layerTest(input: {
         }),
         Layer.mock(PreviewPasskeys.PreviewPasskeys)({
           bridgeEnabled: input.previewPasskeyBridgeEnabled ?? false,
+          gateEnabled: input.previewPasskeyGateEnabled ?? false,
           installSessionHandlers: () => {},
           attachGuest: () => () => {},
         }),
@@ -531,6 +544,7 @@ describe("DesktopWindow", () => {
   it.effect("leaves Cmd+W to the renderer and blocks repeated presses", () =>
     Effect.gen(function* () {
       const fakeWindow = makeFakeBrowserWindow();
+      const popout = makeFakeBrowserWindow();
       const createCount = yield* Ref.make(0);
       const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
       const layer = layerTest({
@@ -543,39 +557,47 @@ describe("DesktopWindow", () => {
         const desktopWindow = yield* DesktopWindow.DesktopWindow;
         yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
 
-        const beforeInput = fakeWindow.webContentsListeners.get("before-input-event");
-        if (!beforeInput) {
-          return yield* Effect.die("before-input-event listener was not registered");
+        const didCreateWindow = fakeWindow.webContentsListeners.get("did-create-window");
+        if (!didCreateWindow) {
+          return yield* Effect.die("did-create-window listener was not registered");
         }
+        didCreateWindow(popout.window, { frameName: "t3-thread-popout:1" });
 
-        let prevented = false;
-        const event = { preventDefault: () => (prevented = true) };
-        const input = {
-          type: "keyDown",
-          isAutoRepeat: true,
-          key: "W",
-          meta: true,
-          control: false,
-          alt: false,
-          shift: false,
-        };
-        beforeInput(event, input);
-        assert.isTrue(prevented);
+        for (const target of [fakeWindow, popout]) {
+          const beforeInput = target.webContentsListeners.get("before-input-event");
+          if (!beforeInput) {
+            return yield* Effect.die("before-input-event listener was not registered");
+          }
 
-        prevented = false;
-        beforeInput(event, { ...input, isAutoRepeat: false });
-        assert.isFalse(prevented);
+          let prevented = false;
+          const event = { preventDefault: () => (prevented = true) };
+          const input = {
+            type: "keyDown",
+            isAutoRepeat: true,
+            key: "W",
+            meta: true,
+            control: false,
+            alt: false,
+            shift: false,
+          };
+          beforeInput(event, input);
+          assert.isTrue(prevented);
 
-        prevented = false;
-        beforeInput(event, { ...input, meta: false });
-        assert.isFalse(prevented);
+          prevented = false;
+          beforeInput(event, { ...input, isAutoRepeat: false });
+          assert.isFalse(prevented);
 
-        assert.deepEqual(
-          fakeWindow.setIgnoreMenuShortcuts.mock.calls.map(([ignore]) => ignore),
-          [true, true, false],
-        );
-        beforeInput(event, { ...input, key: "r", isAutoRepeat: false });
-        assert.isFalse(fakeWindow.setIgnoreMenuShortcuts.mock.lastCall?.[0]);
+          prevented = false;
+          beforeInput(event, { ...input, meta: false });
+          assert.isFalse(prevented);
+
+          assert.deepEqual(
+            target.setIgnoreMenuShortcuts.mock.calls.map(([ignore]) => ignore),
+            [true, true, false],
+          );
+          beforeInput(event, { ...input, key: "r", isAutoRepeat: false });
+          assert.isFalse(target.setIgnoreMenuShortcuts.mock.lastCall?.[0]);
+        }
       }).pipe(Effect.provide(layer));
     }),
   );
@@ -814,9 +836,11 @@ describe("DesktopWindow", () => {
       primaryPasteEnabled: false,
       expected: [PASSKEY_BRIDGE_ARGUMENT, PRIMARY_PASTE_DISABLED_ARGUMENT],
     },
+    { primaryPasteEnabled: true, expected: [PASSKEY_BRIDGE_ARGUMENT] },
+    { primaryPasteEnabled: true, passkeyGate: true, expected: [PASSKEY_GATE_ARGUMENT] },
   ])(
     "isolates preview guests and passes them the primary-paste setting (enabled: $primaryPasteEnabled)",
-    ({ primaryPasteEnabled, expected }) =>
+    ({ primaryPasteEnabled, passkeyGate = false, expected }) =>
       Effect.gen(function* () {
         const fakeWindow = makeFakeBrowserWindow();
         const layer = layerTest({
@@ -824,7 +848,8 @@ describe("DesktopWindow", () => {
           createCount: yield* Ref.make(0),
           mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
           primaryPasteEnabled,
-          previewPasskeyBridgeEnabled: true,
+          previewPasskeyBridgeEnabled: !passkeyGate,
+          previewPasskeyGateEnabled: passkeyGate,
         });
 
         yield* Effect.gen(function* () {
@@ -976,6 +1001,117 @@ describe("DesktopWindow", () => {
     }),
   );
 
+  it.effect(
+    "omits the context menu on non-editable empty surfaces while keeping link, editable, and browser menus",
+    () =>
+      Effect.gen(function* () {
+        const main = makeFakeBrowserWindow();
+        const guest = makeFakeBrowserWindow();
+        const createCount = yield* Ref.make(0);
+        const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+        const menus = yield* Queue.unbounded<ElectronMenu.ElectronMenuTemplateInput>();
+
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+
+          const mainContextMenu = main.webContentsListeners.get("context-menu");
+          if (!mainContextMenu) {
+            return yield* Effect.die("context-menu listener was not registered");
+          }
+
+          const attach = main.webContentsListeners.get("did-attach-webview");
+          if (!attach) return yield* Effect.die("did-attach-webview listener was not registered");
+          attach({}, guest.window.webContents);
+          const guestContextMenu = guest.webContentsListeners.get("context-menu");
+          if (!guestContextMenu) {
+            return yield* Effect.die("guest context-menu listener was not registered");
+          }
+
+          // Non-editable empty surface (only Select All enabled): no menu should open.
+          mainContextMenu(
+            { preventDefault: vi.fn() },
+            {
+              isEditable: false,
+              selectionText: "",
+              misspelledWord: "",
+              dictionarySuggestions: [],
+              linkURL: "",
+              mediaType: "none",
+              editFlags: { canCut: false, canCopy: false, canPaste: false, canSelectAll: true },
+            },
+          );
+          assert.equal(yield* Queue.size(menus), 0);
+
+          // Non-editable link omits the trailing separator and disabled edit items.
+          mainContextMenu(
+            { preventDefault: vi.fn() },
+            {
+              isEditable: false,
+              selectionText: "",
+              misspelledWord: "",
+              dictionarySuggestions: [],
+              linkURL: "mailto:restaurant%40example.com?subject=Hi",
+              mediaType: "none",
+              editFlags: { canCut: false, canCopy: false, canPaste: false, canSelectAll: true },
+            },
+          );
+          const linkMenu = yield* Queue.take(menus);
+          assert.deepEqual(
+            linkMenu.template.map((item) => item.label ?? item.role ?? item.type),
+            ["Copy Email Address"],
+          );
+
+          // Editable field with empty clipboard still opens the edit menu.
+          mainContextMenu(
+            { preventDefault: vi.fn() },
+            {
+              isEditable: true,
+              selectionText: "",
+              misspelledWord: "",
+              dictionarySuggestions: [],
+              linkURL: "",
+              mediaType: "none",
+              editFlags: { canCut: false, canCopy: false, canPaste: false, canSelectAll: true },
+            },
+          );
+          const editableMenu = yield* Queue.take(menus);
+          assert.deepEqual(
+            editableMenu.template.map((item) => item.role),
+            ["cut", "copy", "paste", "selectAll"],
+          );
+
+          // Embedded browser webviews still offer Reload and edit items on empty space.
+          guestContextMenu(
+            { preventDefault: vi.fn() },
+            {
+              isEditable: false,
+              selectionText: "",
+              misspelledWord: "",
+              dictionarySuggestions: [],
+              linkURL: "",
+              mediaType: "none",
+              editFlags: { canCut: false, canCopy: false, canPaste: false, canSelectAll: true },
+            },
+          );
+          const guestMenu = yield* Queue.take(menus);
+          assert.equal(guestMenu.template[0]?.label, "Reload");
+          assert.deepEqual(
+            guestMenu.template.filter((item) => item.role).map((item) => item.role),
+            ["cut", "copy", "paste", "selectAll"],
+          );
+        }).pipe(
+          Effect.provide(
+            layerTest({
+              window: main.window,
+              createCount,
+              mainWindow,
+              onPopupTemplate: (menu) => Queue.offer(menus, menu).pipe(Effect.asVoid),
+            }),
+          ),
+        );
+      }),
+  );
   it.effect("delivers capture completion and late errors without taking focus back", () =>
     Effect.gen(function* () {
       const operations: Array<string> = [];
@@ -1101,6 +1237,65 @@ describe("DesktopWindow", () => {
         assert.deepEqual(fakeWindow.setOpacity.mock.calls, [[0]]);
         assert.deepEqual(popout.setOpacity.mock.calls, [[0]]);
       }).pipe(Effect.provide(layer), Effect.ensuring(Effect.sync(() => vi.useRealTimers())));
+    }),
+  );
+
+  it.effect("handles the quit shortcut only from a focused Browser page", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const layer = layerTest({
+        window: fakeWindow.window,
+        createCount: yield* Ref.make(0),
+        mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+      });
+
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+
+        const didAttachWebview = fakeWindow.webContentsListeners.get("did-attach-webview");
+        if (!didAttachWebview) {
+          return yield* Effect.die("did-attach-webview listener was not registered");
+        }
+        const guestListeners = new Map<string, (...args: readonly unknown[]) => void>();
+        let focused = false;
+        const guest = {
+          focusedFrame: {},
+          isFocused: () => focused,
+          on: (eventName: string, listener: (...args: readonly unknown[]) => void) => {
+            guestListeners.set(eventName, listener);
+          },
+        };
+        didAttachWebview({}, guest);
+        const guestBeforeInput = guestListeners.get("before-input-event");
+        if (!guestBeforeInput) {
+          return yield* Effect.die("guest before-input-event listener was not registered");
+        }
+
+        const keyDown = {
+          type: "keyDown",
+          key: "q",
+          code: "KeyQ",
+          meta: true,
+          control: false,
+          alt: false,
+          shift: false,
+          isAutoRepeat: false,
+        };
+        const unfocusedEvent = { preventDefault: vi.fn() };
+        guestBeforeInput(unfocusedEvent, keyDown);
+        assert.equal(unfocusedEvent.preventDefault.mock.calls.length, 0);
+
+        focused = true;
+        const focusedEvent = { preventDefault: vi.fn() };
+        guestBeforeInput(focusedEvent, keyDown);
+        assert.equal(focusedEvent.preventDefault.mock.calls.length, 1);
+        yield* Effect.promise(() => Promise.resolve());
+        yield* Effect.promise(() => Promise.resolve());
+        assert.deepEqual(fakeWindow.send.mock.calls, [
+          [QUIT_SHORTCUT_CHANNEL, { state: "down", mode: "hold" }],
+        ]);
+      }).pipe(Effect.provide(layer));
     }),
   );
 });

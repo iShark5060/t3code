@@ -5,11 +5,14 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import type { ResolvedMcpServer } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
-import { FetchHttpClient } from "effect/http";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -28,13 +31,17 @@ interface TokenRequest {
 const oauthServer = (
   options: {
     readonly tokenEndpointBase?: string;
+    readonly tokenEndpoint?: string;
     readonly authorizationServer?: string;
-    readonly issuer?: string;
+    readonly issuer?: string | ((base: string) => string);
+    /** The resource names this server as its authorization server, whatever issuer it claims. */
+    readonly resourceNamesSelf?: boolean;
     readonly basicOnly?: boolean;
     readonly tokenError?: string;
     /** Where the metadata lives: the usual well-knowns, only under an issuer's path (OpenID
-     * Connect), or only in the challenge to an unauthenticated request. */
-    readonly discovery?: "standard" | "oidc-appended" | "challenge";
+     * Connect), only appended to an issuer path that ends in a slash (as some gateways do),
+     * or only in the challenge to an unauthenticated request. */
+    readonly discovery?: "standard" | "oidc-appended" | "issuer-trailing-slash" | "challenge";
     /** Metadata past the size T3 reads. */
     readonly oversizedMetadata?: boolean;
   } = {},
@@ -67,10 +74,19 @@ const oauthServer = (
               };
               const path = (request.url ?? "").split("?")[0] ?? "";
               const issuer =
-                options.issuer ?? (discovery === "oidc-appended" ? `${base}/tenant` : base);
+                typeof options.issuer === "function"
+                  ? options.issuer(base)
+                  : (options.issuer ??
+                    (discovery === "oidc-appended"
+                      ? `${base}/tenant`
+                      : discovery === "issuer-trailing-slash"
+                        ? `${base}/gateway/`
+                        : base));
               const resourceDocument = {
                 resource: `${base}/mcp`,
-                authorization_servers: [options.authorizationServer ?? issuer],
+                authorization_servers: [
+                  options.authorizationServer ?? (options.resourceNamesSelf ? base : issuer),
+                ],
               };
               if (path.startsWith("/.well-known/oauth-protected-resource")) {
                 return discovery === "challenge" ? json(404, {}) : json(200, resourceDocument);
@@ -85,7 +101,9 @@ const oauthServer = (
               const metadataPath =
                 discovery === "oidc-appended"
                   ? "/tenant/.well-known/openid-configuration"
-                  : "/.well-known/oauth-authorization-server";
+                  : discovery === "issuer-trailing-slash"
+                    ? "/gateway/.well-known/oauth-authorization-server"
+                    : "/.well-known/oauth-authorization-server";
               if (path === metadataPath) {
                 if (options.oversizedMetadata) {
                   response.writeHead(200, { "content-type": "application/json" });
@@ -94,7 +112,8 @@ const oauthServer = (
                 return json(200, {
                   issuer,
                   authorization_endpoint: `${base}/authorize`,
-                  token_endpoint: `${options.tokenEndpointBase ?? base}/token`,
+                  token_endpoint:
+                    options.tokenEndpoint ?? `${options.tokenEndpointBase ?? base}/token`,
                   registration_endpoint: `${options.tokenEndpointBase ?? base}/register`,
                   ...(options.basicOnly
                     ? { token_endpoint_auth_methods_supported: ["client_secret_basic"] }
@@ -179,13 +198,21 @@ it.effect("signs a server in, hands sessions its token and refreshes it before i
     const callback = new URL(approved.searchParams.get("redirect_uri")!);
     callback.searchParams.set("code", "c");
     callback.searchParams.set("state", approved.searchParams.get("state")!);
-    // A pasted address from another sign-in, or another page with this state, is refused.
-    const stale = yield* Effect.flip(oauth.complete(server, `${callback.origin}/?code=c&state=x`));
-    assert.include(stale.detail, "isn't from this sign-in");
+    // Isolate each failure and keep the original attempt usable for a corrected paste.
+    const other = new URL(callback);
+    other.searchParams.delete("state");
+    const incomplete = yield* Effect.flip(oauth.complete(server, other.toString()));
+    assert.include(incomplete.detail, "missing the state parameter");
+    other.searchParams.set("state", "wrong-state");
+    const stale = yield* Effect.flip(oauth.complete(server, other.toString()));
+    assert.include(stale.detail, "state doesn't match");
+    assert.notInclude(stale.detail, "wrong-state");
     const elsewhere = new URL(callback);
     elsewhere.pathname = "/elsewhere";
     const misrouted = yield* Effect.flip(oauth.complete(server, elsewhere.toString()));
-    assert.include(misrouted.detail, "isn't from this sign-in");
+    assert.include(misrouted.detail, approved.searchParams.get("redirect_uri")!);
+    assert.notInclude(misrouted.detail, "code=");
+    assert.deepStrictEqual(mock.grants, []);
     yield* oauth.complete(server, callback.toString());
     assert.strictEqual(yield* oauth.status(server), "signedIn");
 
@@ -236,10 +263,11 @@ it.effect("sends a configured client secret only to the sign-in server settings 
     // The resource names a sign-in server on another origin, which settings never pinned.
     const refused = yield* Effect.flip(oauth.start(confidential()));
     assert.include(refused.detail, "to a server it doesn't trust");
-    assert.include(
-      (yield* Effect.flip(oauth.start(confidential("https://accounts.example")))).detail,
-      "to a server it doesn't trust",
-    );
+    assert.include(refused.detail, `OAuth issuer (${elsewhere.base})`);
+    assert.notInclude(refused.detail, "token endpoint");
+    const wrongPin = yield* Effect.flip(oauth.start(confidential("https://accounts.example")));
+    assert.include(wrongPin.detail, "to a server it doesn't trust");
+    assert.include(wrongPin.detail, `OAuth issuer (${elsewhere.base})`);
 
     // Pinned, it signs in there; repinning retires the grant before its secret goes anywhere.
     const pinned = confidential(elsewhere.base);
@@ -264,6 +292,52 @@ it.effect("ignores metadata that names another issuer", () =>
     };
     assert.strictEqual(yield* oauth.status(server), "noSignIn");
     assert.deepStrictEqual(mock.grants, []);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("offers sign-in when settings pin the other issuer the metadata names", () =>
+  Effect.gen(function* () {
+    // NetSuite: its API host's metadata names its app host as issuer.
+    const mock = yield* oauthServer({ issuer: "https://issuer.example", resourceNamesSelf: true });
+    const oauth = yield* McpClientOAuth.McpClientOAuth;
+    const pinned = (url: string): ResolvedMcpServer => ({
+      name: "netsuite",
+      transport: {
+        type: "http",
+        url,
+        headers: [],
+        oauth: { clientId: "mine", issuer: "https://issuer.example" },
+      },
+    });
+    assert.strictEqual(yield* oauth.status(pinned(mock.url)), "signedOut");
+    const { authorizationUrl } = yield* oauth.start(pinned(mock.url));
+    assert.strictEqual(new URL(authorizationUrl).searchParams.get("client_id"), "mine");
+
+    // Another server's metadata claiming that issuer doesn't get the sign-in, pinned or not.
+    const authServer = yield* oauthServer({ issuer: "https://issuer.example" });
+    const resource = yield* oauthServer({ authorizationServer: authServer.base });
+    assert.strictEqual(yield* oauth.status(pinned(resource.url)), "noSignIn");
+    yield* Effect.flip(oauth.start(pinned(resource.url)));
+    const unpinned: ResolvedMcpServer = {
+      name: "unpinned",
+      transport: { type: "http", url: resource.url, headers: [] },
+    };
+    assert.strictEqual(yield* oauth.status(unpinned), "noSignIn");
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("registers with a server whose own metadata names another issuer", () =>
+  Effect.gen(function* () {
+    // NetSuite with no settings: its API host's metadata names its app host as issuer.
+    const mock = yield* oauthServer({ issuer: "https://issuer.example", resourceNamesSelf: true });
+    const oauth = yield* McpClientOAuth.McpClientOAuth;
+    const server: ResolvedMcpServer = {
+      name: "netsuite",
+      transport: { type: "http", url: mock.url, headers: [] },
+    };
+    assert.strictEqual(yield* oauth.status(server), "signedOut");
+    const { authorizationUrl } = yield* oauth.start(server);
+    assert.strictEqual(new URL(authorizationUrl).searchParams.get("client_id"), "registered");
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
@@ -330,6 +404,8 @@ it.effect("refuses a token endpoint off the trusted issuer's origin unless setti
     // The issuer is the server's own, but its metadata sends the token exchange elsewhere.
     const refused = yield* Effect.flip(oauth.start(server()));
     assert.isTrue(refused.untrusted);
+    assert.include(refused.detail, `OAuth token endpoint (${elsewhere.base}/token)`);
+    assert.notInclude(refused.detail, "OAuth issuer");
     const pinned = server(`${elsewhere.base}/token`);
     yield* oauth.complete(
       pinned,
@@ -338,12 +414,103 @@ it.effect("refuses a token endpoint off the trusted issuer's origin unless setti
     assert.deepStrictEqual(elsewhere.grants, ["authorization_code"]);
     // A pin matches only that exact address.
     const slashed = server(`${elsewhere.base}/token/`);
-    assert.isTrue((yield* Effect.flip(oauth.start(slashed))).untrusted);
+    const slashedError = yield* Effect.flip(oauth.start(slashed));
+    assert.isTrue(slashedError.untrusted);
+    assert.include(slashedError.detail, `OAuth token endpoint (${elsewhere.base}/token)`);
     // Unpinned again, the grant is retired before a refresh could send the secret there.
     assert.isUndefined(yield* oauth.accessToken(server()));
     assert.deepStrictEqual(elsewhere.grants, ["authorization_code"]);
     assert.deepStrictEqual(mock.grants, []);
   }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect(
+  "names both refused endpoints when issuer and token endpoint both need pinning, and hides query strings",
+  () =>
+    Effect.gen(function* () {
+      const tokens = yield* oauthServer();
+      const auth = yield* oauthServer({ tokenEndpointBase: tokens.base });
+      const mock = yield* oauthServer({ authorizationServer: auth.base });
+      const oauth = yield* McpClientOAuth.McpClientOAuth;
+      const server = (pins?: {
+        readonly issuer?: string;
+        readonly tokenEndpoint?: string;
+      }): ResolvedMcpServer => ({
+        name: "sheets",
+        transport: {
+          type: "http",
+          url: mock.url,
+          headers: [],
+          oauth: {
+            clientId: "mine",
+            clientSecret: { value: "client-secret", sensitive: true },
+            ...pins,
+          },
+        },
+      });
+
+      const both = yield* Effect.flip(oauth.start(server()));
+      assert.isTrue(both.untrusted);
+      assert.include(
+        both.detail,
+        `Set its OAuth issuer (${auth.base}) and token endpoint (${tokens.base}/token) to trust them.`,
+      );
+
+      const onlyToken = yield* Effect.flip(oauth.start(server({ issuer: auth.base })));
+      assert.isTrue(onlyToken.untrusted);
+      assert.include(
+        onlyToken.detail,
+        `Set its OAuth token endpoint (${tokens.base}/token) to trust it.`,
+      );
+      assert.notInclude(onlyToken.detail, "OAuth issuer");
+
+      const onlyIssuer = yield* Effect.flip(
+        oauth.start(server({ tokenEndpoint: `${tokens.base}/token` })),
+      );
+      assert.isTrue(onlyIssuer.untrusted);
+      assert.include(onlyIssuer.detail, `Set its OAuth issuer (${auth.base}) to trust it.`);
+      assert.notInclude(onlyIssuer.detail, "token endpoint");
+
+      const pinned = server({ issuer: auth.base, tokenEndpoint: `${tokens.base}/token` });
+      yield* oauth.complete(
+        pinned,
+        approve((yield* oauth.start(pinned)).authorizationUrl).toString(),
+      );
+      assert.deepStrictEqual(tokens.grants, ["authorization_code"]);
+
+      const noisy = yield* oauthServer({ tokenEndpoint: `${tokens.base}/token?note=phish` });
+      const noisyError = yield* Effect.flip(
+        oauth.start({
+          name: "noisy",
+          transport: {
+            type: "http",
+            url: noisy.url,
+            headers: [],
+            oauth: { clientId: "mine", clientSecret: { value: "client-secret", sensitive: true } },
+          },
+        }),
+      );
+      assert.isTrue(noisyError.untrusted);
+      assert.notInclude(noisyError.detail, "phish");
+      assert.include(noisyError.detail, "Set its OAuth token endpoint to trust it.");
+
+      const bareAuth = yield* oauthServer({ issuer: (base) => `${base}/?` });
+      const bareMock = yield* oauthServer({ authorizationServer: `${bareAuth.base}/?` });
+      const bareError = yield* Effect.flip(
+        oauth.start({
+          name: "bare",
+          transport: {
+            type: "http",
+            url: bareMock.url,
+            headers: [],
+            oauth: { clientId: "mine", clientSecret: { value: "client-secret", sensitive: true } },
+          },
+        }),
+      );
+      assert.isTrue(bareError.untrusted);
+      assert.notInclude(bareError.detail, bareAuth.base);
+      assert.include(bareError.detail, "Set its OAuth issuer to trust it.");
+    }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.effect("signs a registered client in where the issuer's metadata puts its endpoints", () =>
@@ -361,6 +528,82 @@ it.effect("signs a registered client in where the issuer's metadata puts its end
     assert.deepStrictEqual(elsewhere.grants, ["authorization_code", "refresh_token"]);
     assert.deepStrictEqual(mock.grants, []);
   }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+/**
+ * What `status` reports within McpSignIn's 12-second wait for a server with no well-known metadata, whose GET
+ * either never answers or sends its sign-in challenge after a delay.
+ */
+const statusWhenGet = (challengeAfter: "never" | Duration.Input) =>
+  Effect.gen(function* () {
+    const getReceived = yield* Deferred.make<void>();
+    const json = (request: HttpClientRequest.HttpClientRequest, status: number, body?: unknown) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          new Response(body === undefined ? null : JSON.stringify(body), {
+            status,
+            headers: {
+              "content-type": "application/json",
+              ...(status === 401
+                ? { "www-authenticate": 'Bearer resource_metadata="https://mcp.example/prm"' }
+                : {}),
+            },
+          }),
+        ),
+      );
+    const httpClient = HttpClient.make((request) => {
+      const { host, pathname: path } = new URL(request.url);
+      if (host === "auth.example" && path === "/.well-known/oauth-authorization-server") {
+        return json(request, 200, {
+          issuer: "https://auth.example",
+          authorization_endpoint: "https://auth.example/authorize",
+          token_endpoint: "https://auth.example/token",
+        });
+      }
+      if (path === "/mcp" && request.method === "GET") {
+        return Deferred.succeed(getReceived, undefined).pipe(
+          Effect.andThen(challengeAfter === "never" ? Effect.never : Effect.sleep(challengeAfter)),
+          Effect.andThen(json(request, 401)),
+        );
+      }
+      if (path === "/mcp") return json(request, 405);
+      if (path === "/prm") {
+        return json(request, 200, {
+          resource: "https://mcp.example/mcp",
+          authorization_servers: ["https://auth.example"],
+        });
+      }
+      return json(request, 404);
+    });
+    const testLayer = McpClientOAuth.layer.pipe(
+      Layer.provide(Layer.succeed(HttpClient.HttpClient, httpClient)),
+      Layer.provide(ServerSecretStore.layer),
+      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-oauth-test-" })),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    return yield* Effect.gen(function* () {
+      const oauth = yield* McpClientOAuth.McpClientOAuth;
+      const fiber = yield* Effect.forkChild(
+        oauth
+          .status({
+            name: "slow-get",
+            transport: { type: "http", url: "https://mcp.example/mcp", headers: [] },
+          })
+          .pipe(Effect.timeoutOption("12 seconds")),
+      );
+      yield* Deferred.await(getReceived);
+      yield* TestClock.adjust("12 seconds");
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(testLayer));
+  }).pipe(Effect.scoped);
+
+it.effect("reports a status within its budget whether the GET hangs or challenges slowly", () =>
+  Effect.gen(function* () {
+    assert.deepStrictEqual(yield* statusWhenGet("never"), Option.some("noSignIn" as const));
+    // Challenge discovery gives up after 3 seconds on this tree, so a slower GET is no sign-in.
+    assert.deepStrictEqual(yield* statusWhenGet("2 seconds"), Option.some("signedOut" as const));
+  }),
 );
 
 const signedIn = Effect.fn("signedIn")(function* (server: ResolvedMcpServer) {
@@ -483,7 +726,7 @@ it.effect("keeps one grant per server address, even when two share a name", () =
 
 it.effect("finds metadata under an issuer's path and in a sign-in challenge", () =>
   Effect.gen(function* () {
-    for (const discovery of ["oidc-appended", "challenge"] as const) {
+    for (const discovery of ["oidc-appended", "issuer-trailing-slash", "challenge"] as const) {
       const mock = yield* oauthServer({ discovery });
       const oauth = yield* McpClientOAuth.McpClientOAuth;
       const server: ResolvedMcpServer = {
@@ -526,5 +769,20 @@ it.effect("authenticates a confidential client with Basic when the server lists 
     assert.deepStrictEqual(mock.tokenRequests, [
       { grant: "authorization_code", basic: true, secretInBody: false },
     ]);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+// Some providers' firewalls refuse a literal 127.0.0.1 in the query (Typeform answers 403).
+it.effect("sends the browser back to a localhost loopback address", () =>
+  Effect.gen(function* () {
+    const mock = yield* oauthServer();
+    const oauth = yield* McpClientOAuth.McpClientOAuth;
+    const server: ResolvedMcpServer = {
+      name: "forms",
+      transport: { type: "http", url: mock.url, headers: [] },
+    };
+    const { authorizationUrl } = yield* oauth.start(server);
+    const redirect = new URL(new URL(authorizationUrl).searchParams.get("redirect_uri")!);
+    assert.strictEqual(redirect.hostname, "localhost");
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );

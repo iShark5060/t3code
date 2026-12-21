@@ -18,6 +18,8 @@ import type { PreviewableServer } from "./useDiscoveredLocalServers";
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(async (_tabId: string, _url: string): Promise<void> => undefined),
+  openExternal: vi.fn(async (_url: string): Promise<void> => undefined),
+  navUrl: "http://example.com/",
   rememberPreviewUrl: vi.fn(),
   readPreparedConnection: vi.fn(() => ({ httpBaseUrl: "http://172.25.85.75:3773" })),
   readEnvironmentScope: vi.fn((_environmentId?: unknown, _scope?: unknown) => true),
@@ -33,6 +35,7 @@ const mocks = vi.hoisted(() => ({
   idleServerTab: false,
   idleDesktopTab: false,
   idleDesktopOverlay: false,
+  authChallenge: false,
   loading: false,
   nativeServerTab: false,
   streamedServerTab: false,
@@ -123,6 +126,9 @@ vi.mock(import("~/previewStateStore"), async (original) => ({
         audioMuted: false,
         audible: false,
         controller: "none",
+        ...(mocks.authChallenge
+          ? { authChallenge: { id: "1", message: "http://127.0.0.1:18714 asks you to sign in." } }
+          : {}),
       },
     },
     recentlySeenUrls: [],
@@ -145,7 +151,7 @@ vi.mock(import("~/previewStateStore"), async (original) => ({
               threadId: "thread-1",
               tabId: "tab-1",
               runtime: mocks.nativeServerTab || mocks.streamedServerTab ? "server" : "desktop",
-              navStatus: { _tag: "Success", url: "http://example.com/", title: "Example" },
+              navStatus: { _tag: "Success", url: mocks.navUrl, title: "Example" },
               canGoBack: false,
               canGoForward: false,
               updatedAt: "2026-07-13T00:00:00.000Z",
@@ -153,6 +159,16 @@ vi.mock(import("~/previewStateStore"), async (original) => ({
           },
   })) as never,
 }));
+vi.mock(import("~/localApi"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    ensureLocalApi: () => {
+      const api = actual.ensureLocalApi();
+      return { ...api, shell: { ...api.shell, openExternal: mocks.openExternal } };
+    },
+  };
+});
 vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),
   useEnvironment: (() => ({ label: "WSL" })) as never,
@@ -235,9 +251,11 @@ function setup() {
   mocks.idleServerTab = false;
   mocks.idleDesktopTab = false;
   mocks.idleDesktopOverlay = false;
+  mocks.authChallenge = false;
   mocks.loading = false;
   mocks.nativeServerTab = false;
   mocks.streamedServerTab = false;
+  mocks.navUrl = "http://example.com/";
   mocks.serverEpoch = null;
   mocks.servers = [];
   mocks.recordingTabIds = new Set();
@@ -272,6 +290,19 @@ describe("PreviewView", () => {
       </ComposerHandleContext>,
     );
 
+  it("keeps a first page that waits on a sign-in on screen instead of the empty state", async () => {
+    setup();
+    mocks.idleDesktopTab = true;
+    mocks.idleDesktopOverlay = true;
+    {
+      await using _screen = await render(view());
+      await expect.element(page.getByText("No preview yet")).toBeVisible();
+    }
+    mocks.authChallenge = true;
+    await using _screen = await render(view());
+    await expect.element(page.getByText("No preview yet")).not.toBeInTheDocument();
+  });
+
   it.each([
     { kind: "screenshot", capture: "Capture screenshot", saved: "Screenshot saved" },
   ] as const)("stages a saved $kind in its chat from Attach to chat", async (capture) => {
@@ -302,5 +333,19 @@ describe("PreviewView", () => {
       .element(page.getByText("Open the chat this capture came from and try again."))
       .toBeVisible();
     expect(mocks.readArtifact).toHaveBeenCalledOnce();
+  });
+
+  it("opens a streamed server tab's localhost page at the environment's address", async () => {
+    setup();
+    mocks.streamedServerTab = true;
+    mocks.navUrl = "http://app.localhost:1355/";
+    await using _screen = await render(<ToastProvider timeout={0}>{view()}</ToastProvider>);
+    // The button stays hidden until the address bar is hovered.
+    const button = page.getByRole("button", { name: "Open in system browser" });
+    await expect.element(button).toBeInTheDocument();
+    (button.element() as HTMLButtonElement).click();
+    await vi.waitFor(() =>
+      expect(mocks.openExternal).toHaveBeenCalledWith("http://172.25.85.75:1355/"),
+    );
   });
 });

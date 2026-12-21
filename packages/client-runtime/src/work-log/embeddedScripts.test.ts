@@ -40,6 +40,18 @@ describe("embeddedScripts", () => {
     expect(scriptsOf(command)).toEqual([["python", pythonScript, pythonScript]]);
   });
 
+  it("maps an ANSI-C quoted Python script with an escaped newline", () => {
+    const command = String.raw`python3 -c $'print(1)\nprint(2)'`;
+    expect(embeddedScripts(command)).toEqual([
+      {
+        language: "python",
+        text: "print(1)\nprint(2)",
+        starts: [13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 28, 29, 30],
+        ends: [14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31],
+      },
+    ]);
+  });
+
   it.each([
     [`bash -euo pipefail -c 'echo hi'`, "shellscript", "echo hi"],
     [`python3 -c 'print(1)'`, "python", "print(1)"],
@@ -47,6 +59,12 @@ describe("embeddedScripts", () => {
     [`sqlite3 app.db "select * from users"`, "sql", "select * from users"],
     [`env FOO=1 sudo -u bob python3 -c 'print(1)'`, "python", "print(1)"],
     [`timeout 30 python3 -c 'print(1)'`, "python", "print(1)"],
+    [`exec -ca myname python3 -c 'print(1)'`, "python", "print(1)"],
+    [`exec -lca myname python3 -c 'print(1)'`, "python", "print(1)"],
+    [`node --diagnostic-dir /tmp -e 'console.log(42)'`, "javascript", "console.log(42)"],
+    [`node --openssl-config /dev/null -e 'console.log(42)'`, "javascript", "console.log(42)"],
+    [`node --report-dir /tmp -e 'console.log(42)'`, "javascript", "console.log(42)"],
+    [`node --report-directory /tmp -e 'console.log(42)'`, "javascript", "console.log(42)"],
     [`arch -arch x86_64 node -e 'console.log(1)'`, "javascript", "console.log(1)"],
     [`arch -d DEBUG -e FOO=1 -arm64 ruby -e 'puts 1'`, "ruby", "puts 1"],
     [`pwsh -NoP -exec bypass -c "Get-Date"`, "powershell", "Get-Date"],

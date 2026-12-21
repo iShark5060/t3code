@@ -16,7 +16,9 @@ const SNIPPET_LENGTH = 200;
 
 export type PullRequestWatchChange =
   | { readonly kind: "checks-failed"; readonly failed: ReadonlyArray<PullRequestCheck> }
+  | { readonly kind: "reported-checks-passed"; readonly missing: ReadonlyArray<string> }
   | { readonly kind: "checks-passed"; readonly count: number; readonly required: boolean }
+  | { readonly kind: "checks-skipped"; readonly count: number; readonly required: boolean }
   | {
       readonly kind: "checks-finished";
       readonly passed: number;
@@ -38,6 +40,15 @@ export interface PullRequestWatchReport {
 const isFailedCheck = (check: PullRequestCheck) =>
   check.status === "failure" || check.status === "cancelled";
 
+const isPassingCheck = (check: PullRequestCheck) =>
+  check.status !== "pending" && check.status !== "action-required" && !isFailedCheck(check);
+
+const isGraphiteStackStatus = (check: PullRequestCheck) =>
+  check.required === false &&
+  check.name === "Graphite / mergeability_check" &&
+  check.url?.startsWith("https://app.graphite.com/github/pr/") === true &&
+  (check.status === "pending" || check.status === "success");
+
 // A GitHub Actions job's URL extends its workflow run's URL; their names need not match.
 const workflowRunOf = (url: string | null) => url?.match(/^.*\/actions\/runs\/\d+/)?.[0] ?? null;
 const approvalKey = (check: PullRequestCheck) => workflowRunOf(check.url) ?? check.name;
@@ -49,6 +60,25 @@ function isReviewAcknowledgement(remark: PullRequestComment): boolean {
       remark.body.slice(0, 1_000),
     )
   );
+}
+
+export type PullRequestWatchRemarkScope = "all" | "top-level";
+
+type RemarkCursor = NonNullable<ThreadPullRequestWatch["topLevelRemarkCursor"]>;
+
+const remarkTime = (remark: PullRequestComment) => remark.editedAt ?? remark.createdAt;
+
+function advanceRemarkCursor(
+  cursor: RemarkCursor,
+  fresh: ReadonlyArray<PullRequestComment>,
+): RemarkCursor {
+  const through = Date.parse(cursor.through);
+  const latest = Math.max(through, ...fresh.map((remark) => Date.parse(remarkTime(remark))));
+  const atLatest = fresh.filter((remark) => Date.parse(remarkTime(remark)) === latest);
+  return {
+    through: latest === through ? cursor.through : remarkTime(atLatest[0]!),
+    ids: [...(latest === through ? cursor.ids : []), ...atLatest.map((remark) => remark.id)],
+  };
 }
 
 export function evaluatePullRequestWatch(
@@ -66,6 +96,8 @@ export function evaluatePullRequestWatch(
   >,
   remarks: ReadonlyArray<PullRequestComment> | null,
   now: number,
+  /** "top-level" when the read could not show inline review comments. */
+  scope: PullRequestWatchRemarkScope = "all",
 ): PullRequestWatchReport {
   const changes: Array<PullRequestWatchChange> = [];
   // A read without a head says nothing about pushes, so it keeps the last known one.
@@ -77,6 +109,7 @@ export function evaluatePullRequestWatch(
   let failedChecks = headMoved ? [] : watch.failedChecks;
   let passed = headMoved ? false : watch.passed;
   let passedChecks = headMoved ? [] : watch.passedChecks;
+  let reportedChecks = headMoved ? [] : (watch.reportedChecks ?? []);
   let owedChecks = headMoved ? [] : (watch.owedChecks ?? []);
   const owedBefore = owedChecks;
   let awaitingApproval = headMoved ? [] : (watch.awaitingApproval ?? []);
@@ -86,7 +119,9 @@ export function evaluatePullRequestWatch(
   let checksPending = headMoved ? false : (watch.checksPending ?? watch.checksAwaitedSince != null);
   // An unavailable approval read cannot establish success or that no checks exist.
   const unread = detail.checks.some((check) => check.placeholder === true);
-  const checks = detail.checks.filter((check) => check.placeholder !== true);
+  const checks = detail.checks.filter(
+    (check) => check.placeholder !== true && !isGraphiteStackStatus(check),
+  );
   const failed = checks.filter(isFailedCheck);
   const awaiting = checks.filter((check) => check.status === "action-required");
   const failedBefore = failedChecks;
@@ -103,10 +138,6 @@ export function evaluatePullRequestWatch(
     toldFailed = newlyFailed.length > 0 && (!checksBaseline || watch.checksPending === true);
     if (toldFailed) {
       changes.push({ kind: "checks-failed", failed: newlyFailed });
-    }
-    if (!approvalAnnounced && awaiting.length > 0) {
-      if (!checksBaseline) changes.push({ kind: "checks-awaiting-approval", checks: awaiting });
-      approvalAnnounced = true;
     }
     failedChecks = failed.map((check) => check.name);
 
@@ -140,16 +171,42 @@ export function evaluatePullRequestWatch(
           (workflowRunOf(key) === key ? !finished.has(key) : nameUnfinished(key)),
       ),
     ];
+    // Wait for the other checks to finish before announcing a hold, even if this read omits it.
+    if (!approvalAnnounced && !checksPending && awaitingApproval.length > 0) {
+      if (!checksBaseline) {
+        const omitted = awaitingApproval
+          .filter((key) => !awaitingNow.includes(key))
+          .map((key): PullRequestCheck => {
+            const url = workflowRunOf(key);
+            return {
+              name: url === null ? key : "Workflow run",
+              status: "action-required",
+              description: null,
+              url,
+            };
+          });
+        changes.push({ kind: "checks-awaiting-approval", checks: [...awaiting, ...omitted] });
+      }
+      approvalAnnounced = true;
+    }
   }
   const required = checks.filter((check) => check.required === true);
   const gate = required.length > 0 ? required : checks;
-  const passedNow =
+  const gateDone =
     awaitingApproval.length === 0 &&
     gate.every((check) => check.status !== "pending" && !isFailedCheck(check));
-  if (checks.length > 0 && !(unread && passedNow)) {
+  // A skipped or neutral check ran nothing, so a gate of only those is finished without passing.
+  const passedNow = gateDone && gate.some((check) => check.status === "success");
+  if (checks.length > 0 && !(unread && gateDone)) {
     const gateNames = gate.map((check) => check.name);
-    // A pass told on this head stays told through reruns until a gate check fails.
-    const told = passed && passedChecks.length === 0 ? gateNames : passedChecks;
+    // A pass told on this head stays told through reruns until a gate check fails. A watch saved
+    // before names were kept can only have told the gate checks that have finished.
+    const told =
+      passed && passedChecks.length === 0
+        ? gate
+            .filter((check) => check.status !== "pending" && check.status !== "action-required")
+            .map((check) => check.name)
+        : passedChecks;
     const gateFailed = gate.some(isFailedCheck);
     // Checks can start and finish between sweeps; a new name in the gate is news.
     const gateGrew = gateNames.some((name) => !told.includes(name));
@@ -166,6 +223,7 @@ export function evaluatePullRequestWatch(
       awaitingApproval.length === 0 &&
       checks.every((check) => check.status !== "pending");
     owedChecks = owed;
+    const skippedNow = gateDone && !passedNow && settled;
     if (passedNow && (told.length === 0 || gateGrew)) {
       // CI running at the start that has since settled green is news. The start rollup can be
       // pending only on optional checks, so a passed gate alone is not.
@@ -181,6 +239,10 @@ export function evaluatePullRequestWatch(
     } else if (settled && owed.length > 0) {
       changes.push({ kind: "checks-passed", count: checks.length, required: false });
       owedChecks = [];
+    } else if (skippedNow && (passed || gateGrew || told.length === 0)) {
+      if (!checksBaseline || watch.checksPending === true) {
+        changes.push({ kind: "checks-skipped", count: gate.length, required: required.length > 0 });
+      }
     } else if (gateFailed) {
       // A failed gate never sends the passed wake. A failure seen while other checks run, or a
       // rerun, owes one wake once all have finished; one first told after the others finished gets
@@ -201,15 +263,42 @@ export function evaluatePullRequestWatch(
         });
       }
     }
+    const toldSame = passed === passedNow ? told : [];
     passed = passedNow;
     // Without required checks, told names add up, so a varying check list cannot wake twice.
     passedChecks = gateFailed
       ? []
-      : !passedNow
+      : !(passedNow || skippedNow)
         ? told
         : required.length > 0
           ? gateNames
-          : [...new Set([...told, ...gateNames])];
+          : [...new Set([...toldSame, ...gateNames])];
+
+    // A merge queue may first post its status after enrollment. Its absence still blocks
+    // the gate, so remember this update separately from a pass of the required checks.
+    if (gateFailed || passedNow) {
+      reportedChecks = [];
+    } else if (
+      !unread &&
+      awaitingApproval.length === 0 &&
+      required.some((check) => check.unreported)
+    ) {
+      const reported = checks.filter((check) => !check.unreported);
+      const successes = reported
+        .filter((check) => check.status === "success")
+        .map((check) => check.name);
+      if (
+        reported.every(isPassingCheck) &&
+        successes.some((name) => !reportedChecks.includes(name))
+      ) {
+        // Not hidden by the baseline: a status that never posted blocks the PR until someone acts.
+        changes.push({
+          kind: "reported-checks-passed",
+          missing: required.filter((check) => check.unreported).map((check) => check.name),
+        });
+        reportedChecks = [...new Set([...reportedChecks, ...successes])];
+      }
+    }
   }
 
   // Only a head never read with checks waits for them; a legacy watch's clock starts at its next
@@ -229,28 +318,42 @@ export function evaluatePullRequestWatch(
     checksPending = false;
   } else if (checksAwaitedSince !== null) {
     checksPending = true;
+  } else if (!unread && checks.length === 0 && detail.checks.length > 0) {
+    checksPending = false;
+    failedChecks = failedChecks.filter(
+      (name) => !detail.checks.some((check) => check.name === name),
+    );
   }
 
   const own = (detail.viewer ?? detail.author?.login)?.toLowerCase();
-  const through = Date.parse(watch.remarksThrough);
-  const activeAt = (remark: PullRequestComment) => remark.editedAt ?? remark.createdAt;
-  // Hosts can stamp remarks to the second, so remarks at the boundary time are told apart by ID.
+  const seen: RemarkCursor = { through: watch.remarksThrough, ids: watch.remarkIds };
+  // Never behind `seen`: it starts there and `seen` stands still while it exists.
+  const seenTopLevel = watch.topLevelRemarkCursor ?? seen;
   const fresh = (remarks ?? []).filter((remark) => {
-    const at = Date.parse(activeAt(remark));
+    const inline = remark.kind === "review-comment";
+    if (inline && scope === "top-level") return false;
+    const cursor = inline ? seen : seenTopLevel;
+    const at = Date.parse(remarkTime(remark));
+    const through = Date.parse(cursor.through);
+    // Hosts can stamp remarks to the second, so remarks at the boundary time are told apart by ID.
     return (
-      (at > through || (at === through && !watch.remarkIds.includes(remark.id))) &&
+      (at > through || (at === through && !cursor.ids.includes(remark.id))) &&
       remark.author?.login.toLowerCase() !== own
     );
   });
   const actionable = fresh.filter((remark) => !isReviewAcknowledgement(remark));
   if (actionable.length > 0) changes.push({ kind: "remarks", remarks: actionable });
-  const latest = Math.max(through, ...fresh.map((remark) => Date.parse(activeAt(remark))));
-  const atLatest = fresh.filter((remark) => Date.parse(activeAt(remark)) === latest);
-  const remarksThrough = latest === through ? watch.remarksThrough : activeAt(atLatest[0]!);
-  const remarkIds = [
-    ...(latest === through ? watch.remarkIds : []),
-    ...atLatest.map((remark) => remark.id),
-  ];
+  // Advancing `seen` on a top-level read would skip inline comments it could not show, so that
+  // read moves a cursor of its own, which the next full read folds back in.
+  const fullRead = remarks !== null && scope === "all";
+  const { through: remarksThrough, ids: remarkIds } = fullRead
+    ? advanceRemarkCursor(seenTopLevel, fresh)
+    : seen;
+  const topLevelRemarkCursor = fullRead
+    ? undefined
+    : fresh.length > 0
+      ? advanceRemarkCursor(seenTopLevel, fresh)
+      : watch.topLevelRemarkCursor;
 
   // Like a failed check, a conflict or rebase a push did not resolve is news for the new head.
   const toldConflict = !headMoved && watch.conflicting;
@@ -294,11 +397,13 @@ export function evaluatePullRequestWatch(
       failedChecks,
       passed,
       passedChecks,
+      ...(reportedChecks.length > 0 && { reportedChecks }),
       owedChecks,
       awaitingApproval,
       approvalAnnounced,
       remarksThrough,
       remarkIds,
+      ...(topLevelRemarkCursor !== undefined && { topLevelRemarkCursor }),
       conflicting,
       rebaseRequired,
       mergeQueueRemovalId,
@@ -320,10 +425,12 @@ export function evaluatePullRequestWatch(
 // Lowercase only: `Promise<T>` is a type argument.
 const TAG_NAMES =
   "a|abbr|b|blockquote|br|caption|cite|code|dd|del|details|div|dl|dt|em|h[1-6]|hr|i|img|ins|kbd|li|mark|ol|p|picture|pre|q|s|samp|small|source|span|strike|strong|sub|summary|sup|table|tbody|td|tfoot|th|thead|tr|tt|ul|var";
-// A code span comes first so its tags stay literal; it cannot cross a blank line. A tag stops at
-// the next `<`, which keeps unclosed openers from rescanning the rest of the body.
+// A code span comes first so its tags and comments stay literal; it cannot cross a blank line, and
+// a backslash-escaped backtick does not open one. A tag stops at the next `<` and a comment at the
+// next `<!--`, which keeps unclosed openers from rescanning the rest of the body.
 const PROSE_MARKUP = new RegExp(
-  "(?<!`)(?<ticks>`+)(?!`)(?:(?!\\n[ \\t\\r]*\\n)[\\s\\S])*?(?<!`)\\k<ticks>(?!`)" +
+  "(?<![`\\\\])(?<ticks>`+)(?!`)(?:(?!\\n[ \\t\\r]*\\n)[\\s\\S])*?(?<!`)\\k<ticks>(?!`)" +
+    "|(?<comment><!--(?:(?!<!--)[\\s\\S])*?-->)" +
     `|<(?<closing>/?)(?<name>${TAG_NAMES})(?=[\\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>`,
   "g",
 );
@@ -335,36 +442,52 @@ function withoutTags(prose: string): string {
   let from = 0;
   for (const match of prose.matchAll(PROSE_MARKUP)) {
     const name = match.groups?.name;
-    if (name === undefined) continue;
-    const held = kept.get(name) ?? 0;
-    if (match.groups?.closing === "/") {
-      if (held > 0) {
-        kept.set(name, held - 1);
+    if (name !== undefined) {
+      const held = kept.get(name) ?? 0;
+      if (match.groups?.closing === "/") {
+        if (held > 0) {
+          kept.set(name, held - 1);
+          continue;
+        }
+      } else if (/\w/.test(prose.charAt(match.index - 1))) {
+        kept.set(name, held + 1);
         continue;
       }
-    } else if (/\w/.test(prose.charAt(match.index - 1))) {
-      kept.set(name, held + 1);
-      continue;
-    }
+    } else if (match.groups?.comment === undefined) continue;
     text += `${prose.slice(from, match.index)} `;
     from = match.index + match[0].length;
   }
   return text + prose.slice(from);
 }
 
-// Drops HTML tags from Markdown prose. Fenced and indented code blocks pass through untouched.
+// Drops HTML tags and comments from Markdown prose. Fenced and indented code blocks pass through
+// untouched; a comment that starts a line is an HTML block, so a fence inside it stays hidden.
 function withoutMarkup(body: string): string {
   const parts: Array<string> = [];
   let prose: Array<string> = [];
   let fence: string | undefined;
+  let comment = false;
   let afterText = false;
-  const code = (line: string) => {
+  const flush = () => {
     if (prose.length > 0) parts.push(withoutTags(prose.join("\n")));
     prose = [];
+  };
+  const code = (line: string) => {
+    flush();
     parts.push(line);
     afterText = false;
   };
+  const prosePush = (line: string) => {
+    prose.push(line);
+    afterText = line.trim() !== "";
+  };
   for (const line of body.split("\n")) {
+    if (comment) {
+      comment = !line.includes("-->");
+      prosePush(line);
+      if (!comment) flush();
+      continue;
+    }
     if (fence !== undefined) {
       const closer = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/.exec(line)?.[1];
       if (
@@ -381,22 +504,25 @@ function withoutMarkup(body: string): string {
     if (opener?.[1] !== undefined && !(opener[1].startsWith("`") && opener[2]?.includes("`"))) {
       fence = opener[1];
       code(line);
+    } else if (/^ {0,3}<!--/.test(line)) {
+      // Its own segment, so a code span opened in the prose around it cannot swallow it.
+      flush();
+      comment = !line.slice(line.indexOf("<!--") + 4).includes("-->");
+      prosePush(line);
+      if (!comment) flush();
     } else if (!afterText && /^(?: {4}| {0,3}\t)\s*\S/.test(line)) {
       // Indented code needs a blank line before it; after text the indent is a continuation.
       code(line);
     } else {
-      prose.push(line);
-      afterText = line.trim() !== "";
+      prosePush(line);
     }
   }
-  if (prose.length > 0) parts.push(withoutTags(prose.join("\n")));
+  flush();
   return parts.join("\n");
 }
 
 function snippet(body: string): string {
-  const text = withoutMarkup(body.replaceAll(/<!--[\s\S]*?-->/g, " "))
-    .replaceAll(/\s+/g, " ")
-    .trim();
+  const text = withoutMarkup(body).replaceAll(/\s+/g, " ").trim();
   if (text.length <= SNIPPET_LENGTH) return text;
   // Half an emoji serializes to a lone surrogate escape, which provider JSON parsers reject.
   const last = text.charCodeAt(SNIPPET_LENGTH - 4);
@@ -430,9 +556,18 @@ function changeLines(
         `- Checks are waiting for approval or action from a maintainer${context.commit}:`,
         ...listed(change.checks, (check) => `  - ${check.name}${check.url ? ` ${check.url}` : ""}`),
       ];
+    case "reported-checks-passed":
+      return [
+        `- All reported checks passed${context.commit}. These required checks have not reported yet:`,
+        ...listed(change.missing, (name) => `  - ${name}`),
+      ];
     case "checks-passed":
       return [
         `- All ${change.count} ${change.required ? "required " : ""}${change.count === 1 ? "check" : "checks"} passed${context.commit}.`,
+      ];
+    case "checks-skipped":
+      return [
+        `- No ${change.required ? "required " : ""}check ran${context.commit}: ${change.count === 1 ? "the only one was" : `all ${change.count} were`} skipped or neutral, so none has passed.`,
       ];
     case "remarks":
       return [
@@ -461,7 +596,9 @@ function changeLines(
 
 const SUMMARY: Record<PullRequestWatchChange["kind"], string> = {
   "checks-failed": "checks failed",
+  "reported-checks-passed": "reported checks passed, required checks outstanding",
   "checks-passed": "checks passed",
+  "checks-skipped": "no checks ran",
   "checks-finished": "checks finished",
   "checks-awaiting-approval": "checks await approval",
   remarks: "new comments",

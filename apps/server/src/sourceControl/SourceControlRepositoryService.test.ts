@@ -661,6 +661,51 @@ it.effect("switches an auto-selected remote to HTTPS when the SSH push is refuse
   );
 });
 
+it.effect("a retried publish pushes over the protocol the retry chose", () => {
+  let remoteUrl = CLONE_URLS.sshUrl;
+  const pushedUrls: Array<string> = [];
+  return Effect.gen(function* () {
+    const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+    yield* service.publishRepository({
+      cwd: "/workspace",
+      provider: SourceControlProviderKind.make("github"),
+      repository: "octocat/t3code",
+      visibility: "private",
+      protocol: "https",
+    });
+    assert.deepStrictEqual(pushedUrls, [CLONE_URLS.url]);
+    assert.strictEqual(remoteUrl, CLONE_URLS.url);
+  }).pipe(
+    Effect.provide(
+      layer({
+        git: {
+          ensureRemote: () => Effect.succeed("origin"),
+          execute: (input) =>
+            Effect.sync(() => {
+              if (input.args[0] === "remote" && input.args[1] === "get-url") {
+                return { ...processOutput(), stdout: `${remoteUrl}\n` };
+              }
+              if (input.args[0] === "remote" && input.args[1] === "set-url") {
+                remoteUrl = input.args.at(-1)!;
+              }
+              return processOutput();
+            }),
+          pushCurrentBranch: () =>
+            Effect.sync(() => {
+              pushedUrls.push(remoteUrl);
+              return {
+                status: "pushed" as const,
+                branch: "main",
+                upstreamBranch: "origin/main",
+                setUpstream: true,
+              };
+            }),
+        },
+      }),
+    ),
+  );
+});
+
 it.effect("publish succeeds with status remote_added when the local repo has no commits", () => {
   let pushCalls = 0;
   return Effect.gen(function* () {

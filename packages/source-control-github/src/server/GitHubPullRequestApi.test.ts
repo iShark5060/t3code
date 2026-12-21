@@ -20,6 +20,7 @@ import * as GitHubQuota from "./GitHubQuota.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
+import { make as makeProvider } from "./GitHubPullRequestProvider.ts";
 import { KnownWorkflowRuns, makeChecksRevalidator } from "./gitHubConditionalChecks.ts";
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
@@ -111,7 +112,7 @@ const coreResponse = (pullRequest: Readonly<Record<string, unknown>> = {}) => ({
         viewerCanUpdateBranch: true,
         baseRef: { compare: { behindBy: 2 } },
         reviewRequests: { nodes: [] },
-        labels: { nodes: [] },
+        labels: { pageInfo: { hasNextPage: false }, nodes: [] },
         commits: { nodes: [] },
         ...pullRequest,
       },
@@ -269,7 +270,7 @@ const rowDefaults = {
   latestReviews: { nodes: [] },
   mergedAt: null,
   reviewRequests: { nodes: [] },
-  labels: { nodes: [] },
+  labels: { pageInfo: { hasNextPage: false }, nodes: [] },
   commits: { nodes: [] },
 };
 
@@ -382,6 +383,13 @@ function threadComments(
   };
 }
 
+function hiddenReplies(ids: ReadonlyArray<string>, endCursor: string, totalCount: number) {
+  const page = threadComments(ids, endCursor, totalCount);
+  return { ...page, nodes: page.nodes.map((node) => ({ ...node, isMinimized: true })) };
+}
+
+const listInput = { cwd: "/w", repository: "acme/web", host: "github.com", number: 7 };
+
 function thread(id: string, ...commentIds: ReadonlyArray<string>) {
   return {
     id,
@@ -452,6 +460,11 @@ const diffRefused = new GitHubRequestPolicy.GitHubApiResponseError({
   status: 406,
 });
 
+const diffNotFound = new GitHubRequestPolicy.GitHubApiNotFoundError({
+  host: "github.com",
+  operation: "getPullRequestDiff",
+});
+
 function callAt(index: number): ApiCall {
   const call = mockedExecute.mock.calls[index];
   assert.isDefined(call);
@@ -501,7 +514,10 @@ function searchItem(number: number, repository: string, updatedAt: string) {
     updatedAt,
     repository: { nameWithOwner: repository },
     reviewRequests: { nodes: [{ requestedReviewer: { __typename: "User", login: "hubot" } }] },
-    labels: { nodes: [{ name: "bug", color: "ff0000", description: "Something is broken" }] },
+    labels: {
+      pageInfo: { hasNextPage: false },
+      nodes: [{ name: "bug", color: "ff0000", description: "Something is broken" }],
+    },
   };
 }
 
@@ -572,7 +588,7 @@ const checkRun = (fields: Record<string, unknown>) => ({
   startedAt: null,
   completedAt: null,
   detailsUrl: null,
-  checkSuite: { workflowRun: null },
+  checkSuite: { id: "CS_app", workflowRun: null },
   ...fields,
 });
 
@@ -2423,6 +2439,52 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  it.effect("keeps a manual workflow visible after it finishes outside the PR rollup", () =>
+    Effect.gen(function* () {
+      const run = {
+        id: 202,
+        name: "Scripts Tests",
+        html_url: "https://github.com/acme/web/actions/runs/202",
+        head_branch: "feat/page",
+        event: "workflow_dispatch",
+      };
+      const provider = yield* makeProvider;
+      for (const conclusion of [null, "success", "failure", "cancelled"]) {
+        mockedExecute.mockImplementation((call) => {
+          if (call.kind === "graphql") {
+            return Effect.succeed(
+              output(
+                encodeJson(
+                  call.operationName === "PullRequestHeads"
+                    ? heads([7], false)
+                    : workflowApprovalDetail("abc123", false),
+                ),
+              ),
+            );
+          }
+          const workflow_runs = call.path.includes("event=pull_request")
+            ? []
+            : [
+                { ...run, status: conclusion ? "completed" : "in_progress", conclusion },
+                {
+                  ...run,
+                  id: 203,
+                  head_branch: "elsewhere",
+                  status: "completed",
+                  conclusion: "failure",
+                },
+                { ...run, id: 204, event: "push", status: "completed", conclusion: "success" },
+              ];
+          return Effect.succeed(output(encodeJson({ workflow_runs })));
+        });
+        const detail = yield* provider.getChangeRequest(pullRequestInput);
+        expect(detail.checks).toMatchObject([
+          { name: run.name, status: conclusion ?? "pending", url: run.html_url },
+        ]);
+      }
+    }),
+  );
+
   it.effect.each([true, false])(
     "finds and approves waiting workflows (fork: %s)",
     (isCrossRepository) =>
@@ -2689,28 +2751,34 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
-  it.effect("reads one files page when GitHub refuses the diff, and says it is the last", () =>
-    Effect.gen(function* () {
-      mockedExecute.mockReturnValueOnce(Effect.fail(diffRefused));
-      mockedExecute.mockReturnValueOnce(Effect.succeed(output(pullRequestFiles(2, 1))));
-      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+  it.effect.each([
+    { name: "too large", refusal: diffRefused },
+    // On private repositories GitHub answers the diff media type with 404 to write (non-admin) access.
+    { name: "hidden", refusal: diffNotFound },
+  ])(
+    "reads one files page when GitHub refuses the diff as $name, and says it is the last",
+    ({ refusal }) =>
+      Effect.gen(function* () {
+        mockedExecute.mockReturnValueOnce(Effect.fail(refusal));
+        mockedExecute.mockReturnValueOnce(Effect.succeed(output(pullRequestFiles(2, 1))));
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
 
-      const diff = yield* cli.getPullRequestDiff({
-        cwd: "/w",
-        repository: "acme/web",
-        host: "github.acme.dev",
-        number: 7,
-      });
+        const diff = yield* cli.getPullRequestDiff({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "github.acme.dev",
+          number: 7,
+        });
 
-      assert.isFalse(diff.truncated);
-      assert.isNull(diff.nextCursor);
-      // The refusal covers one file's read too.
-      assert.isUndefined(diff.withheldFilesReadable);
-      expect(diff.patch).toContain("diff --git a/src/file1.ts b/src/file1.ts");
-      expect(diff.patch).toContain("diff --git a/src/file2.ts b/src/file2.ts");
-      assert.strictEqual(callAt(1).host, "github.acme.dev");
-      assert.strictEqual(pathAt(1), "repos/acme/web/pulls/7/files?per_page=30&page=1");
-    }),
+        assert.isFalse(diff.truncated);
+        assert.isNull(diff.nextCursor);
+        // The refusal covers one file's read too.
+        assert.isUndefined(diff.withheldFilesReadable);
+        expect(diff.patch).toContain("diff --git a/src/file1.ts b/src/file1.ts");
+        expect(diff.patch).toContain("diff --git a/src/file2.ts b/src/file2.ts");
+        assert.strictEqual(callAt(1).host, "github.acme.dev");
+        assert.strictEqual(pathAt(1), "repos/acme/web/pulls/7/files?per_page=30&page=1");
+      }),
   );
 
   it.effect("cuts one withheld file out of GitHub's whole diff", () =>
@@ -3070,6 +3138,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
                   ],
                 },
                 labels: {
+                  pageInfo: { hasNextPage: false },
                   nodes: [{ name: "bug", color: "ff0000", description: "Something is broken" }],
                 },
                 commits: {
@@ -3085,6 +3154,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
                                 status: "COMPLETED",
                                 conclusion: "SUCCESS",
                                 checkSuite: {
+                                  id: "CS_run",
                                   workflowRun: {
                                     event: "push",
                                     runNumber: 1,
@@ -3097,6 +3167,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
                                 status: "COMPLETED",
                                 conclusion: "FAILURE",
                                 checkSuite: {
+                                  id: "CS_run",
                                   workflowRun: {
                                     event: "push",
                                     runNumber: 1,
@@ -3307,7 +3378,10 @@ layer("GitHubPullRequestApi.layer", (it) => {
   const aggregateOnly = (state: string) =>
     coreResponse({
       body: "Keep the description",
-      labels: { nodes: [{ name: "bug", color: "ff0000", description: null }] },
+      labels: {
+        pageInfo: { hasNextPage: false },
+        nodes: [{ name: "bug", color: "ff0000", description: null }],
+      },
       commits: { nodes: [{ commit: { statusCheckRollup: { state } } }] },
     });
 
@@ -3428,6 +3502,46 @@ layer("GitHubPullRequestApi.layer", (it) => {
       expect(slice.patch).not.toContain("diff --git a/a b/a");
       assert.isTrue(slice.withheldFilesReadable);
       assert.strictEqual(mockedExecute.mock.calls.length, 2);
+
+      // A failed files page after a truncated diff is read once more.
+      mockedExecute.mockReturnValueOnce(
+        Effect.succeed(output("diff --git a/a b/a\n@@ -1 +1 @@", true)),
+      );
+      mockedExecute.mockReturnValueOnce(
+        Effect.fail(
+          new GitHubRequestPolicy.GitHubApiResponseError({
+            host: "github.com",
+            operation: "getPullRequestDiff",
+            status: 502,
+          }),
+        ),
+      );
+      mockedExecute.mockReturnValueOnce(Effect.succeed(output(pullRequestFiles(1, 1))));
+      const retried = yield* cli.getPullRequestDiff({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 7,
+      });
+      expect(retried.patch).toContain("src/file1.ts");
+      assert.strictEqual(mockedExecute.mock.calls.length, 5);
+
+      // Only a refused whole diff falls back; a refused files page is not read twice.
+      mockedExecute.mockReturnValueOnce(
+        Effect.succeed(output("diff --git a/a b/a\n@@ -1 +1 @@", true)),
+      );
+      mockedExecute.mockReturnValueOnce(Effect.fail(diffNotFound));
+      mockedExecute.mockReturnValueOnce(Effect.succeed(output(pullRequestFiles(1, 1))));
+      const error = yield* Effect.flip(
+        cli.getPullRequestDiff({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "github.com",
+          number: 7,
+        }),
+      );
+      assert.strictEqual(error._tag, "GitHubApiNotFoundError");
+      assert.strictEqual(mockedExecute.mock.calls.length, 7);
     }),
   );
 
@@ -3578,6 +3692,113 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  it.effect("reads past an all-hidden first page of review thread replies", () =>
+    Effect.gen(function* () {
+      const ids = Array.from({ length: 10 }, (_, index) => `hidden${index}`);
+      const first = { ...thread("T1"), comments: hiddenReplies(ids, "reply-cursor", 11) };
+      mockedExecute.mockReturnValueOnce(Effect.succeed(output(reviewThreadsPage([first], null))));
+      mockedExecute.mockReturnValueOnce(
+        Effect.succeed(output(threadCommentsPage(["visible comment"], null, 11))),
+      );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+
+      const conversation = yield* cli.listReviewThreadComments(listInput);
+
+      expect(conversation.reviewThreads).toHaveLength(1);
+      expect(varsAt(1)).toMatchObject({ threadId: "T1", after: "reply-cursor" });
+      expect(conversation.reviewThreads[0]).toMatchObject({ id: "T1", commentCount: 1 });
+      expect(conversation.comments.map((comment) => comment.body)).toEqual(["visible comment"]);
+      expect(conversation.reviewThreads[0]).not.toHaveProperty("nextCommentsCursor");
+      assert.isFalse(conversation.truncated);
+    }),
+  );
+
+  it.effect("says the thread list was cut short when hidden replies outlast the read", () =>
+    Effect.gen(function* () {
+      const total = 10 + 10 * 100 + 1;
+      const ids = (page: number, size: number) =>
+        Array.from({ length: size }, (_, n) => `h${page}-${n}`);
+      const first = { ...thread("T1"), comments: hiddenReplies(ids(0, 10), "c0", total) };
+      mockedExecute.mockReturnValueOnce(Effect.succeed(output(reviewThreadsPage([first], null))));
+      for (let page = 1; page <= 10; page++) {
+        const comments = hiddenReplies(ids(page, 100), `c${page}`, total);
+        const node = {
+          __typename: "PullRequestReviewThread",
+          pullRequest: { id: "PR_7" },
+          comments,
+        };
+        const data = {
+          viewer: { login: "viewer" },
+          repository: { pullRequest: { id: "PR_7" } },
+          node,
+        };
+        mockedExecute.mockReturnValueOnce(Effect.succeed(output(encodeJson({ data }))));
+      }
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+
+      const conversation = yield* cli.listReviewThreadComments(listInput);
+
+      assert.strictEqual(mockedExecute.mock.calls.length, 11);
+      expect(conversation.reviewThreads).toEqual([]);
+      assert.isTrue(conversation.truncated);
+      assert.isTrue(conversation.reviewThreadsTruncated);
+    }),
+  );
+
+  it.effect("stops a hidden thread's reply read when GitHub repeats its cursor", () =>
+    Effect.gen(function* () {
+      const looping = { ...thread("T1"), comments: hiddenReplies(["h1"], "loop", 3) };
+      const later = { ...thread("T2"), comments: hiddenReplies(["h2"], "c2", 2) };
+      mockedExecute.mockReturnValueOnce(
+        Effect.succeed(output(reviewThreadsPage([looping, later], null))),
+      );
+      const node = {
+        __typename: "PullRequestReviewThread",
+        pullRequest: { id: "PR_7" },
+        comments: hiddenReplies(["h1b"], "loop", 3),
+      };
+      const data = { viewer: { login: "viewer" }, repository: { pullRequest: { id: "PR_7" } } };
+      mockedExecute.mockReturnValueOnce(
+        Effect.succeed(output(encodeJson({ data: { ...data, node } }))),
+      );
+      mockedExecute.mockReturnValueOnce(
+        Effect.succeed(output(threadCommentsPage(["visible comment"], null, 2))),
+      );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+
+      const conversation = yield* cli.listReviewThreadComments(listInput);
+
+      assert.strictEqual(mockedExecute.mock.calls.length, 3);
+      expect(varsAt(2)).toMatchObject({ threadId: "T2", after: "c2" });
+      expect(conversation.reviewThreads.map((reviewThread) => reviewThread.id)).toEqual(["T2"]);
+      assert.isTrue(conversation.reviewThreadsTruncated);
+    }),
+  );
+
+  it.effect("keeps loaded threads when a hidden thread's reply read fails or loses scope", () =>
+    Effect.gen(function* () {
+      const hidden = { ...thread("T1"), comments: hiddenReplies(["h"], "reply-cursor", 2) };
+      const threads = reviewThreadsPage([thread("T0", "c0"), hidden], null);
+      const failure = new GitHubRequestPolicy.GitHubApiResponseError({
+        host: "github.com",
+        operation: "listReviewThreadComments",
+        status: 503,
+      });
+      const data = { viewer: { login: "viewer" }, repository: { pullRequest: { id: "PR_7" } } };
+      const lostThread = output(encodeJson({ data: { ...data, node: null } }));
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      for (const reply of [Effect.fail(failure), Effect.succeed(lostThread)]) {
+        mockedExecute.mockReturnValueOnce(Effect.succeed(output(threads)));
+        mockedExecute.mockReturnValueOnce(reply);
+
+        const conversation = yield* cli.listReviewThreadComments(listInput);
+
+        expect(conversation.reviewThreads.map((reviewThread) => reviewThread.id)).toEqual(["T0"]);
+        assert.isTrue(conversation.reviewThreadsTruncated);
+      }
+    }),
+  );
+
   it.effect("reads one requested page from a review thread cursor", () =>
     Effect.gen(function* () {
       mockedExecute.mockReturnValueOnce(
@@ -3710,10 +3931,9 @@ layer("GitHubPullRequestApi.layer", (it) => {
             }),
           ),
         );
-      mockedExecute
-        .mockReturnValueOnce(page(0, true))
-        .mockReturnValueOnce(page(1, true))
-        .mockReturnValueOnce(page(2, false));
+      for (let index = 0; index < 6; index++) {
+        mockedExecute.mockReturnValueOnce(page(index, index < 5));
+      }
       const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
 
       const viewed = yield* cli.getPullRequestFilesViewed({
@@ -3723,21 +3943,38 @@ layer("GitHubPullRequestApi.layer", (it) => {
         number: 7,
       });
 
-      assert.strictEqual(mockedExecute.mock.calls.length, 3);
-      expect([varsAt(0)["after"], varsAt(1)["after"], varsAt(2)["after"]]).toEqual([
+      assert.strictEqual(mockedExecute.mock.calls.length, 6);
+      expect(Array.from({ length: 6 }, (_, index) => varsAt(index)["after"])).toEqual([
         undefined,
         "cursor-0",
         "cursor-1",
+        "cursor-2",
+        "cursor-3",
+        "cursor-4",
       ]);
       assert.isFalse(viewed.truncated);
-      expect(viewed.files.map((file) => [file.path, file.state])).toEqual([
-        ["src/file0.ts", "viewed"],
-        ["src/other0.ts", "unviewed"],
-        ["src/file1.ts", "viewed"],
-        ["src/other1.ts", "unviewed"],
-        ["src/file2.ts", "viewed"],
-        ["src/other2.ts", "unviewed"],
-      ]);
+      expect(viewed.files.map((file) => [file.path, file.state])).toEqual(
+        Array.from({ length: 6 }, (_, index) => [
+          [`src/file${index}.ts`, "viewed"],
+          [`src/other${index}.ts`, "unviewed"],
+        ]).flat(),
+      );
+
+      mockedExecute.mockClear();
+      let truncatedPageIndex = 0;
+      mockedExecute.mockImplementation(() => page(truncatedPageIndex++, true));
+
+      const capped = yield* cli.getPullRequestFilesViewed({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 8,
+      });
+
+      assert.strictEqual(mockedExecute.mock.calls.length, 30);
+      assert.isTrue(capped.truncated);
+      assert.strictEqual(capped.files.length, 60);
+      expect(capped.files.at(-1)).toEqual({ path: "src/other29.ts", state: "unviewed" });
     }),
   );
 

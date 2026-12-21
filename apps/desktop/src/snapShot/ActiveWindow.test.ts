@@ -1,4 +1,6 @@
-import { assert, beforeEach, it, vi } from "vite-plus/test";
+import * as NodeEvents from "node:events";
+
+import { assert, beforeEach, expect, it, vi } from "vite-plus/test";
 
 const { execFileMock } = vi.hoisted(() => ({ execFileMock: vi.fn() }));
 
@@ -11,14 +13,19 @@ beforeEach(() => {
 });
 
 function stubMacLookup(stdout: string) {
+  const stdin = { on: vi.fn(), end: vi.fn() };
   execFileMock.mockImplementation(
     (
       _file: string,
       _args: ReadonlyArray<string>,
       _options: unknown,
       callback: (error: Error | null, stdout: string) => void,
-    ) => callback(null, stdout),
+    ) => {
+      stdin.end.mockImplementation(() => callback(null, stdout));
+      return { stdin };
+    },
   );
+  return stdin;
 }
 
 function macLookup(
@@ -36,12 +43,12 @@ function macLookup(
       path: "/Applications/Editor.app",
       bundleId: "com.example.editor",
     },
-    windows: windows.map((window) => ({ ...window, alpha: window.alpha ?? 1 })),
+    windows: windows.map((window) => ({ ...window, processId: 123, alpha: window.alpha ?? 1 })),
   });
 }
 
-it("parses the frontmost macOS window from the osascript lookup", async () => {
-  stubMacLookup(
+it("feeds the macOS lookup script to osascript over stdin and parses the frontmost window", async () => {
+  const stdin = stubMacLookup(
     macLookup([
       {
         id: 42,
@@ -67,7 +74,9 @@ it("parses the frontmost macOS window from the osascript lookup", async () => {
   });
   const [file, args] = execFileMock.mock.calls[0]!;
   assert.strictEqual(file, "/usr/bin/osascript");
-  assert.deepEqual(args.slice(0, 3), ["-l", "JavaScript", "-e"]);
+  assert.deepEqual(args, ["-l", "JavaScript", "-"]);
+  assert.lengthOf(stdin.end.mock.calls, 1);
+  assert.include(stdin.end.mock.calls[0]![0], "CGWindowListCopyWindowInfo");
 });
 
 it.each([
@@ -140,6 +149,30 @@ it.each([
       { id: 80, title: "Other document", bounds: { x: 0, y: 39, width: 1_800, height: 1_130 } },
     ],
   },
+  {
+    name: "a point-sized Chrome helper window",
+    helpers: [{ id: 365_208, title: "", bounds: { x: 0, y: 124, width: 1, height: 1 } }],
+    content: {
+      id: 356_420,
+      title: "Google Chrome",
+      bounds: { x: 0, y: 39, width: 1_800, height: 1_130 },
+    },
+    background: [{ id: 294_123, title: "", bounds: { x: 0, y: 39, width: 1_800, height: 1_068 } }],
+  },
+  {
+    name: "a floating Chrome tooltip",
+    helpers: [{ id: 120, title: "", bounds: { x: 612, y: 418, width: 38, height: 22 } }],
+    content: { id: 71, title: "Google", bounds: { x: 0, y: 39, width: 1_512, height: 943 } },
+  },
+  {
+    name: "Chrome's find bar",
+    helpers: [{ id: 1_178_509, title: "", bounds: { x: 1_196, y: 102, width: 403, height: 84 } }],
+    content: {
+      id: 1_175_526,
+      title: "Page title",
+      bounds: { x: 0, y: 30, width: 1_920, height: 1_050 },
+    },
+  },
 ])("selects the content window behind $name", async ({ helpers, content, background = [] }) => {
   stubMacLookup(macLookup([...helpers, content, ...background]));
 
@@ -164,4 +197,26 @@ it.each([
 
   assert.strictEqual(window?.id, 1);
   assert.deepEqual(window?.bounds, bounds);
+});
+
+it("reports the process failure when osascript exits before reading stdin", async () => {
+  const failure = Object.assign(new Error("osascript was killed"), { signal: "SIGKILL" });
+  const stdin = new NodeEvents.EventEmitter();
+  execFileMock.mockImplementation(
+    (
+      _file: string,
+      _args: ReadonlyArray<string>,
+      _options: unknown,
+      callback: (error: Error | null, stdout: string) => void,
+    ) => ({
+      stdin: Object.assign(stdin, {
+        end() {
+          stdin.emit("error", Object.assign(new Error("broken pipe"), { code: "EPIPE" }));
+          callback(failure, "");
+        },
+      }),
+    }),
+  );
+
+  await expect(activeWindow("darwin")).rejects.toBe(failure);
 });

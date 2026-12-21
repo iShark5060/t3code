@@ -11,6 +11,7 @@ import * as Result from "effect/Result";
 import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as NpmRelease from "./npmRelease.ts";
 
@@ -48,6 +49,7 @@ const makeService = Effect.fnUntraced(function* (
       PATH: npmInstalled ? npmBin : "",
       PATHEXT: ".CMD",
     }),
+    Effect.provide(ManagedPolicy.layerTest()),
   );
 }, Effect.provide(NodeServices.layer));
 
@@ -159,4 +161,76 @@ it.effect.each(["--registry=https://example.com"])(
       const service = yield* makeService(() => Effect.die("invalid specs must not spawn npm"));
       expect(Result.isFailure(yield* service.get({ spec }).pipe(Effect.result))).toBe(true);
     }),
+);
+
+it.effect("surfaces subprocess failure details when npm fails to complete the lookup", () =>
+  Effect.gen(function* () {
+    const withStderr = yield* makeService(() =>
+      Effect.fail(
+        new ProcessRunner.ProcessReadError({
+          command: "npm",
+          argumentCount: 6,
+          stream: "exitCode",
+          stderr: "dyld: Library not loaded: libsimdutf.36.dylib",
+          cause: new Error("sigabrt"),
+        }),
+      ),
+    );
+    const failedWithStderr = yield* withStderr.get({ spec: version }).pipe(Effect.result);
+    expect(Result.isFailure(failedWithStderr)).toBe(true);
+    if (Result.isFailure(failedWithStderr)) {
+      expect(failedWithStderr.failure).toBeInstanceOf(ServerNpmReleaseError);
+      expect(failedWithStderr.failure.message).toContain("npm could not complete the lookup");
+      expect(failedWithStderr.failure.message).toContain("libsimdutf");
+    }
+
+    const withoutStderr = yield* makeService(() =>
+      Effect.fail(
+        new ProcessRunner.ProcessReadError({
+          command: "npm",
+          argumentCount: 6,
+          stream: "exitCode",
+          cause: new Error("sigabrt"),
+        }),
+      ),
+    );
+    const failedWithoutStderr = yield* withoutStderr.get({ spec: version }).pipe(Effect.result);
+    expect(Result.isFailure(failedWithoutStderr)).toBe(true);
+    if (Result.isFailure(failedWithoutStderr)) {
+      expect(failedWithoutStderr.failure).toBeInstanceOf(ServerNpmReleaseError);
+      expect(failedWithoutStderr.failure.reason).toBe(
+        "npm could not complete the lookup: Failed to read exitCode for process 'npm'",
+      );
+      expect(failedWithoutStderr.failure.message).not.toMatch(/:\s*$/);
+    }
+  }),
+);
+
+it.effect("answers nothing the managed policy forbids", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const npmBin = yield* fs.makeTempDirectoryScoped({ prefix: "t3-npm-release-" });
+    for (const name of ["npm", "npm.cmd"]) {
+      yield* fs.writeFileString(path.join(npmBin, name), "", { mode: 0o755 });
+    }
+    const service = yield* NpmRelease.make().pipe(
+      Effect.provideService(ProcessRunner.ProcessRunner, {
+        run: () => Effect.die("a refused lookup must not spawn npm"),
+      }),
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make(() => Effect.die("a refused lookup must not reach public npm")),
+      ),
+      Effect.provideService(HostProcess.Environment, { PATH: npmBin, PATHEXT: ".CMD" }),
+      Effect.provide(
+        ManagedPolicy.layerTest({
+          schemaVersion: 1,
+          organization: "Example Corp",
+          limits: { updates: { mode: "off" } },
+        }),
+      ),
+    );
+    expect(yield* service.get({ spec: "latest" })).toBeNull();
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

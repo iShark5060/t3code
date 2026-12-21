@@ -58,12 +58,20 @@ export class OriginCliError extends Schema.TaggedError<OriginCliError>()("Origin
 /** What `origin auth status --json` reports. Only the fields this package reads. */
 const OriginAuthStatusSchema = Schema.Struct({
   authenticated: Schema.Boolean,
-  tokenValid: Schema.optional(Schema.Boolean),
+  tokenValid: Schema.optional(Schema.NullOr(Schema.Boolean)),
   account: Schema.optional(
     Schema.NullOr(Schema.Struct({ email: Schema.optional(Schema.NullOr(Schema.String)) })),
   ),
 });
 type OriginAuthStatus = typeof OriginAuthStatusSchema.Type;
+
+/** Origin CLI 2026.11.03 exits 1 on a bare `--json`; it wants the fields named. */
+export const ORIGIN_AUTH_STATUS_ARGS = [
+  "auth",
+  "status",
+  "--json",
+  "authenticated,tokenValid,account",
+] as const;
 
 export function parseOriginAuthStatus(raw: string): OriginAuthStatus | null {
   const decoded = decodeJsonResult(OriginAuthStatusSchema)(raw);
@@ -84,6 +92,7 @@ const OriginNamespaceListSchema = Schema.Struct({
       ),
     ),
   ),
+  nextPageToken: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
 /** `owner/repo` for a REST path, each segment escaped. */
@@ -319,6 +328,7 @@ const make = Effect.gen(function* () {
   let tokenExpiresAt = 0;
   let viewerAccount: string | null = null;
   let viewerExpiresAt = 0;
+  let sessionEpoch = 0;
   const currentToken = (cwd: string) =>
     tokenLock.withPermits(1)(
       Effect.gen(function* () {
@@ -353,6 +363,8 @@ const make = Effect.gen(function* () {
         if (token !== null && Result.isSuccess(token) && token.success === refused) {
           token = null;
           viewerAccount = null;
+          viewerExpiresAt = 0;
+          sessionEpoch += 1;
         }
       }),
     );
@@ -430,7 +442,7 @@ const make = Effect.gen(function* () {
   });
 
   const authStatus = (cwd: string) =>
-    run({ cwd, operation: "authStatus", args: ["auth", "status", "--json"] }).pipe(
+    run({ cwd, operation: "authStatus", args: ORIGIN_AUTH_STATUS_ARGS }).pipe(
       Effect.flatMap((result) => {
         const status = parseOriginAuthStatus(result.stdout);
         if (status !== null) return Effect.succeed(status);
@@ -462,6 +474,7 @@ const make = Effect.gen(function* () {
   const viewer: OriginCli["Service"]["viewer"] = Effect.fn("OriginCli.viewer")(function* (cwd) {
     if (viewerAccount !== null && viewerExpiresAt > (yield* Clock.currentTimeMillis))
       return viewerAccount;
+    const epoch = sessionEpoch;
     yield* Effect.forkIn(warmUp(cwd), scope);
     return yield* authStatus(cwd).pipe(
       Effect.flatMap((status) => {
@@ -475,10 +488,11 @@ const make = Effect.gen(function* () {
               detail: UNAUTHENTICATED_DETAIL,
             }),
           );
-        viewerAccount = account;
-        return Clock.currentTimeMillis.pipe(
-          Effect.map((now) => {
-            viewerExpiresAt = now + SESSION_TTL_MS;
+        return tokenLock.withPermits(1)(
+          Effect.gen(function* () {
+            if (sessionEpoch !== epoch) return account;
+            viewerAccount = account;
+            viewerExpiresAt = (yield* Clock.currentTimeMillis) + SESSION_TTL_MS;
             return account;
           }),
         );
@@ -509,27 +523,30 @@ const make = Effect.gen(function* () {
     return repository;
   });
 
-  const personalNamespace: OriginCli["Service"]["personalNamespace"] = (cwd) =>
-    api(
-      { cwd, operation: "personalNamespace", path: "/v1/origin/namespaces" },
-      OriginNamespaceListSchema,
-    ).pipe(
-      Effect.flatMap((list) => {
-        const slug = list.namespaces?.find((entry) => entry.namespace.type === "user")?.namespace
-          .slug;
-        return slug
-          ? Effect.succeed(slug)
-          : Effect.fail(
-              new OriginCliError({
-                operation: "personalNamespace",
-                cwd,
-                reason: "not-found",
-                detail:
-                  "This Cursor account has no Origin namespace. Claim one at cursor.com/codebase.",
-              }),
-            );
-      }),
-    );
+  const personalNamespace: OriginCli["Service"]["personalNamespace"] = Effect.fn(
+    "OriginCli.personalNamespace",
+  )(function* (cwd) {
+    const tokens = new Set<string>();
+    let pageToken: string | null | undefined;
+    do {
+      const query = pageToken ? `?${new URLSearchParams({ pageToken })}` : "";
+      const list = yield* api(
+        { cwd, operation: "personalNamespace", path: `/v1/origin/namespaces${query}` },
+        OriginNamespaceListSchema,
+      );
+      const slug = list.namespaces?.find((entry) => entry.namespace.type === "user")?.namespace
+        .slug;
+      if (slug) return slug;
+      if (pageToken) tokens.add(pageToken);
+      pageToken = list.nextPageToken;
+    } while (pageToken && !tokens.has(pageToken));
+    return yield* new OriginCliError({
+      operation: "personalNamespace",
+      cwd,
+      reason: "not-found",
+      detail: "This Cursor account has no Origin namespace. Claim one at cursor.com/codebase.",
+    });
+  });
 
   return OriginCli.of({ execute, api, viewer, personalNamespace, resolveRepository });
 });

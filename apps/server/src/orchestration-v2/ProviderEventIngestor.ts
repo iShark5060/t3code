@@ -23,11 +23,14 @@ import {
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import * as ServerConfig from "../config.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import {
   ProviderTurnAnalytics,
@@ -42,7 +45,10 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderFailureTurnItem } from "@t3tools/provider-core/server/failure";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
-import { stripUnservedToolOutputImageBytes } from "./toolOutputImageBytes.ts";
+import {
+  storeServedToolOutputImages,
+  stripUnservedToolOutputImageBytes,
+} from "./toolOutputImageBytes.ts";
 import { boundFileChangeForStorage } from "./WireProjection.ts";
 
 export class ProviderEventNormalizeError extends Schema.TaggedError<ProviderEventNormalizeError>()(
@@ -285,6 +291,9 @@ export const layer: Layer.Layer<
   | ProjectionStore.ProjectionStoreV2
   | ThreadCommandExecutor.ThreadCommandExecutor
   | ProviderInstanceRegistry.ProviderInstanceRegistry
+  | ServerConfig.ServerConfig
+  | FileSystem.FileSystem
+  | Path.Path
 > = Layer.effect(
   ProviderEventIngestorV2,
   Effect.gen(function* () {
@@ -297,6 +306,9 @@ export const layer: Layer.Layer<
     const agentScope = yield* AgentScope;
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const usageLimitResets = yield* UsageLimitResetFallback;
+    const imageStoreContext = yield* Effect.context<
+      ServerConfig.ServerConfig | FileSystem.FileSystem | Path.Path
+    >();
     const scope = yield* Effect.scope;
     const completedTurnAnalytics = new Set<string>();
 
@@ -311,6 +323,7 @@ export const layer: Layer.Layer<
           readonly runId?: RunId | null;
           readonly nodeId?: NodeId | null;
           readonly occurredAt?: DateTime.Utc;
+          readonly backgroundRosterOnly?: true;
         },
       ) {
         const threadId = payloadInput.threadId ?? input.threadId;
@@ -331,6 +344,7 @@ export const layer: Layer.Layer<
             rawEventId: input.rawEventId,
             occurredAt,
             payload: payloadInput.payload,
+            backgroundRosterOnly: payloadInput.backgroundRosterOnly,
           }),
         );
       });
@@ -522,6 +536,8 @@ export const layer: Layer.Layer<
               ...thread,
               settledOverride: null,
               settledAt: null,
+              activeOrderKey: null,
+              activeOrderAt: null,
               unsettledAt: now,
               updatedAt: now,
             },
@@ -687,6 +703,9 @@ export const layer: Layer.Layer<
               const updated = yield* makeDomainEvent(input, {
                 type: "provider-thread.updated",
                 threadId,
+                ...(input.event.backgroundRosterOnly === true
+                  ? { backgroundRosterOnly: true }
+                  : {}),
                 payload: input.event.providerThread,
               });
               return input.event.retainedNativeTurnIds === undefined
@@ -758,7 +777,9 @@ export const layer: Layer.Layer<
                   type: "turn-item.updated",
                   threadId: input.event.turnItem.threadId,
                   payload: boundFileChangeForStorage(
-                    stripUnservedToolOutputImageBytes(input.event.turnItem),
+                    yield* storeServedToolOutputImages(
+                      stripUnservedToolOutputImageBytes(input.event.turnItem),
+                    ).pipe(Effect.provide(imageStoreContext)),
                   ),
                   runId: input.event.turnItem.runId,
                   nodeId: input.event.turnItem.nodeId,
@@ -817,6 +838,14 @@ export const layer: Layer.Layer<
                 return [];
               }
               const occurredAt = yield* DateTime.now;
+              // Turn-end confirmation without atPromptStart only proves an earlier steer was
+              // absorbed; stamping turn-end time would make settleAfterRun treat it as newer.
+              const completedAt =
+                input.event.status === "pending"
+                  ? null
+                  : input.event.status === "completed" && !input.event.atPromptStart
+                    ? (item.startedAt ?? occurredAt)
+                    : occurredAt;
               return [
                 yield* makeDomainEvent(input, {
                   type: "turn-item.updated",
@@ -824,7 +853,7 @@ export const layer: Layer.Layer<
                   payload: {
                     ...item,
                     status: input.event.status,
-                    completedAt: input.event.status === "pending" ? null : occurredAt,
+                    completedAt,
                     updatedAt: occurredAt,
                   },
                   runId: item.runId,
@@ -857,14 +886,18 @@ export const layer: Layer.Layer<
               const reported = (yield* agentScope.oomKilled(input.threadId))
                 ? { ...input.event.failure, message: "Killed: out of memory.", code: "oom_kill" }
                 : input.event.failure;
-              // A proxied CLI can drop the reset time; the hub still knows when its pool refills.
-              const endpoint =
-                reported.class === "usage_limit" && reported.resetAt == null
-                  ? (yield* Effect.flatMap(
-                      instances.getInstance(input.providerInstanceId),
-                      (instance) => instance?.snapshot.getSnapshot ?? Effect.undefined,
-                    ))?.auth.endpoint
-                  : undefined;
+              // A proxied CLI can drop the reset time or report only a bare 429. The hub knows
+              // when its pool refills, but only a fresh reading proves that a 429 is a usage limit.
+              const askHub =
+                reported.class === "usage_limit"
+                  ? reported.resetAt == null
+                  : input.event.rateLimited === true && reported.code !== "oom_kill";
+              const endpoint = askHub
+                ? (yield* Effect.flatMap(
+                    instances.getInstance(input.providerInstanceId),
+                    (instance) => instance?.snapshot.getSnapshot ?? Effect.undefined,
+                  ))?.auth.endpoint
+                : undefined;
               const hubResetAt =
                 endpoint === undefined
                   ? null
@@ -883,10 +916,15 @@ export const layer: Layer.Layer<
                     }).pipe(
                       Effect.orElseSucceed(() => null),
                       Effect.flatMap((model) =>
-                        usageLimitResets.resetAt(input.event.driver, endpoint, model),
+                        usageLimitResets.resetAt(input.event.driver, endpoint, model, {
+                          freshOnly: reported.class !== "usage_limit",
+                        }),
                       ),
                     );
-              const failure = hubResetAt === null ? reported : { ...reported, resetAt: hubResetAt };
+              const failure =
+                hubResetAt === null
+                  ? reported
+                  : { ...reported, class: "usage_limit" as const, resetAt: hubResetAt };
               return [
                 ...ended,
                 yield* makeDomainEvent(input, {

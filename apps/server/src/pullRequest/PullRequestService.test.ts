@@ -4197,7 +4197,10 @@ it.effect("pauses anonymous Bitbucket reads and resumes background reads after c
       ),
     ).toMatchObject(unauthenticated);
     expect(authorizations).toEqual([undefined]);
-    expect(yield* rateLimits.check({ provider, host })).toBe(0);
+    expect(yield* rateLimits.check({ provider, host })).toEqual({
+      generation: 0,
+      bypassedPause: false,
+    });
 
     yield* settings.update({
       sourceControlHosts: { bitbucket: { accessToken: "saved-access-token" } },

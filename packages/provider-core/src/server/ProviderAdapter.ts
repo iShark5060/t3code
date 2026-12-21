@@ -149,8 +149,12 @@ export const ProviderAdapterEvent = Schema.Union([
     type: Schema.Literal("provider_thread.updated"),
     driver: ProviderDriverKind,
     providerThread: OrchestrationV2ProviderThread,
+    /** A native child the provider can reload for a follow-up while its parent stays live. */
+    resumableChild: Schema.optional(Schema.Literal(true)),
     /** Work remaining at this point in the event stream, including native continuations. */
     pendingBackgroundWork: Schema.optional(Schema.Boolean),
+    /** A roster snapshot does not claim ownership of the app thread. */
+    backgroundRosterOnly: Schema.optional(Schema.Literal(true)),
     /** Persist idle background snapshots before a run subscriber exists. */
     sessionScoped: Schema.optional(Schema.Boolean),
     retainedNativeTurnIds: Schema.optional(Schema.Array(Schema.String)),
@@ -331,6 +335,8 @@ export class ProviderAdapterOpenSessionError extends Schema.TaggedError<Provider
     return `Failed to open ${this.driver} provider session ${this.providerSessionId}.`;
   }
 }
+
+export const isProviderAdapterOpenSessionError = Schema.is(ProviderAdapterOpenSessionError);
 
 export class ProviderAdapterCloseSessionError extends Schema.TaggedError<ProviderAdapterCloseSessionError>()(
   "ProviderAdapterCloseSessionError",
@@ -759,6 +765,8 @@ export interface ProviderAdapterForkThreadInput {
   readonly ownerNodeId?: NodeId;
   readonly modelSelection?: ModelSelection;
   readonly runtimePolicy?: ProviderAdapterRuntimePolicy;
+  /** Side chats must not keep the parent's Claude `/goal`; its Stop hook would block their turns. */
+  readonly sideChat?: boolean;
 }
 
 /** A native compaction run on a copy of a session while the session kept working. */
@@ -803,6 +811,11 @@ export interface ProviderAdapterMcpCallToolResult {
 }
 
 export interface ProviderAdapterMcpApps {
+  readonly resolveToolName?: (input: {
+    readonly server: string;
+    readonly sourceTool: string;
+    readonly name: string;
+  }) => string | undefined;
   readonly listTools: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly server: string;
@@ -938,6 +951,7 @@ export interface ProviderAdapterSessionRuntime {
   readonly startTurn: (
     input: ProviderAdapterTurnInput,
   ) => Effect.Effect<void, ProviderAdapterError>;
+  readonly canResumeTurnAfterUsageLimit?: (modelSelection: ModelSelection) => boolean;
   readonly resumeTurn?: (
     input: ProviderAdapterResumeTurnInput,
   ) => Effect.Effect<void, ProviderAdapterError>;

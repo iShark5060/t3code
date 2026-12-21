@@ -17,6 +17,7 @@ import {
   ScheduledTaskId,
   ThreadId,
   type OrchestrationV2Subagent,
+  type WorktreeSetupSnapshot,
   DEFAULT_CLIENT_SETTINGS,
 } from "@t3tools/contracts";
 import { type LegendListRef } from "@legendapp/list/react";
@@ -508,6 +509,104 @@ describe("MessagesTimeline work rows", () => {
       />,
     );
     await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
+  });
+
+  it("keeps the latest reply in view when earlier turns load during a turn", async () => {
+    const props = { ...baseProps(), isWorking: true };
+    const runId = RunId.make("live-run");
+    const container = document.createElement("div");
+    container.style.cssText =
+      "height: min(600px, 100vh); width: 900px; display: flex; flex-direction: column;";
+    const latest = [
+      message("Latest prompt", {}, "latest-prompt"),
+      message("Streaming reply\n\n".repeat(30), { role: "assistant", runId }, "latest-reply"),
+    ];
+    await using screen = await render(<MessagesTimeline {...props} timelineEntries={latest} />, {
+      container,
+    });
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    const distanceFromEnd = () =>
+      viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+    // Data that lands before Legend's initial scroll settles retargets that scroll instead.
+    await vi.waitFor(() => {
+      expect(distanceFromEnd()).toBeLessThan(2);
+      expect(props.listRef.current!.getState().isFollowingEnd).toBe(true);
+    });
+
+    const distances: number[] = [];
+    const sample = () => distances.push(Math.round(distanceFromEnd()));
+    viewport.addEventListener("scroll", sample);
+    onTestFinished(() => viewport.removeEventListener("scroll", sample));
+    const earlier = Array.from({ length: 20 }, (_, index) =>
+      message(
+        `Earlier turn ${index}\n\n${"earlier detail\n\n".repeat(6)}`,
+        { role: index % 2 === 0 ? "user" : "assistant" },
+        `earlier-${index}`,
+      ),
+    );
+    await screen.rerender(
+      <MessagesTimeline {...props} timelineEntries={[...earlier, ...latest]} />,
+    );
+    await vi.waitFor(() => {
+      expect(viewport.scrollHeight).toBeGreaterThan(3000);
+      expect(distanceFromEnd()).toBeLessThan(2);
+    });
+
+    expect(Math.max(...distances)).toBeLessThan(50);
+  });
+
+  it("keeps the latest reply in view when earlier turns load while a streaming follow animates", async () => {
+    const props = { ...baseProps(), isWorking: true };
+    const runId = RunId.make("live-run");
+    const container = document.createElement("div");
+    container.style.cssText =
+      "height: min(600px, 100vh); width: 900px; display: flex; flex-direction: column;";
+    const latest = [
+      message("Latest prompt", {}, "latest-prompt"),
+      message("Streaming reply\n\n".repeat(30), { role: "assistant", runId }, "latest-reply"),
+    ];
+    await using screen = await render(<MessagesTimeline {...props} timelineEntries={latest} />, {
+      container,
+    });
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    const distanceFromEnd = () =>
+      viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+    await vi.waitFor(() => {
+      expect(distanceFromEnd()).toBeLessThan(2);
+      expect(props.listRef.current!.getState().isFollowingEnd).toBe(true);
+    });
+
+    using scrollTo = vi.spyOn(viewport, "scrollTo");
+    const streamed = [
+      ...latest,
+      message("Next paragraph\n\n".repeat(10), { role: "assistant", runId }, "streamed-reply"),
+    ];
+    await screen.rerender(<MessagesTimeline {...props} timelineEntries={streamed} />);
+    await vi.waitFor(() =>
+      expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "smooth" })),
+    );
+    expect(props.listRef.current!.getState().isFollowingEnd).toBe(true);
+
+    const distances: number[] = [];
+    const sample = () => distances.push(Math.round(distanceFromEnd()));
+    viewport.addEventListener("scroll", sample);
+    onTestFinished(() => viewport.removeEventListener("scroll", sample));
+    const earlier = Array.from({ length: 20 }, (_, index) =>
+      message(
+        `Earlier turn ${index}\n\n${"earlier detail\n\n".repeat(6)}`,
+        { role: index % 2 === 0 ? "user" : "assistant" },
+        `earlier-${index}`,
+      ),
+    );
+    await screen.rerender(
+      <MessagesTimeline {...props} timelineEntries={[...earlier, ...streamed]} />,
+    );
+    await vi.waitFor(() => {
+      expect(viewport.scrollHeight).toBeGreaterThan(3000);
+      expect(distanceFromEnd()).toBeLessThan(2);
+    });
+
+    expect(Math.max(...distances)).toBeLessThan(50);
   });
 
   it("pins the live end immediately when the timeline narrows or shrinks during a turn", async () => {
@@ -1496,6 +1595,42 @@ describe("MessagesTimeline citations", () => {
       </div>
     );
   }
+
+  it("releases follow when a diagonal wheel over the minimap scrolls the timeline up", async () => {
+    setup();
+    const routeThreadKey = `environment-local:thread-wheel-${Math.random().toString(36).slice(2)}`;
+    const entries = Array.from({ length: 16 }, (_, index) => [
+      message(`Question ${index}`, {}, `user-${index}`),
+      message(`Answer ${index}`, { role: "assistant" }, `assistant-${index}`),
+    ]).flat();
+    await using screen = await renderElement(
+      <CitationFollowTimeline
+        entries={entries}
+        routeThreadKey={routeThreadKey}
+        citationRequest={null}
+      />,
+    );
+    const viewport = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+    await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(0));
+    const start = viewport.scrollTop;
+    const reached: WheelEvent[] = [];
+    const record = (event: WheelEvent) => reached.push(event);
+    viewport.addEventListener("wheel", record);
+    using _listener = { [Symbol.dispose]: () => viewport.removeEventListener("wheel", record) };
+
+    await userEvent.wheel(screen.button(/^Jump to message/), { delta: { x: 180, y: -100 } });
+
+    await vi.waitFor(() => expect(viewport.scrollTop).toBeLessThan(start));
+    expect(
+      reached.map((event) => [
+        event.isTrusted,
+        event.target instanceof Element &&
+          event.target.closest('[data-testid="timeline-minimap"]') !== null,
+        event.defaultPrevented,
+      ]),
+    ).toEqual([[true, true, false]]);
+    await expect.element(screen.getByRole("button", { name: "Scroll to end" })).toBeVisible();
+  });
 
   it("shows Scroll to end when opening a remembered scrolled-up thread", async () => {
     setup();
@@ -2549,9 +2684,7 @@ it("keeps concurrent approvals actionable outside collapsed work and restores se
   await click(screen.button("Why am I being asked this?"));
   await expect.element(page.getByText(/an ask rule in the agent's own settings/)).toBeVisible();
   await click(screen.button("Why am I being asked this?"));
-  await click(screen.buttons("More approval options")[1]!);
-  await expect.element(page.getByRole("menuitem", { name: "Always allow Safari" })).toBeVisible();
-  await page.getByRole("menuitem", { name: "Always allow Safari" }).click();
+  await click(screen.button("Always allow Safari"));
   expect(onRespondToApproval).toHaveBeenLastCalledWith(appRequest, "acceptAlways");
   await click(screen.buttons("More approval options")[0]!);
   await expect.element(page.getByRole("menuitem", { name: "Cancel", exact: true })).toBeVisible();
@@ -2791,7 +2924,7 @@ it("keeps the selected minimap turn on assistive activation without pointer coor
     setAtEnd(atEnd: boolean): void;
     step(direction: "previous" | "next"): boolean;
   }>();
-  await using screen = await render(
+  await using _screen = await render(
     <div style={{ position: "relative", height: "240px", width: "200px" }}>
       <TimelineMinimap
         ref={ref}
@@ -2799,13 +2932,13 @@ it("keeps the selected minimap turn on assistive activation without pointer coor
         hitStrip={{ left: 0, width: 24 }}
         items={items}
         stripMap={new Map()}
-        onWheel={() => {}}
+        scrollNode={document.body}
         onSelect={onSelect}
       />
     </div>,
     { router: false },
   );
-  const button = screen.container.querySelector<HTMLButtonElement>(
+  const button = document.querySelector<HTMLButtonElement>(
     'button[aria-label^="Jump to message"]',
   )!;
   await act(() => ref.current?.setCurrentIndex(2));
@@ -2844,7 +2977,7 @@ it("restores timeline minimap interactivity after mouse release in a thread pop-
               hitStrip={{ left: 0, width: 24 }}
               items={items}
               stripMap={new Map()}
-              onWheel={vi.fn()}
+              scrollNode={popoutWindow.document.body}
               onSelect={vi.fn()}
             />
           </div>
@@ -2901,4 +3034,41 @@ it("restores timeline minimap interactivity after mouse release in a thread pop-
   await vi.waitFor(() => {
     expect(rail.className).toContain("pointer-events-auto");
   });
+});
+
+describe("MessagesTimeline worktree setup", () => {
+  const failedSetup = (phase: "failed" | "cancelled"): WorktreeSetupSnapshot => ({
+    threadId: ThreadId.make("thread-1"),
+    phase,
+    startedAt: CREATED_AT,
+    endedAt: CREATED_AT,
+    branch: "t3/feature",
+    baseRef: "main",
+    worktreePath: null,
+    setupScript: null,
+    stages: [
+      {
+        id: "fetch",
+        status: phase === "failed" ? "failed" : "skipped",
+        startedAt: CREATED_AT,
+        endedAt: CREATED_AT,
+        percent: null,
+        detail: null,
+        tail: [],
+      },
+    ],
+    error: phase === "failed" ? "Git could not authenticate with the remote." : null,
+    sequence: 2,
+  });
+
+  it.each(["failed", "cancelled"] as const)(
+    "still offers Work locally after the setup %s",
+    async (phase) => {
+      await using screen = await renderTimeline([message("reply ok")], {
+        worktreeSetup: failedSetup(phase),
+        onWorktreeSetupWorkLocally: () => {},
+      });
+      expect(screen.buttons("Work locally")).toHaveLength(1);
+    },
+  );
 });

@@ -2,6 +2,7 @@
 
 import {
   type BrowserRecordingFrameRate,
+  PREVIEW_URL_MAX_LENGTH,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   type PreviewAutomationClickInput,
   type PreviewAutomationConsoleEntry,
@@ -21,6 +22,7 @@ import {
   type PreviewAutomationWaitForInput,
 } from "@t3tools/contracts";
 import { constVoid } from "effect/Function";
+import * as UrlParams from "effect/http/UrlParams";
 import * as Schema from "effect/Schema";
 import type { CDPSession, ConsoleMessage, Frame, Locator, Page } from "playwright-core";
 import * as NodeCrypto from "node:crypto";
@@ -50,6 +52,12 @@ export class ServerBrowserOperationError extends Schema.TaggedError<ServerBrowse
 ) {}
 
 const isServerBrowserOperationError = Schema.is(ServerBrowserOperationError);
+
+const NOT_PAINTING_MESSAGE =
+  "The browser is not producing screenshot frames. For a desktop tab, show or restore the T3 Code window and try again.";
+
+export const isNotPainting = (cause: unknown) =>
+  isServerBrowserOperationError(cause) && cause.message === NOT_PAINTING_MESSAGE;
 
 export const toOperationError = (
   cause: unknown,
@@ -229,6 +237,31 @@ export const withoutDataPayload = (url: string) => {
   const mediaType = /^[\w.+-]{1,64}\/[\w.+-]{1,64}$/.test(type) ? type : "";
   return `data:${mediaType},…`;
 };
+
+const CREDENTIAL_PARAM_NAMES = [
+  ...UrlParams.CurrentRedactedNames.defaultValue(),
+  "sid",
+  "session",
+  "otp",
+  "code",
+  "token",
+  "access_token",
+  "id_token",
+  "refresh_token",
+  "password",
+  "secret",
+  "key",
+];
+
+/**
+ * Network entries reach the agent, so session ids, OAuth codes and tokens in a query stay out.
+ * Cut first: redacting costs time per parameter, and a page picks its request URLs.
+ */
+export const networkEntryUrl = (url: string) =>
+  UrlParams.redactUrl(
+    withoutDataPayload(url).slice(0, PREVIEW_URL_MAX_LENGTH),
+    CREDENTIAL_PARAM_NAMES,
+  );
 
 /**
  * Chromium's own console messages, which carry no arguments, quote `data:` URLs whole, as in a
@@ -622,8 +655,7 @@ export const captureViewport = async (
         reject(
           new ServerBrowserOperationError({
             tag: "PreviewAutomationExecutionError",
-            message:
-              "The browser is not producing screenshot frames. For a desktop tab, show or restore the T3 Code window and try again.",
+            message: NOT_PAINTING_MESSAGE,
           }),
         ),
       timeoutMs,

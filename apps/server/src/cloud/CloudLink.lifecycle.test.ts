@@ -486,6 +486,63 @@ describe("releaseManagedTunnelOnShutdown", () => {
     );
   });
 
+  // A host that boots hours ahead before NTP syncs must not lose its link.
+  it.effect("keeps a link when a host clock hours ahead gets its recovery proof refused", () => {
+    const { store, values } = makeMemorySecretStore([
+      [
+        CLOUD_ENDPOINT_RUNTIME_CONFIG,
+        '{"providerKind":"cloudflare_tunnel","connectorToken":"existing-token","tunnelId":"existing-tunnel"}',
+      ],
+      [RELAY_URL_SECRET, "https://relay.example.test"],
+      [CLOUD_LINKED_USER_ID, "user-123"],
+      [RELAY_ENVIRONMENT_CREDENTIAL_SECRET, "environment-credential"],
+      [CLOUD_CLI_DESIRED_LINK_SECRET, "managed"],
+    ]);
+    const requests: Array<HttpClientRequest.HttpClientRequest> = [];
+    const relayNow = 1_800_000_000;
+    const proofIssuedAt = (request: HttpClientRequest.HttpClientRequest | undefined) => {
+      if (request?.body._tag !== "Uint8Array") throw new Error("Expected a JSON recovery request");
+      const { proof } = JSON.parse(new TextDecoder().decode(request.body.body)) as {
+        proof: string;
+      };
+      return (
+        JSON.parse(Buffer.from(proof.split(".")[1]!, "base64url").toString()) as { iat: number }
+      ).iat;
+    };
+
+    // Set before the harness starts: moving the TestClock later steps its forked timers for minutes.
+    return TestClock.setTime((relayNow + 8.5 * 60 * 60) * 1_000).pipe(
+      Effect.andThen(
+        Effect.gen(function* () {
+          const link = yield* CloudLink.CloudLink;
+          const registration = yield* link.registerManagedTunnelRecovery("http://127.0.0.1:3773");
+          expect(values.has(CLOUD_LINK_REVOKED)).toBe(false);
+          expect(registration).toMatchObject({ status: "ready" });
+        }).pipe(
+          provideReleaseHarness({
+            store,
+            applyConfigCalls: [],
+            requests,
+            respond: () => {
+              const headers = { date: "Fri, 15 Jan 2027 08:00:00 GMT" };
+              return Math.abs(proofIssuedAt(requests.at(-1)) - relayNow) > 60
+                ? Response.json(
+                    {
+                      _tag: "RelayAuthInvalidError",
+                      code: "auth_invalid",
+                      reason: "not_authorized",
+                      traceId: "trace-skewed",
+                    },
+                    { status: 401, headers },
+                  )
+                : Response.json({ status: "ready" }, { headers });
+            },
+          }),
+        ),
+      ),
+    );
+  });
+
   it.effect("marks a link the relay rejects as revoked without dropping or replacing it", () => {
     const { store, values } = makeMemorySecretStore([
       [
@@ -527,6 +584,31 @@ describe("releaseManagedTunnelOnShutdown", () => {
             { status: 401 },
           ),
       }),
+    );
+  });
+
+  it.effect("keeps a newer link's revoked flag when a stale recovery succeeds", () => {
+    const cfg = '{"providerKind":"cloudflare_tunnel","connectorToken":"t","tunnelId":"old"}';
+    const { store, values } = makeMemorySecretStore([
+      [CLOUD_ENDPOINT_RUNTIME_CONFIG, cfg],
+      [RELAY_URL_SECRET, "https://relay.example.test"],
+      [CLOUD_LINKED_USER_ID, "user-123"],
+      [RELAY_ENVIRONMENT_CREDENTIAL_SECRET, "old-credential"],
+    ]);
+    const onRequest = () =>
+      Effect.sync(() => {
+        values.set(RELAY_ENVIRONMENT_CREDENTIAL_SECRET, new TextEncoder().encode("new-credential"));
+        values.set(CLOUD_LINK_REVOKED, new TextEncoder().encode("true"));
+      });
+    const harness = { store, applyConfigCalls: [], requests: [], onRequest };
+    return Effect.gen(function* () {
+      const link = yield* CloudLink.CloudLink;
+      const result = yield* link.registerManagedTunnelRecovery("http://127.0.0.1:3773");
+      expect(result).toEqual({ status: "superseded" });
+      expect(values.has(CLOUD_LINK_REVOKED)).toBe(true);
+      expect(harness.applyConfigCalls).toEqual([]);
+    }).pipe(
+      provideReleaseHarness({ ...harness, respond: () => Response.json({ status: "ready" }) }),
     );
   });
 
@@ -671,6 +753,28 @@ describe("releaseManagedTunnelOnShutdown", () => {
       }).pipe(provideReleaseHarness({ store, applyConfigCalls, requests }));
     },
   );
+
+  it.effect("does not start a connector for a revoked link with a confirmed origin", () => {
+    const configJson =
+      '{"providerKind":"cloudflare_tunnel","connectorToken":"existing-token","tunnelId":"existing-tunnel"}';
+    const { store } = makeMemorySecretStore([
+      [CLOUD_ENDPOINT_RUNTIME_CONFIG, configJson],
+      [
+        CLOUD_ENDPOINT_CONFIRMED_ORIGIN,
+        `{"config":${configJson},"origin":{"localHttpHost":"127.0.0.1","localHttpPort":3773}}`,
+      ],
+      [CLOUD_LINK_REVOKED, "true"],
+    ]);
+    const applyConfigCalls: Array<unknown> = [];
+    const requests: Array<HttpClientRequest.HttpClientRequest> = [];
+
+    return Effect.gen(function* () {
+      const link = yield* CloudLink.CloudLink;
+      expect(yield* link.startManagedTunnelIfOriginConfirmed("http://127.0.0.1:3773")).toBe(false);
+      expect(applyConfigCalls).toEqual([]);
+      expect(requests).toEqual([]);
+    }).pipe(provideReleaseHarness({ store, applyConfigCalls, requests }));
+  });
 
   it.effect.each([
     { name: "missing", marker: undefined, origin: "http://127.0.0.1:3773" },

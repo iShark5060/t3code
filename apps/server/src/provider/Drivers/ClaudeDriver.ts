@@ -11,7 +11,9 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { HttpClient } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
@@ -36,6 +38,7 @@ import * as ClaudeResetCredits from "../claudeResetCredits.ts";
 import * as ResetCreditCoordinator from "../resetCreditCoordinator.ts";
 import {
   checkClaudeProviderStatus,
+  hasApiKey,
   makePendingClaudeProvider,
   probeClaudeCapabilities,
   probeClaudeWorkspaceSnapshot,
@@ -72,6 +75,7 @@ import {
 } from "./ClaudeHome.ts";
 import { makeClaudeAuth } from "../ClaudeAuth.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { hasClaudeAuthenticationOverride } from "./ClaudeSkills.ts";
 import { makeClaudeMaintenanceResolution } from "./ClaudeMaintenance.ts";
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
@@ -156,11 +160,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       Effect.provideService(HttpClient.HttpClient, httpClient),
     );
     const continuationGroupKey = yield* makeClaudeContinuationGroupKey(effectiveConfig, processEnv);
-    const configDir = yield* resolveClaudeHomePath(effectiveConfig, processEnv);
+    // The probe that reports this account runs Claude from stateDir, which anchors a relative
+    // CLAUDE_CONFIG_DIR there.
+    const configDir = yield* resolveClaudeHomePath(effectiveConfig, processEnv, stateDir);
     const accountConfigPath = yield* ClaudeResetCredits.claudeAccountConfigPath(
-      effectiveConfig.homePath.trim() || processEnv.CLAUDE_CONFIG_DIR?.trim()
-        ? configDir
-        : undefined,
+      effectiveConfig.homePath.trim() || processEnv.CLAUDE_CONFIG_DIR ? configDir : undefined,
     );
     const stampInstanceIdentity = withInstanceIdentity({
       instanceId,
@@ -197,6 +201,40 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     // Retain reports until the registry subscribes; end its listener on teardown.
     const workspaceRescans = yield* Queue.unbounded<string, Cause.Done>();
     yield* Effect.addFinalizer(() => Queue.end(workspaceRescans));
+    const rejectedSignIn = yield* SubscriptionRef.make<
+      Pick<ServerProvider["auth"], "email" | "workspaceId"> | undefined
+    >(undefined);
+    const authenticationUpdates = yield* Semaphore.make(1);
+    const inheritedHome = processEnv.CLAUDE_CONFIG_DIR;
+    const canReportSavedLogin =
+      !/--settings(?:[=\s]|$)/.test(effectiveConfig.launchArgs) &&
+      (effectiveConfig.homePath.trim().length > 0 ||
+        !inheritedHome ||
+        path.isAbsolute(inheritedHome));
+    const withModelAuthentication = (provider: ServerProvider): ServerProvider => {
+      const rejected = rejectedSignIn.value;
+      const differs = (a: string | undefined, b: string | undefined) =>
+        a !== undefined && b !== undefined && a.toLowerCase() !== b.toLowerCase();
+      if (
+        rejected === undefined ||
+        differs(rejected.email, provider.auth.email) ||
+        differs(rejected.workspaceId, provider.auth.workspaceId) ||
+        provider.status !== "ready" ||
+        provider.auth.type === undefined ||
+        provider.auth.type === "apiKey" ||
+        provider.auth.type === "bedrock" ||
+        provider.auth.type === "customEndpoint"
+      )
+        return provider;
+      return {
+        ...provider,
+        status: "warning",
+        auth: { ...provider.auth, status: "unknown" },
+        modelsRetained: true,
+        message:
+          "Claude rejected the saved sign-in on the last request. Run `claude auth login`, then send a message to confirm.",
+      };
+    };
     const orchestrationAdapter = yield* makeLazyProviderAdapter({
       instanceId,
       driver: DRIVER_KIND,
@@ -217,6 +255,33 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           {
             scopedLimitNames,
             onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+            ...(canReportSavedLogin
+              ? {
+                  onModelAuthentication: Effect.fn("ClaudeDriver.onModelAuthentication")(
+                    function* (state, cwd) {
+                      if (state === "accepted" && rejectedSignIn.value === undefined) return;
+                      if (
+                        yield* hasClaudeAuthenticationOverride(
+                          effectiveConfig,
+                          cwd ?? undefined,
+                          processEnv,
+                        )
+                      )
+                        return;
+                      const auth = (yield* readCurrentSnapshot)?.auth;
+                      yield* SubscriptionRef.set(
+                        rejectedSignIn,
+                        state === "rejected"
+                          ? { email: auth?.email, workspaceId: auth?.workspaceId }
+                          : undefined,
+                      );
+                    },
+                    (effect) => authenticationUpdates.withPermit(effect),
+                    Effect.provideService(FileSystem.FileSystem, fileSystem),
+                    Effect.provideService(Path.Path, path),
+                  ),
+                }
+              : {}),
             onSessionInit: (cwd) => Queue.offer(workspaceRescans, cwd).pipe(Effect.asVoid),
             modelCatalog,
             routeModelCatalog: modelRoutes.route,
@@ -315,14 +380,18 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
                 usageAccess.pipe(
                   Effect.flatMap((allowed) =>
                     allowed
-                      ? ClaudeResetCredits.readClaudeResetCredits(configDir, version)
+                      ? resetCreditCoordinator.shareRead(
+                          configDir,
+                          ClaudeResetCredits.readClaudeResetCredits(configDir, version).pipe(
+                            Effect.provideService(HttpClient.HttpClient, httpClient),
+                            Effect.provideService(FileSystem.FileSystem, fileSystem),
+                            Effect.provideService(Path.Path, path),
+                          ),
+                        )
                       : Effect.undefined,
                   ),
-                  Effect.provideService(HttpClient.HttpClient, httpClient),
-                  Effect.provideService(FileSystem.FileSystem, fileSystem),
-                  Effect.provideService(Path.Path, path),
                 ),
-            ),
+            ).pipe(Effect.scoped),
           ),
           Effect.tap((provider) =>
             provider.auth.status === "unauthenticated"
@@ -357,7 +426,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       const capabilities = probed.success;
       const usesSavedOAuth =
         Boolean(capabilities.subscriptionType) &&
-        !capabilities.apiKeySource &&
+        !hasApiKey(capabilities.apiKeySource) &&
         !processEnv.CLAUDE_CODE_OAUTH_TOKEN?.trim();
       const workspaceId = usesSavedOAuth ? yield* readOrganizationId : undefined;
       const auth =
@@ -387,11 +456,19 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       const usageLimits = yield* recordClaudeUsageResponse(scopedLimitNames, {
         response: capabilities.usage,
         checkedAt: capabilities.usageCheckedAt ?? checkedAt,
+        tokenSource: capabilities.tokenSource,
       });
       // Reset credits need Claude's sign-in token, which T3 reads only with usage access.
       const resetCredits =
         usesSavedOAuth && !usageLimits.unavailable && version && (yield* usageAccess)
-          ? yield* ClaudeResetCredits.readClaudeResetCredits(configDir, version)
+          ? yield* resetCreditCoordinator.shareRead(
+              configDir,
+              ClaudeResetCredits.readClaudeResetCredits(configDir, version).pipe(
+                Effect.provideService(HttpClient.HttpClient, httpClient),
+                Effect.provideService(FileSystem.FileSystem, fileSystem),
+                Effect.provideService(Path.Path, path),
+              ),
+            )
           : undefined;
       return {
         usageLimits: resetCredits ? { ...usageLimits, resetCredits } : usageLimits,
@@ -466,12 +543,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       function* (creditId) {
         const current = yield* snapshot.getSnapshot;
         const credits = current.usageLimits?.resetCredits;
-        const grantId =
-          creditId === undefined
-            ? credits?.nextCreditId
-            : credits?.options?.some((option) => option.creditId === creditId)
-              ? creditId
-              : undefined;
+        const option = (credits?.bankedOptions ?? credits?.options)?.find(
+          (candidate) => candidate.creditId === creditId,
+        );
+        if (option?.usableNow === false) return "nothingToReset" as const;
+        const grantId = creditId === undefined ? credits?.nextCreditId : option?.creditId;
         if (!grantId || !current.version) return "noCredit" as const;
         const version = current.version;
         return yield* resetCreditCoordinator.redeem(
@@ -536,7 +612,23 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       displayName,
       accentColor,
       enabled,
-      snapshot,
+      snapshot: {
+        ...snapshot,
+        getSnapshot: snapshot.getSnapshot.pipe(Effect.map(withModelAuthentication)),
+        refresh: snapshot.refresh.pipe(Effect.map(withModelAuthentication)),
+        streamChanges: Stream.merge(
+          snapshot.streamChanges.pipe(Stream.map(withModelAuthentication)),
+          SubscriptionRef.changes(rejectedSignIn).pipe(
+            Stream.filterEffect(() =>
+              Effect.map(
+                snapshot.isAwaitingFirstCheck ?? Effect.succeed(false),
+                (awaiting) => !awaiting,
+              ),
+            ),
+            Stream.mapEffect(() => snapshot.getSnapshot.pipe(Effect.map(withModelAuthentication))),
+          ),
+        ),
+      },
       invalidateCaches: Cache.invalidateAll(capabilitiesProbeCache),
       workspaceRescans: Stream.fromQueue(workspaceRescans),
       // Unreadable settings report no limit; the thread's own notice covers a refused mode.

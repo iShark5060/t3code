@@ -11,6 +11,14 @@ Remote updates replace only the server child, not the launcher, so every existin
 lags behind after a launcher-protocol bump. Keep new server runtimes compatible with the previous
 launcher protocol unless impossible, and validate protocol compatibility during preflight.
 
+A fix to the launcher's deadline never reaches a service stuck behind it, so the staged target's
+preflight refuses a remote update that is likely to outlast it and points at `t3 update --yes`. A
+local `t3 update` passes the same arguments, but must never be refused this way: it has no deadline
+and is the way out. Only the server's own request runs the preflight with the launcher's context
+and no agent thread id. T3 terminals and the Claude, Codex, Pi and Muse Code agents inherit the
+context but set the thread id; other agents' shells do not, so `t3 update` run from one can be
+refused, and the message says to use a terminal outside T3 Code.
+
 Installations use exact versions and stage/preflight before publishing an immutable runtime so
 restarts never depend on npm cache eviction or a moving tag.
 
@@ -24,6 +32,8 @@ restarts never depend on npm cache eviction or a moving tag.
    published snapshot on retry. Files outside SQLite (such as attachments) are outside rollback.
 3. Start the new runtime as a trial. It must finish migrations, acquire fallible dependencies, bind
    HTTP, and hold long-running roots at the activation gate before reporting `prepared`.
+   Migrations scale with the database, so the trial reports `migrating` while they run and the
+   launcher restarts its deadline on each report. Launchers that predate the report ignore it.
 4. Only after the launcher commits the new version durably and replies `committed` may the child
    release activation gates and accept work. A failed or timed-out trial stops and restores the
    snapshot before booting the old version. Another process (a CLI command, a duplicate server, a

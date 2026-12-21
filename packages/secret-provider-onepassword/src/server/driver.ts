@@ -26,7 +26,7 @@ const runOnePassword = Effect.fn("OnePasswordDriver.runOnePassword")(function* (
 });
 
 // A secret is passed on verbatim; surrounding whitespace can be part of it.
-const nonEmpty = (value: string) => (value.trim().length > 0 ? value : undefined);
+const nonEmpty = (value: string) => (value.length > 0 ? value : undefined);
 
 const readOne = Effect.fn("OnePasswordDriver.readOne")(function* (
   account: OnePasswordAccount,
@@ -95,7 +95,8 @@ export const driver = defineSecretProviderDriver({
     // One deadline covers the batch and the fallback; a reference not read by then is unreadable.
     const values: Array<string | undefined> = references.map(() => undefined);
     const outcome = yield* Effect.gen(function* () {
-      if (references.length > 1) {
+      // `op inject` trims a trailing space that `op read` keeps as part of a field name.
+      if (references.length > 1 && !references.some((reference) => reference.endsWith(" "))) {
         const together = yield* recover("inject", readTogether(account, references));
         if (together !== undefined) return together;
       }

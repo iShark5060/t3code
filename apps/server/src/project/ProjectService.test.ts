@@ -37,6 +37,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
@@ -235,7 +236,7 @@ it.effect("a retry finishes saving project actions after a settings write failur
     const service = yield* ProjectService.make.pipe(
       Effect.provideService(ServerSettings.ServerSettingsService, {
         ...settings,
-        updateSettings: (patch) =>
+        updateProjectSettingsOverrides: (id, update, patch) =>
           Effect.suspend(() => {
             if (failWrite) {
               failWrite = false;
@@ -247,7 +248,7 @@ it.effect("a retry finishes saving project actions after a settings write failur
                 }),
               );
             }
-            return settings.updateSettings(patch);
+            return settings.updateProjectSettingsOverrides(id, update, patch);
           }),
       }),
     );
@@ -284,6 +285,29 @@ it.effect("a retry finishes saving project actions after a settings write failur
       ),
     ),
   ),
+);
+
+it.effect("preserves a concurrent MCP override when saving project settings", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const projectId = ProjectId.make("project:mcp-race");
+    const addMcp = settings.updateProjectMcpServer(projectId, "docs", { enabled: false });
+    const service = yield* ProjectService.make.pipe(
+      Effect.provideService(ServerSettings.ServerSettingsService, {
+        ...settings,
+        getSettings: settings.getSettings.pipe(Effect.tap(() => addMcp)),
+        updateProjectSettingsOverrides: (id, update, patch) =>
+          addMcp.pipe(Effect.andThen(settings.updateProjectSettingsOverrides(id, update, patch))),
+      }),
+    );
+    const cmd = (suffix: string) => CommandId.make(`command:mcp-race:${suffix}`);
+    yield* service.create({ commandId: cmd("c"), projectId, title: "MCP", workspaceRoot: "/w" });
+    yield* service.update({ commandId: cmd("u"), projectId, autoPull: true });
+    assert.deepEqual((yield* settings.getSettings).projectSettingsOverrides[projectId], {
+      defaultAutoPull: true,
+      mcpServers: { docs: { enabled: false } },
+    });
+  }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );
 
 const waitForProject = Effect.fn("ProjectServiceTest.waitForProject")(function* (
@@ -510,6 +534,36 @@ it.layer(layerTest)("ProjectService", (it) => {
       assert.deepEqual((yield* update("move", { workspaceRoot: moved })).trackedFolders, [
         { path: path.join(moved, "web"), name: "web", discovered: true },
       ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("resolves repositories only for registered tracked folders", () =>
+    Effect.gen(function* () {
+      const service = yield* ProjectService.ProjectService;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const work = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "project-tracked-repos-" }),
+      );
+      yield* fileSystem.makeDirectory(`${work}/home`);
+      yield* fileSystem.makeDirectory(`${work}/docs`);
+      yield* service.create({
+        commandId: CommandId.make("command:tracked-repos:create"),
+        projectId: ProjectId.make("project:tracked-repos"),
+        title: "Tracked repos",
+        workspaceRoot: `${work}/home`,
+        trackedFolders: [{ path: `${work}/docs`, name: "docs" }],
+      });
+
+      const identities = yield* service.listTrackedRepositories([
+        `${work}/docs`,
+        `${work}/docs`,
+        `${work}/home`,
+        "/etc",
+      ]);
+      assert.deepEqual(
+        identities.map((identity) => identity.rootPath),
+        [`${work}/docs`],
+      );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
@@ -984,7 +1038,7 @@ it.effect(
       const service = yield* ProjectService.make.pipe(
         Effect.provideService(ServerSettings.ServerSettingsService, {
           ...settings,
-          updateSettings: (patch) =>
+          updateProjectSettingsOverrides: (id, update, patch) =>
             Effect.gen(function* () {
               if (serviceRef !== null) {
                 observedDuringBeforeCommit.push(yield* serviceRef.topologyRevision);
@@ -997,7 +1051,7 @@ it.effect(
                   cause: new Error("Temporary settings write failure"),
                 });
               }
-              return yield* settings.updateSettings(patch);
+              return yield* settings.updateProjectSettingsOverrides(id, update, patch);
             }),
         }),
         Effect.provideService(EventSink.EventSinkV2, {
@@ -1088,4 +1142,42 @@ it.effect(
       });
       assert.equal(yield* service.topologyRevision, 3);
     }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
+it.effect("finds the project that holds a linked worktree's repository", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const processRunner = yield* ProcessRunner.ProcessRunner;
+    const fixture = yield* fileSystem.realPath(
+      yield* fileSystem.makeTempDirectoryScoped({ prefix: "project-linked-worktree-" }),
+    );
+    const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+      processRunner.run({
+        command: "git",
+        args: ["-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t", ...args],
+      });
+    const repo = `${fixture}/app`;
+    const worktree = `${fixture}/app-feature`;
+    yield* fileSystem.makeDirectory(`${repo}/packages`, { recursive: true });
+    yield* git(repo, "init", "-b", "main");
+    yield* git(repo, "commit", "--allow-empty", "-m", "init");
+    yield* git(repo, "worktree", "add", "-b", "feature", worktree);
+
+    yield* Effect.gen(function* () {
+      const service = yield* ProjectService.ProjectService;
+      assert.isTrue(Option.isNone(yield* service.linkedWorktreeOwner(worktree)));
+      const project = yield* service.create({
+        commandId: CommandId.make("command:linked-worktree:repo"),
+        projectId: ProjectId.make("project:linked-worktree:repo"),
+        title: "App",
+        workspaceRoot: repo,
+      });
+      assert.equal(Option.getOrThrow(yield* service.linkedWorktreeOwner(worktree)).id, project.id);
+      assert.isTrue(Option.isNone(yield* service.linkedWorktreeOwner(repo)));
+      assert.isTrue(Option.isNone(yield* service.linkedWorktreeOwner(`${repo}/packages`)));
+    }).pipe(Effect.provide(layerTest));
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+  ),
 );

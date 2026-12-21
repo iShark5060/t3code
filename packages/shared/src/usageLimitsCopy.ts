@@ -89,14 +89,17 @@ export function collectLimitNotices(
     const environmentLabel = presentation.entry.target.label;
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
       const limits = provider.usageLimits;
-      // A bare unsupported means the account has no limits; an external usage link shows its message.
+      // Bare unsupported and empty successful readings mean no limits; external links show their own copy.
       if (
-        limits?.unavailable?.reason === "unsupported" &&
-        (!limits.unavailable.message || limits.externalUsage)
+        !limits ||
+        (limits.unavailable?.reason === "unsupported" &&
+          (!limits.unavailable.message ||
+            (limits.externalUsage && provider.auth.status !== "unauthenticated"))) ||
+        (!limits.unavailable && !limits.needsUsageAccess && limits.windows.length === 0)
       ) {
         continue;
       }
-      const notice = limits ? limitsNotice(limits, resolve) : null;
+      const notice = limitsNotice(limits, resolve);
       const name = provider.displayName?.trim() || String(provider.driver);
       if (notice) notices.add(`${label(environmentLabel, name)}: ${notice}`);
     }
@@ -150,22 +153,25 @@ export function resetCreditChoices(
 ): ReadonlyArray<ResetCreditChoice> {
   const expiresIn = (at: string | undefined) =>
     at ? formatDuration(Date.parse(at) - now, resolve) : null;
-  if (credits.options && "instanceId" in input) {
-    return credits.options.map((option) => {
+  const options = credits.bankedOptions ?? credits.options;
+  if (options && "instanceId" in input) {
+    return options.map((option) => {
       const expires = expiresIn(option.expiresAt);
       const values = { label: option.label, count: option.availableCount };
+      const waiting = option.usableNow === false;
+      const summary = expires
+        ? resolve(
+            msg`${{ label: values.label }} · ${{ count: values.count }} left · expires in ${{ expires }}`,
+          )
+        : resolve(msg`${{ label: values.label }} · ${{ count: values.count }} left`);
       return {
         key: option.creditId,
-        summary: expires
-          ? resolve(
-              msg`${{ label: values.label }} · ${{ count: values.count }} left · expires in ${{ expires }}`,
-            )
-          : resolve(msg`${{ label: values.label }} · ${{ count: values.count }} left`),
+        summary: waiting ? `${summary} · ${resolve(msg("can't be used yet"))}` : summary,
         actionLabel: resolve(msg({ context: "button that redeems a reset credit" })`Use`),
         confirmDescription: resolve(
           msg`${{ label: option.label }}: ${{ description: option.description }} This cannot be undone.`,
         ),
-        availableCount: option.availableCount,
+        canUse: option.availableCount > 0 && !waiting,
         input: { ...input, creditId: option.creditId },
       };
     });
@@ -207,7 +213,7 @@ export function resetCreditChoices(
           "This redeems one credit on your account and clears the current rate-limit windows. It cannot be undone.",
         ),
       ),
-      availableCount: count,
+      canUse: count > 0,
       input,
     },
   ];

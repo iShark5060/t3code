@@ -11,9 +11,11 @@ import {
   type ProviderInstanceConfig,
   type ProviderInstanceMutation,
   defaultInstanceIdForDriver,
+  isUnconfiguredDefaultInstanceEnabled,
   isProviderDriverKind,
   ProviderDriverKind,
   ProviderInstanceId,
+  providerInstanceEnabledSetting,
   resolveProviderInstanceEnabled,
   ResponseStreamingMode,
   ServerSettings,
@@ -82,6 +84,7 @@ import {
   mapSettingsSecretValues,
   withoutRemovedSecretProviderReferences,
   withoutRedirectedSecrets,
+  isSecretRedaction,
   SECRET_REDACTED,
   type SettingsSecret,
 } from "./settingsSecrets.ts";
@@ -98,7 +101,6 @@ const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
-// Conflicting flags resolve to false to preserve user disables.
 const normalizeProviderInstances = (settings: ServerSettings): ServerSettings => {
   let changed = false;
   const providerInstances: Record<string, ProviderInstanceConfig> = {};
@@ -117,14 +119,10 @@ const normalizeProviderInstances = (settings: ServerSettings): ServerSettings =>
     const { enabled: configEnabled, ...restConfig } = config as Record<string, unknown> & {
       readonly enabled: boolean;
     };
-    const resolved =
-      instance.enabled === false || configEnabled === false
-        ? false
-        : (instance.enabled ?? configEnabled);
     changed = true;
     providerInstances[instanceId] = {
       ...instance,
-      enabled: resolved,
+      enabled: instance.enabled ?? configEnabled,
       config: restConfig,
     } satisfies ProviderInstanceConfig;
   }
@@ -241,7 +239,7 @@ function withEchoedSecretReferences(current: ServerSettings, next: ServerSetting
   });
   if (references.size === 0) return next;
   return mapSettingsSecretValues(next, (value, secretName) =>
-    value === SECRET_REDACTED ? (references.get(secretName) ?? value) : value,
+    isSecretRedaction(value) ? (references.get(secretName) ?? value) : value,
   );
 }
 
@@ -269,8 +267,12 @@ export function applyProviderInstanceMutation(
   }
   const driver = providerInstances[mutation.instanceId]?.driver;
   delete providerInstances[mutation.instanceId];
-  // Resetting a built-in default keeps its per-project switches; a custom id may be reused.
-  if (driver === undefined || mutation.instanceId === defaultInstanceIdForDriver(driver)) {
+  // Resetting an always-on default slot keeps its per-project switches; a removed id may be reused.
+  if (
+    driver === undefined ||
+    (mutation.instanceId === defaultInstanceIdForDriver(driver) &&
+      isUnconfiguredDefaultInstanceEnabled(mutation.instanceId))
+  ) {
     return { ...settings, providerInstances };
   }
   // A new instance given the same id must not inherit the removed one's per-project switch.
@@ -337,6 +339,21 @@ function ensureProviderInstanceMutationAllowed(
   return Effect.void;
 }
 
+/** Applies an updater to one project's overrides without replacing concurrent changes. */
+function applyProjectSettingsOverridesUpdate(
+  settings: ServerSettings,
+  projectId: ProjectId,
+  update: (current: ProjectSettingsOverrides | undefined) => ProjectSettingsOverrides,
+): ServerSettings {
+  return {
+    ...settings,
+    projectSettingsOverrides: {
+      ...settings.projectSettingsOverrides,
+      [projectId]: update(settings.projectSettingsOverrides[projectId]),
+    },
+  };
+}
+
 export class ServerSettingsService extends Context.Service<
   ServerSettingsService,
   {
@@ -363,6 +380,13 @@ export class ServerSettingsService extends Context.Service<
       projectId: ProjectId,
       name: McpServerName,
       server: McpServerProjectOverride | null,
+    ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+
+    /** Updates one project's overrides on the latest settings so no other change is lost. */
+    readonly updateProjectSettingsOverrides: (
+      projectId: ProjectId,
+      update: (current: ProjectSettingsOverrides | undefined) => ProjectSettingsOverrides,
+      patch?: ProjectSettingsOverrides,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly withSettingsSnapshot: <A, E, R>(
@@ -435,6 +459,10 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     updateProjectMcpServer: (projectId, name, server) =>
       updateTestSettings((currentSettings) =>
         Effect.succeed(setProjectMcpServer(currentSettings, projectId, name, server)),
+      ),
+    updateProjectSettingsOverrides: (projectId, update) =>
+      updateTestSettings((currentSettings) =>
+        Effect.succeed(applyProjectSettingsOverridesUpdate(currentSettings, projectId, update)),
       ),
     withSettingsSnapshot: (use) =>
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
@@ -679,7 +707,7 @@ function migrateLegacySourceControlSettings(
   if (legacy.bitbucket !== undefined && sourceControlHosts.bitbucket === undefined) {
     sourceControlHosts.bitbucket = legacy.bitbucket;
     for (const [field, from] of Object.entries(LEGACY_BITBUCKET_SECRET_NAMES)) {
-      if (legacy.bitbucket[field] !== SECRET_REDACTED) continue;
+      if (!isSecretRedaction(legacy.bitbucket[field])) continue;
       secretMoves.push({
         from,
         to: sourceControlHostSecretName({ kind: "bitbucket", field, serverHost: null }),
@@ -689,7 +717,7 @@ function migrateLegacySourceControlSettings(
   if (legacy.github !== undefined && sourceControlHosts.github === undefined) {
     sourceControlHosts.github = legacy.github;
     for (const [serverHost, value] of readSecretFieldValues(legacy.github.tokens)) {
-      if (serverHost === null || value !== SECRET_REDACTED) continue;
+      if (serverHost === null || !isSecretRedaction(value)) continue;
       secretMoves.push({
         from: legacyGitHubTokenSecretName(serverHost),
         to: sourceControlHostSecretName({ kind: "github", field: "tokens", serverHost }),
@@ -723,7 +751,7 @@ function migrateLegacyProviderSettings(
     [ProviderInstanceId, ProviderInstanceConfig]
   >) {
     providerInstances[instanceId] =
-      instance.enabled === undefined &&
+      providerInstanceEnabledSetting(instance) === undefined &&
       HISTORY_RESTORED_DRIVERS.has(instance.driver) &&
       usedProviderInstances.has(instanceId)
         ? { ...instance, enabled: true }
@@ -1233,10 +1261,9 @@ const make = Effect.gen(function* () {
               }),
           ),
         );
-        storedSecrets.set(
-          secret.secretName,
-          Option.isSome(value) ? textDecoder.decode(value.value) : "",
-        );
+        const stored = Option.isSome(value) ? textDecoder.decode(value.value) : "";
+        // An earlier build stored a re-encoded marker as the secret; it was never a credential.
+        storedSecrets.set(secret.secretName, isSecretRedaction(stored) ? "" : stored);
       }
       const mcpSecrets = new Map<string, string>();
       for (const secretName of mcpServerSecretNames(settings)) {
@@ -1759,6 +1786,12 @@ const make = Effect.gen(function* () {
     updateProjectMcpServer: (projectId, name, server) =>
       updateAndPersistSettings({}, (current) =>
         Effect.succeed(setProjectMcpServer(current, projectId, name, server)),
+      ),
+    updateProjectSettingsOverrides: (projectId, update, patch) =>
+      updateAndPersistSettings(
+        patch === undefined ? {} : { projectSettingsOverrides: { [projectId]: patch } },
+        (current) =>
+          Effect.succeed(applyProjectSettingsOverridesUpdate(current, projectId, update)),
       ),
     withSettingsSnapshot,
     get streamChanges() {

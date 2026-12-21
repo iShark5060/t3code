@@ -208,7 +208,7 @@ const terminatePiProcess = Effect.fn("PiRpc.terminatePiProcess")(function* (
     Effect.repeat({ until: groupGone }),
     Effect.timeoutOption(TERMINATION_GRACE),
   );
-  if (hasExited()) return;
+  if (hasExited() || groupGone()) return;
   kill("SIGKILL");
 });
 

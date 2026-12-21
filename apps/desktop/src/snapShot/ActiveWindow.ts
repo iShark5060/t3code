@@ -37,13 +37,13 @@ const MAC_SHARING_INDICATOR_MAX_HEIGHT = 28;
 const MacActiveWindowLookup = Schema.Struct({
   owner: Schema.Struct({
     name: Schema.String,
-    processId: Schema.Number,
     path: Schema.String,
     bundleId: Schema.String,
   }),
   windows: Schema.Array(
     Schema.Struct({
       id: Schema.Number,
+      processId: Schema.Number,
       title: Schema.String,
       bounds: Schema.Struct({
         x: Schema.Number,
@@ -66,7 +66,8 @@ function run() {
   const app = $.NSWorkspace.sharedWorkspace.frontmostApplication;
   if (app.isNil()) return "";
   const pid = app.processIdentifier;
-  let ownerName = String(app.localizedName.js || "");
+  const appName = String(app.localizedName.js || "");
+  let ownerName = appName;
   const list = $.CGWindowListCopyWindowInfo(
     $.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements,
     $.kCGNullWindowID,
@@ -76,14 +77,16 @@ function run() {
   const windows = [];
   for (let i = 0; i < count; i++) {
     const w = ObjC.castRefToObject($.CFArrayGetValueAtIndex(list, i));
-    if (w.objectForKey("kCGWindowOwnerPID").js !== pid) continue;
     if (w.objectForKey("kCGWindowLayer").js !== 0) continue;
-    if (!ownerName) {
-      ownerName = String(ObjC.unwrap(w.objectForKey("kCGWindowOwnerName")) || "");
-    }
+    const windowPid = w.objectForKey("kCGWindowOwnerPID").js;
+    const windowOwnerName = String(ObjC.unwrap(w.objectForKey("kCGWindowOwnerName")) || "");
+    // Nested apps such as Device Hub can be frontmost while NSWorkspace reports PID -1.
+    if (pid > 0 ? windowPid !== pid : !appName || windowOwnerName !== appName) continue;
+    if (!ownerName) ownerName = windowOwnerName;
     const b = ObjC.deepUnwrap(w.objectForKey("kCGWindowBounds"));
     windows.push({
       id: w.objectForKey("kCGWindowNumber").js,
+      processId: windowPid,
       title: String(ObjC.unwrap(w.objectForKey("kCGWindowName")) || ""),
       bounds: { x: b.X, y: b.Y, width: b.Width, height: b.Height },
       alpha: w.objectForKey("kCGWindowAlpha").js,
@@ -92,7 +95,6 @@ function run() {
   return JSON.stringify({
     owner: {
       name: ownerName,
-      processId: pid,
       path: String(app.bundleURL.path.js || ""),
       bundleId: String(app.bundleIdentifier.js || ""),
     },
@@ -102,15 +104,20 @@ function run() {
 
 function runMacLookup(): Promise<string> {
   return new Promise((resolve, reject) => {
-    NodeChildProcess.execFile(
+    // Endpoint security agents can SIGKILL osascript when this ObjC-bridge script arrives
+    // inline through `-e`; the same script read from stdin (`-`) is allowed to run.
+    const child = NodeChildProcess.execFile(
       "/usr/bin/osascript",
-      ["-l", "JavaScript", "-e", MAC_LOOKUP_SCRIPT],
+      ["-l", "JavaScript", "-"],
       { timeout: MAC_LOOKUP_TIMEOUT_MS, maxBuffer: 1024 * 1024 },
       (error, stdout) => {
         if (error) reject(error);
         else resolve(stdout);
       },
     );
+    // A write error means osascript already exited, which the callback above reports.
+    child.stdin?.on("error", () => undefined);
+    child.stdin?.end(MAC_LOOKUP_SCRIPT);
   });
 }
 
@@ -148,7 +155,14 @@ async function macActiveWindow(): Promise<ActiveWindow | undefined> {
           reference.bounds.x - bounds.x <=
             reference.bounds.width * MAC_HELPER_STRIP_MAX_THICKNESS_RATIO &&
           bounds.width <= bounds.height * MAC_HELPER_STRIP_MAX_THICKNESS_RATIO &&
-          bounds.width <= reference.bounds.width * MAC_HELPER_STRIP_MAX_THICKNESS_RATIO)
+          bounds.width <= reference.bounds.width * MAC_HELPER_STRIP_MAX_THICKNESS_RATIO) ||
+        // Floating helpers (tooltips, find bars, point-sized windows) sit inside the content.
+        (bounds.x >= reference.bounds.x &&
+          bounds.y >= reference.bounds.y &&
+          bounds.x + bounds.width <= reference.bounds.x + reference.bounds.width &&
+          bounds.y + bounds.height <= reference.bounds.y + reference.bounds.height &&
+          bounds.width <= reference.bounds.width * MAC_HELPER_STRIP_MAX_THICKNESS_RATIO &&
+          bounds.height <= reference.bounds.height * MAC_HELPER_STRIP_MAX_THICKNESS_RATIO)
       );
     });
   });
@@ -160,7 +174,7 @@ async function macActiveWindow(): Promise<ActiveWindow | undefined> {
     bounds: window.bounds,
     owner: {
       name: lookup.owner.name,
-      processId: lookup.owner.processId,
+      processId: window.processId,
       path: lookup.owner.path,
       ...(lookup.owner.bundleId ? { bundleId: lookup.owner.bundleId } : {}),
     },

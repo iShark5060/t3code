@@ -252,7 +252,7 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       refreshTrigger: ({ environmentId }) => {
         if (shellState === undefined) return undefined;
         const state = shellState(environmentId);
-        return Atom.make((get) => get(state).removedAt);
+        return Atom.make((get) => get(state).removedAt).pipe(Atom.debounce("500 millis"));
       },
     }),
     threadFamily: createEnvironmentRpcQueryAtomFamily(runtime, {

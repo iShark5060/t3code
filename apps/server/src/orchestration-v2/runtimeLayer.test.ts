@@ -19,6 +19,7 @@ import * as WorkflowAgentThreads from "../workflows/WorkflowAgentThreads.ts";
 import { WorkflowAgents } from "../workflows/WorkflowAgents.ts";
 import { WorkflowForge, unavailable as unavailableForge } from "../workflows/WorkflowForge.ts";
 import * as ThreadIssueService from "./ThreadIssueService.ts";
+import { makeRun, runEvent, turnItemUpdatedEvent } from "../../testkit/PersistenceFixtures.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -1107,6 +1108,15 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
       yield* deleteThread(forkThreadId);
       yield* deleteThread(sourceThreadId);
       assert.deepEqual(yield* pagesOnDisk, [true, true, false]);
+
+      // `first` still shows the deleted source's inherited response, but nothing shows its later one.
+      yield* fork(sourceThreadId, inherited.runId, ThreadId.make("html-fork-of-inherited"));
+      const forkOfUnshown = yield* fork(
+        sourceThreadId,
+        later.runId,
+        ThreadId.make("html-fork-of-unshown"),
+      ).pipe(Effect.flip);
+      assert.include(String("cause" in forkOfUnshown && forkOfUnshown.cause), "was deleted");
 
       // `first`'s delete pauses after reading what to free. A fork of it and the project delete,
       // which reaches `second`, must each wait on a lock it holds rather than decide on the same
@@ -2737,6 +2747,46 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       );
     }),
   );
+
+  it.effect("refuses an async answer on an archived thread and starts no turn", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("runtime-archived-question");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("runtime-archived-question-create"),
+        createdBy: "user",
+        creationSource: "web",
+        threadId,
+        projectId: ProjectId.make("runtime-archived-question-project"),
+        title: "Archived question",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      const { requestId } = yield* seedPendingQuestion(threadId, null, { type: "message" });
+      yield* orchestrator.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("runtime-archived-question-archive"),
+        threadId,
+      });
+      const answered = yield* orchestrator
+        .dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make("runtime-archived-question-answer"),
+          threadId,
+          requestId,
+          answers: { color: "Blue", sizes: ["Small"] },
+        })
+        .pipe(Effect.result);
+      assert.equal(answered._tag, "Failure");
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(projection.runtimeRequests[0]?.status, "cancelled");
+      assert.deepEqual(projection.messages, []);
+    }),
+  );
 });
 
 it.layer(layerLegacyImportTest)("OrchestrationV2 legacy import", (it) => {
@@ -3496,7 +3546,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       });
       const autoSettledProjection = yield* orchestrator.getThreadProjection(threadId);
       assert.equal(autoSettledProjection.thread.settledOverride, "settled");
-      assert.isNull(autoSettledProjection.thread.activeOrderKey);
+      // A grouped thread keeps its drag while settled so its group holds its Active place.
+      assert.equal(autoSettledProjection.thread.activeOrderKey, "a0");
       yield* orchestrator.dispatch({
         type: "thread.unsettle",
         commandId: CommandId.make("runtime-layer-lifecycle-auto-unsettle"),
@@ -3504,6 +3555,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         reason: "user",
       });
       const postUnsettleProjection = yield* orchestrator.getThreadProjection(threadId);
+      assert.isNull(postUnsettleProjection.thread.activeOrderKey);
       const overriddenAutoSettle = yield* orchestrator
         .dispatch({
           type: "thread.auto-settle",
@@ -4811,10 +4863,14 @@ it.layer(layerSharedApplicationDataPlaneTest)("run output after a stop", (it) =>
         });
       });
       const submit = (key: string, json = '{"head":"abc"}') =>
-        threadManagement.submitRunOutput({
-          threadId,
-          commandId: CommandId.make(`runtime-layer-owed-output-submit-${key}`),
-          json,
+        Effect.gen(function* () {
+          const run = yield* runOf(key);
+          return yield* threadManagement.submitRunOutput({
+            threadId,
+            commandId: CommandId.make(`runtime-layer-owed-output-submit-${key}`),
+            turn: run.ordinal,
+            json,
+          });
         });
       const refused = Effect.fn(function* (key: string) {
         const rejected = yield* submit(key).pipe(Effect.flip);
@@ -4992,7 +5048,36 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
         creationSource: "web",
       });
       const target = { type: "project", projectId: newProjectId } as const;
+      const sideId = ThreadId.make("workspace-move-side");
+      yield* orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("workspace-move-side"),
+        sourceThreadId: threadId,
+        targetThreadId: sideId,
+        sourcePoint: { type: "latest_stable" },
+        sideChat: true,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const refused = yield* workspace
+        .moveWorkspace({ threadId: sideId, target })
+        .pipe(Effect.flip);
+      assert.match(refused.message, /Side chats cannot change projects/);
+      const direct = yield* orchestrator
+        .dispatch({
+          type: "thread.workspace.move",
+          commandId: CommandId.make("workspace-move-side-direct"),
+          threadId: sideId,
+          projectId: newProjectId,
+          worktreePath: null,
+          expectedProjectId: SCRATCH_PROJECT_ID,
+          expectedWorktreePath: folder,
+        })
+        .pipe(Effect.flip);
+      assert.instanceOf(direct, Orchestrator.OrchestratorDispatchError);
+      assert.equal(direct.cause, refused.message);
       const moved = yield* workspace.moveWorkspace({ threadId, target });
+      assert.equal((yield* shellOf(sideId))?.projectId, SCRATCH_PROJECT_ID);
       assert.deepEqual(moved, { projectId: newProjectId, cwd: destination });
       const shell = yield* shellOf(threadId);
       assert.equal(shell?.id, threadId);
@@ -5042,7 +5127,7 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
         title: "Repair",
         workspaceRoot: missing,
       });
-      const createThread = (suffix: string) =>
+      const createThread = (suffix: string, branch: string | null = null) =>
         orchestrator
           .dispatch({
             type: "thread.create",
@@ -5055,12 +5140,34 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
             modelSelection,
             runtimeMode: "full-access",
             interactionMode: "default",
-            branch: null,
+            branch,
             worktreePath: null,
           })
           .pipe(Effect.as(ThreadId.make(`${prefix}-${suffix}`)));
-      const failed = yield* createThread("failed");
-      const idle = yield* createThread("idle");
+      const failed = yield* createThread("failed", "feature/old-folder");
+      const idle = yield* createThread("idle", "feature/old-folder");
+      const tracked = status === "completed" ? idle : failed;
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.sync",
+        commandId: CommandId.make(`${prefix}-pr-sync`),
+        threadId: tracked,
+        projectId,
+        snapshotSequence: (yield* orchestrator.getShellSnapshot()).snapshotSequence,
+        expected: {
+          workspaceRoot: missing,
+          branch: "feature/old-folder",
+          worktreePath: null,
+          linkedPullRequest: null,
+          branchPullRequest: null,
+        },
+        branchPullRequest: {
+          projectId,
+          repository: "owner/repository",
+          number: 42,
+          url: "https://github.com/owner/repository/pull/42",
+        },
+      });
+      assert.equal((yield* shellOf(tracked))?.branchPullRequest?.number, 42);
       const providerSessionId = ProviderSessionId.make(`${prefix}-session`);
       yield* orchestrator.dispatch({
         type: "message.dispatch",
@@ -5191,6 +5298,9 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
       });
       assert.equal((yield* root).workspaceRoot, replacement);
       assert.isUndefined(yield* session);
+      const repaired = yield* shellOf(tracked);
+      assert.isNull(repaired?.branch);
+      assert.isNull(repaired?.branchPullRequest);
     }).pipe(Effect.scoped),
   );
 });
@@ -5506,6 +5616,9 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
     "archive",
     "stop",
     "manual-snooze",
+    "wake-same-limit",
+    "wake-new-work",
+    "wake-other-provider",
     "auto-settle",
     "auto-settle-disabled",
   ] as const)("guards a scheduled usage-limit continuation against %s", (scenario) =>
@@ -5692,6 +5805,55 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         armedShell = (yield* orchestrator.getShellSnapshot()).threads.find(
           (thread) => thread.id === threadId,
         )!;
+      }
+      if (scenario.startsWith("wake-")) {
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`recovery:opt-out:${scenario}`),
+          threadId,
+          limitRecovery: { runId: run.id, resetAt, autoResume: false },
+        });
+        const instanceId =
+          scenario === "wake-other-provider" ? alternateInstanceId : run.providerInstanceId;
+        const next = makeRun(threadId, RunId.make(`next:${scenario}`), now, {
+          ordinal: run.ordinal + 1,
+          providerInstanceId: instanceId,
+          modelSelection: { ...modelSelection, instanceId },
+          rootNodeId: NodeId.make(`next:${scenario}`),
+          status: "failed",
+          completedAt: now,
+          ...(scenario === "wake-new-work" ? {} : { workStartedAt: run.requestedAt }),
+        });
+        const error = (yield* orchestrator.getThreadProjection(threadId)).turnItems.find(
+          (item) => item.type === "error",
+        );
+        assert(error?.type === "error");
+        yield* events.write({
+          events: [
+            runEvent(`next-run:${scenario}`, "run.created", next),
+            turnItemUpdatedEvent(`next-error:${scenario}`, {
+              ...error,
+              id: TurnItemId.make(`next-error:${scenario}`),
+              ordinal: 3,
+              runId: next.id,
+              nodeId: next.rootNodeId,
+              failure: { ...error.failure, resetAt },
+            }),
+          ],
+        });
+        yield* orchestrator.autoArmLimitRecovery({
+          commandId: CommandId.make(`recovery:rearm:${scenario}`),
+          threadId,
+          limitRecovery: { runId: next.id, resetAt, autoResume: true },
+        });
+        assert.deepInclude(
+          (yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery,
+          {
+            runId: next.id,
+            autoResume: scenario !== "wake-same-limit",
+          },
+        );
+        return;
       }
       if (scenario === "manual-snooze") {
         yield* orchestrator.dispatch({

@@ -181,11 +181,13 @@ export function ProjectSettingsPanel({
   environmentId = null,
   checkoutKey = null,
   unavailable,
+  children,
 }: {
   projectKey: string;
   environmentId?: EnvironmentId | null;
   checkoutKey?: string | null;
   unavailable?: ReactNode;
+  children?: ReactNode;
 }) {
   const gt = useGT();
   const groups = useSettingsProjectGroups();
@@ -261,7 +263,9 @@ export function ProjectSettingsPanel({
       group={scopedGroup}
       allMembers={selected.memberProjects}
       hasOtherMembers={members.length < selected.memberProjects.length}
-    />
+    >
+      {children}
+    </ProjectDetail>
   );
 }
 
@@ -269,11 +273,13 @@ function ProjectDetail({
   group,
   allMembers,
   hasOtherMembers,
+  children,
 }: {
   group: SidebarProjectSnapshot;
   /** Pin and archive belong to the whole project, even when one machine is picked. */
   allMembers: ReadonlyArray<SidebarProjectGroupMember>;
   hasOtherMembers: boolean;
+  children?: ReactNode;
 }) {
   const resolveMessage = useMessages();
   const gt = useGT();
@@ -295,6 +301,11 @@ function ProjectDetail({
     reportFailure: false,
   });
   const projectNameEditedRef = useRef(false);
+  // A shared scratch group is labeled No project, like the sidebar; the field edits its saved name.
+  const projectName =
+    group.isScratch && group.hasCustomTitle === true && group.title !== SCRATCH_PROJECT_TITLE
+      ? group.title
+      : group.displayName;
 
   const faviconPath = group.faviconPath ?? null;
   const projectIcon = group.projectIcon ?? null;
@@ -326,7 +337,7 @@ function ProjectDetail({
   const renameGroup = async (input: HTMLInputElement, wasEdited: boolean) => {
     const title = input.value.trim();
     if (!title) {
-      input.value = group.displayName;
+      input.value = projectName;
       toastManager.add({ type: "warning", title: gt`Project title cannot be empty` });
       return;
     }
@@ -594,13 +605,13 @@ function ProjectDetail({
             }
             control={
               <Input
-                key={`${group.projectKey}:${group.displayName}`}
+                key={`${group.projectKey}:${projectName}`}
                 size="sm"
                 className="w-full sm:w-64"
                 dir="auto"
                 aria-label={gt`Project name`}
                 disabled={!canEditGroup}
-                defaultValue={group.displayName}
+                defaultValue={projectName}
                 onChange={() => {
                   projectNameEditedRef.current = true;
                 }}
@@ -716,6 +727,7 @@ function ProjectDetail({
         <ProjectRepositoriesSettings members={group.memberProjects} />
         <ProjectWorktreeLayoutSettings members={group.memberProjects} />
         {checkoutChoices}
+        {children}
         <SettingsSection title={gt`Danger`}>
           <SettingsRow
             title={

@@ -1,4 +1,5 @@
 import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 import { type M, mSource, msg, plural, part } from "gt-react";
 import {
   selectRetainedTurnFoldAssistantIds,
@@ -869,7 +870,16 @@ interface SupersededAttemptFold {
   readonly hiddenEntryIds: ReadonlySet<string>;
 }
 
-// Only an explicit final phase proves a reply cut short by steering was an answer.
+function workEntryStartedAt(
+  entry: Extract<TimelineEntry, { kind: "work" }>,
+): DateTime.Utc | undefined {
+  return (
+    entry.entry.projectedItem?.item.startedAt ??
+    Option.getOrUndefined(DateTime.make(entry.createdAt))
+  );
+}
+
+// Only an explicit final phase or the attempt's last pre-steer output proves a reply was an answer.
 function retainedAssistantReplyEntryIds(
   timelineEntries: ReadonlyArray<TimelineEntry>,
 ): ReadonlySet<string> {
@@ -904,6 +914,22 @@ function retainedAssistantReplyEntryIds(
           ? entry.projectedItem?.item.ordinal
           : undefined;
     if (deferredEnd !== undefined && ordinal !== undefined && deferredEnd > ordinal) continue;
+    if (entry.kind === "work" && entry.entry.projectedItem?.item.deferredWork === undefined) {
+      const workStart = workEntryStartedAt(entry);
+      const supersededAt = entry.attempt.completedAt;
+      const previousItem =
+        previous?.kind === "message" && previous.projectedItem?.item.type === "assistant_message"
+          ? previous.projectedItem.item
+          : undefined;
+      if (
+        workStart !== undefined &&
+        ((supersededAt !== null && !DateTime.isLessThan(workStart, supersededAt)) ||
+          (previousItem?.completedAt != null &&
+            DateTime.isLessThan(workStart, previousItem.completedAt)))
+      ) {
+        continue;
+      }
+    }
     lastOutputByAttemptId.set(entry.attempt.id, entry);
   }
   for (const entry of lastOutputByAttemptId.values()) {
@@ -941,7 +967,7 @@ function deriveSupersededAttemptFolds(
   for (const entry of timelineEntries) {
     if (
       entry.attempt?.status !== "superseded" ||
-      retainedAttemptIds.has(entry.attempt.id) ||
+      retainedReplyEntryIds.has(entry.id) ||
       unfoldedRunIds.has(entry.attempt.runId) ||
       (entry.kind === "message" && entry.message.role === "user") ||
       (entry.kind === "event" && entry.projectedItem.item.type === "handoff") ||
@@ -951,7 +977,10 @@ function deriveSupersededAttemptFolds(
       entry.kind === "sent-message" ||
       timelineEntryIsPersistentResourceCard(entry) ||
       liveSubagentEntryIds.has(entry.id) ||
-      (entry.kind === "work" && entry.entry.itemType === "system_notice")
+      (entry.kind === "work" &&
+        (entry.entry.itemType === "system_notice" ||
+          // An answered question stays next to the reply it led to.
+          (entry.entry.questionAnswer !== undefined && retainedAttemptIds.has(entry.attempt.id))))
     ) {
       continue;
     }
@@ -1588,19 +1617,36 @@ function deriveTurnFolds(input: {
       label,
     });
     for (const [index, { startIndex, steer }] of group.steerSegments.entries()) {
-      const entries = group.entries.slice(startIndex, group.steerSegments[index + 1]?.startIndex);
+      const endIndex = group.steerSegments[index + 1]?.startIndex ?? group.entries.length;
+      const entries = group.entries.slice(startIndex, endIndex);
       const anchorEntry = entries[0];
       if (anchorEntry === undefined || !hidesNonCompactionWork(entries)) continue;
-      const segmentMs = computeElapsedMs(
-        steer.createdAt,
-        entries
-          .filter((entry) => !lateSubagentIds.has(entry.id))
-          .map(timelineEntryEnd)
-          .reduce<string | null>(
-            maxIsoTimestamp,
-            index === group.steerSegments.length - 1 ? stoppedAt : null,
-          ) ?? steer.createdAt,
-      );
+      // Wake runs inside this segment count their own time, not the wait before them.
+      const spanStarts = [
+        startIndex,
+        ...group.wakeSegments.flatMap((wake) =>
+          wake.startIndex >= startIndex && wake.startIndex < endIndex ? [wake.startIndex] : [],
+        ),
+      ];
+      const segmentMs = spanStarts.reduce<number | null>((total, spanStart, spanIndex) => {
+        const spanEnd = spanStarts[spanIndex + 1];
+        const start =
+          spanIndex === 0
+            ? steer.createdAt
+            : (group.entries[spanStart]?.createdAt ?? steer.createdAt);
+        const spanMs = computeElapsedMs(
+          start,
+          group.entries
+            .slice(spanStart, spanEnd ?? endIndex)
+            .filter((entry) => !lateSubagentIds.has(entry.id))
+            .map(timelineEntryEnd)
+            .reduce<string | null>(
+              maxIsoTimestamp,
+              spanEnd === undefined && index === group.steerSegments.length - 1 ? stoppedAt : null,
+            ) ?? start,
+        );
+        return total === null || spanMs === null ? null : total + spanMs;
+      }, 0);
       foldsByAnchorEntryId.set(anchorEntry.id, {
         runId: RunId.make(`${runId}:steer:${steer.id}`),
         anchorEntryId: anchorEntry.id,
@@ -2887,10 +2933,32 @@ export function deriveMessagesTimelineRows(
   }
 
   const latestTimelineEntry = timelineEntries.at(-1);
-  const replyIsStreaming =
-    latestTimelineEntry?.kind === "message" &&
-    latestTimelineEntry.message.role === "assistant" &&
-    latestTimelineEntry.message.streaming;
+  const latestReply =
+    latestTimelineEntry?.kind === "message" && latestTimelineEntry.message.role === "assistant"
+      ? latestTimelineEntry
+      : null;
+  const latestReplyItem =
+    latestReply?.projectedItem?.item.type === "assistant_message"
+      ? latestReply.projectedItem.item
+      : undefined;
+  const waitingOn =
+    unsettledRunId === null
+      ? 0
+      : runningSubagentsAtRunTail(
+          withoutSubagentDelegationRows(input.timelineEntries),
+          unsettledRunId,
+        );
+  // A final answer often lands whole just before its turn ends, so Thinking below it would flash
+  // in and out. Untagged replies may be narration before a slow tool call, so they keep Thinking.
+  const replyHoldsLiveSlot =
+    latestReply !== null &&
+    (latestReply.message.streaming ||
+      (unsettledRunId !== null &&
+        latestReply.message.runId === unsettledRunId &&
+        input.timelineEntries.at(-1)?.id === latestReply.id &&
+        latestReplyItem?.phase === "final_answer" &&
+        latestReplyItem.delivery !== "async" &&
+        waitingOn === 0));
   const hasWorkingRow = nextRows.some((row) => row.kind === "working");
   if (input.isWorking && !hasWorkingRow && activeTurnHeaderIndex === timelineEntries.length) {
     appendWorkingRow();
@@ -2899,7 +2967,7 @@ export function deriveMessagesTimelineRows(
     input.isWorking &&
     input.latestRun?.turnEnded !== true &&
     workingAgents?.expanded !== false &&
-    !replyIsStreaming &&
+    !replyHoldsLiveSlot &&
     !setupOwnsWorkingSlot &&
     !hasActiveCompaction &&
     !compactionOnlyRunFinished &&
@@ -2922,13 +2990,6 @@ export function deriveMessagesTimelineRows(
       }
       nextRows.push(...viewedImagesRows(groupId, failedGroupAnchor.createdAt, groupedEntries));
     } else {
-      const waitingOn =
-        unsettledRunId === null
-          ? 0
-          : runningSubagentsAtRunTail(
-              withoutSubagentDelegationRows(input.timelineEntries),
-              unsettledRunId,
-            );
       nextRows.push({
         kind: "thinking",
         id: LIVE_ACTIVITY_ROW_ID,

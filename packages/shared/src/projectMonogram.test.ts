@@ -28,6 +28,15 @@ describe("projectMonogram", () => {
     expect(projectMonogram("か\u309Aな")).toBe("か\u309A");
   });
 
+  it("keeps conjoining Hangul jamo in one syllable block", () => {
+    expect(projectMonogram("\u1112\u119E\u11AB글")).toBe("\u1112\u119E\u11AB");
+    expect(projectMonogram("구\u1173\u11B7")).toBe("구");
+    expect(projectMonogram("법ㆍ규정")).toBe("법");
+    expect(projectMonogram("ㅋㅋㅋ")).toBe("\u110F");
+    expect(projectMonogram("ㅠㅠ")).toBe("\u1172");
+    expect(projectMonogram("ㅋㅋ앱")).toBe("\u110F");
+  });
+
   it("keeps a Chakma conjunct whole instead of joining its virama to another letter", () => {
     expect(projectMonogram("\u{11107}\u{11133}\u{11125}\u{11122}")).toBe(
       "\u{11107}\u{11133}\u{11125}\u{11122}",
@@ -49,6 +58,11 @@ describe("projectMonogram", () => {
     expect(projectMonogram("\u{11315}\u{1134D}\u{11337}")).toBe("\u{11315}\u{1134D}\u{11337}");
     expect(projectMonogram("\u{1158E}\u{115BF}\u{115AC}")).toBe("\u{1158E}\u{115BF}\u{115AC}");
     expect(projectMonogram("\u{11F12}\u{11F42}\u{11F30}")).toBe("\u{11F12}\u{11F42}\u{11F30}");
+  });
+
+  it("preserves legacy Malayalam chillu initials", () => {
+    expect(projectMonogram("ര്\u200D Kerala")).toBe("ർK");
+    expect(projectMonogram("അവന്\u200D")).toBe("അൻ");
   });
 
   it("keeps a conjunct whole when ZWJ comes before the virama", () => {

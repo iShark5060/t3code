@@ -200,6 +200,22 @@ it.effect("derives discovery metadata from the origin the client reached", () =>
         revocation_endpoint: `${ORIGIN}/oauth/mcp/revoke`,
         code_challenge_methods_supported: ["S256"],
       });
+
+      const proxied = {
+        host: "127.0.0.1:3773",
+        "x-forwarded-proto": "https",
+        "x-forwarded-host": "box.example.ts.net",
+      };
+      expect(
+        yield* json<unknown>(
+          yield* handler(at("/.well-known/oauth-protected-resource/mcp", { headers: proxied })),
+        ),
+      ).toMatchObject({ resource: `${ORIGIN}/mcp`, authorization_servers: [ORIGIN] });
+      expect(
+        yield* json<unknown>(
+          yield* handler(at("/.well-known/oauth-authorization-server", { headers: proxied })),
+        ),
+      ).toMatchObject({ issuer: ORIGIN, authorization_endpoint: `${ORIGIN}/oauth/mcp/authorize` });
     }),
   ),
 );
@@ -521,6 +537,70 @@ it.effect("issues no session for a sign-in approved before all other sessions we
       expect((yield* auth.listSessions()).map((session) => session.sessionId)).toEqual([
         owner.sessionId,
       ]);
+    }),
+  ),
+);
+
+it.effect("answers a missing, empty or repeated grant_type with invalid_request", () =>
+  withRoutes((handler) =>
+    Effect.gen(function* () {
+      const bodies = [
+        "",
+        "grant_type=",
+        "grant_type=authorization_code&grant_type=authorization_code",
+      ];
+      const observed = yield* Effect.forEach(bodies, (body) =>
+        handler(
+          at("/oauth/mcp/token", {
+            method: "POST",
+            headers: { "content-type": "application/x-www-form-urlencoded" },
+            body,
+          }),
+        ).pipe(
+          Effect.flatMap((response) =>
+            Effect.promise(async () => {
+              const text = await response.text();
+              return {
+                body,
+                status: response.status,
+                cacheControl: response.headers.get("cache-control"),
+                error: text ? (JSON.parse(text) as { error?: string }).error : undefined,
+              };
+            }),
+          ),
+        ),
+      );
+      expect(observed).toEqual(
+        bodies.map((body) => ({
+          body,
+          status: 400,
+          cacheControl: "no-store",
+          error: "invalid_request",
+        })),
+      );
+    }),
+  ),
+);
+
+it.live("answers a failed Basic client authentication with 401 and a Basic challenge", () =>
+  withRoutes((handler) =>
+    Effect.gen(function* () {
+      const request = form({
+        grant_type: "authorization_code",
+        code: "synthetic",
+        redirect_uri: REDIRECT,
+        client_id: "unknown",
+        code_verifier: verifier,
+      });
+      const response = yield* handler(
+        at("/oauth/mcp/token", {
+          ...request,
+          headers: { ...request.headers, authorization: `Basic ${btoa("unknown:synthetic")}` },
+        }),
+      );
+      expect(yield* json<unknown>(response)).toMatchObject({ error: "invalid_client" });
+      expect(response.status).toBe(401);
+      expect(response.headers.get("www-authenticate")).toMatch(/^Basic\b/);
     }),
   ),
 );

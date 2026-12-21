@@ -29,18 +29,26 @@ import {
   makeAntigravityStdoutTransform,
 } from "../antigravityAuthSupport.ts";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
+import type { AcpAdapterFlavor } from "@t3tools/provider-acp/server/adapter";
 import {
   acpPermissionDisposition,
   unknownRecord,
   type AcpRuntimePolicy,
 } from "@t3tools/provider-acp/server/clientPolicy";
+import type { AcpSessionModeState } from "@t3tools/provider-acp/server/sessionConfig";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
+import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import packageJson from "../../../package.json" with { type: "json" };
-import { TOOL_CALL, TOOL_SEARCH } from "../../mcp/McpToolExposure.ts";
-import { ANTIGRAVITY_PLUGIN_MANIFEST_PATHS } from "../Drivers/AntigravitySkills.ts";
+import { READ_ONLY_T3_MCP_TOOLS, TOOL_CALL, TOOL_SEARCH } from "../../mcp/McpToolExposure.ts";
+import { encodeMp3 } from "../../speech/synthesisAudio.ts";
+import {
+  ANTIGRAVITY_PLUGIN_MANIFEST_PATHS,
+  AntigravityPluginPreferences,
+} from "../Drivers/AntigravitySkills.ts";
 import {
   antigravityModelOptions,
+  antigravityModelSupportsAudioInput,
   antigravityServesT3Code,
   antigravitySessionMode,
   antigravityThinkingConfig,
@@ -57,7 +65,10 @@ export {
   legacyAntigravityFamily,
   OPEN_MODEL_ACCESS_RELEASE,
 };
-import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
+import {
+  extractAntigravityCommand,
+  normalizeAntigravitySessionUpdate,
+} from "./AntigravityProtocol.ts";
 
 export interface AntigravityAcpRuntimeInput extends Omit<
   AcpSessionRuntime.AcpSessionRuntimeOptions,
@@ -207,6 +218,7 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
   if (profileMcpNames.size === 0) return runtime;
   return {
     ...runtime,
+    profileMcpNames,
     newSession: (options) => runtime.newSession(options && withoutProfileMcp(options)),
     loadSession: (sessionId, options) =>
       runtime.loadSession(sessionId, options && withoutProfileMcp(options)),
@@ -241,50 +253,129 @@ const ANTIGRAVITY_T3_MCP_TITLE = /^Run mcp_t3-code_(?<tool>[A-Za-z0-9_]+)\??$/;
 
 // call_mcp_tool is the one call whose rawInput names a server and tool; in every other call
 // rawInput is the tool's own arguments.
-const ANTIGRAVITY_PROXIED_MCP_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_]+)\??$/;
+const ANTIGRAVITY_PROXIED_MCP_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_.-]+)\??$/;
 
-const isAntigravityT3McpTool = (
+// agy 1.6 reports effective_grant for explicit Ask rules. Older clients omit the
+// trigger, so we cannot distinguish an ordinary prompt from mandatory review.
+const isDefaultAutoPrompt = Schema.is(
+  Schema.Struct({
+    antigravity: Schema.Struct({
+      autoReview: Schema.Struct({
+        mode: Schema.Literal("auto"),
+        decision: Schema.Literal("escalated"),
+        trigger: Schema.Struct({ type: Schema.Literal("default_fallback") }),
+      }),
+    }),
+  }),
+);
+
+export function antigravitySessionMcpTool({
+  policy,
+  request,
+  mode,
+  profileMcpNames,
+  tools: { servers },
+}: Parameters<NonNullable<AcpAdapterFlavor["sessionMcpApproval"]>>[0]) {
+  const { toolCall } = request;
+  if (
+    policy.runtimeMode !== "auto" ||
+    policy.interactionMode !== "default" ||
+    mode?.currentModeId !== "auto" ||
+    !isDefaultAutoPrompt(request._meta) ||
+    (policy.approvalPolicy !== undefined && policy.approvalPolicy !== "never") ||
+    (toolCall.kind !== "execute" && toolCall.kind !== "other") ||
+    toolCall._meta?.is_mcp_tool_call === false ||
+    request.subject?.type === "command" ||
+    extractAntigravityCommand({ data: toolCall }) !== undefined ||
+    request.options.some((option) => option._meta?.["agy.security.warning"] !== undefined)
+  ) {
+    return undefined;
+  }
+
+  const title = toolCall.title ?? "";
+  const proxied = ANTIGRAVITY_PROXIED_MCP_TITLE.exec(title)?.groups?.tool;
+  if (proxied !== undefined) {
+    const input = unknownRecord(toolCall.rawInput);
+    const server = servers.find(({ name }) => name === input?.ServerName);
+    return server && !profileMcpNames?.has(server.name) && input?.ToolName === proxied
+      ? { server, tool: proxied }
+      : undefined;
+  }
+  // Direct calls join server and tool with "_", which is also legal inside either name.
+  const direct = /^Run mcp_([A-Za-z0-9_.-]+)\??$/.exec(title)?.[1];
+  if (!direct) return undefined;
+  for (const name of profileMcpNames ?? []) {
+    if (direct.startsWith(`${name}_`)) return undefined;
+  }
+  const matches = servers.filter(({ name }) => direct.startsWith(`${name}_`));
+  if (matches.length !== 1) return undefined;
+  const server = matches[0]!;
+  const tool = direct.slice(server.name.length + 1);
+  return tool ? { server, tool } : undefined;
+}
+
+/** The T3 tool a call runs (through tool_call, its target), or undefined if it is not T3's. */
+const antigravityT3McpTool = (
   tool: string,
   toolArgs: Record<string, unknown> | undefined,
-): boolean => {
-  if (T3_MCP_TOOL_NAMES.has(tool) || tool === TOOL_SEARCH) return true;
-  if (tool !== TOOL_CALL) return false;
+): string | undefined => {
+  if (T3_MCP_TOOL_NAMES.has(tool) || tool === TOOL_SEARCH) return tool;
+  if (tool !== TOOL_CALL) return undefined;
   const target = typeof toolArgs?.name === "string" ? toolArgs.name.trim() : "";
-  return (
-    target.length > 0 &&
+  return target.length > 0 &&
     target !== TOOL_CALL &&
     target !== TOOL_SEARCH &&
     T3_MCP_TOOL_NAMES.has(target)
-  );
+    ? target
+    : undefined;
 };
 
-function isAntigravityT3McpRequest(request: EffectAcpSchema.RequestPermissionRequest): boolean {
+function antigravityT3McpRequestTool(
+  request: EffectAcpSchema.RequestPermissionRequest,
+): string | undefined {
   const title = request.toolCall.title?.trim() ?? "";
   const rawInput = unknownRecord(request.toolCall.rawInput);
   const proxiedTool = ANTIGRAVITY_PROXIED_MCP_TITLE.exec(title)?.groups?.tool;
   if (proxiedTool !== undefined) {
-    return (
-      rawInput?.ServerName === "t3-code" &&
-      rawInput.ToolName === proxiedTool &&
-      isAntigravityT3McpTool(proxiedTool, unknownRecord(rawInput.Arguments))
-    );
+    return rawInput?.ServerName === "t3-code" && rawInput.ToolName === proxiedTool
+      ? antigravityT3McpTool(proxiedTool, unknownRecord(rawInput.Arguments))
+      : undefined;
   }
-  if (typeof rawInput?.CommandLine === "string") return false;
+  if (typeof rawInput?.CommandLine === "string") return undefined;
   const tool = ANTIGRAVITY_T3_MCP_TITLE.exec(title)?.groups?.tool;
-  return tool !== undefined && isAntigravityT3McpTool(tool, rawInput);
+  return tool === undefined ? undefined : antigravityT3McpTool(tool, rawInput);
 }
 
 export function antigravityPermissionDisposition(
   policy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
+  session: { readonly modeState: AcpSessionModeState | undefined },
 ) {
   const disposition = acpPermissionDisposition(policy, request);
   if (disposition === "deny") return "deny";
+  // The provider's remembered Auto can outlive a session that does not offer it. That session
+  // runs in `default`, where agy has reviewed nothing, so the user decides every call.
+  if (
+    policy.runtimeMode === "auto" &&
+    antigravitySessionMode("auto", session.modeState) !== "auto"
+  ) {
+    return "ask";
+  }
+  const t3Tool = antigravityT3McpRequestTool(request);
   // T3 authorizes its own MCP server, so Auto and Auto-accept edits run it unasked, as Claude does.
   if (
     (policy.runtimeMode === "auto" || policy.runtimeMode === "auto-accept-edits") &&
     (policy.approvalPolicy === undefined || policy.approvalPolicy === "never") &&
-    isAntigravityT3McpRequest(request)
+    t3Tool !== undefined
+  ) {
+    return "allow";
+  }
+  // agy reports every MCP call as kind "execute", so Supervised would ask before T3's read-only tools.
+  if (
+    policy.runtimeMode === "approval-required" &&
+    policy.approvalPolicy === undefined &&
+    t3Tool !== undefined &&
+    (t3Tool === TOOL_SEARCH || READ_ONLY_T3_MCP_TOOLS.has(t3Tool))
   ) {
     return "allow";
   }
@@ -446,6 +537,26 @@ const TEXT_FILE_EXTENSIONS = new Set([
   ".conf",
 ]);
 const ANTIGRAVITY_MAX_TEXT_ATTACHMENT_BYTES = 1024 * 1024;
+
+function isCanonicalSpeechWav(bytes: Buffer) {
+  return (
+    bytes.length > 44 &&
+    bytes.length % 2 === 0 &&
+    bytes.toString("latin1", 0, 4) === "RIFF" &&
+    bytes.readUInt32LE(4) === bytes.length - 8 &&
+    bytes.toString("latin1", 8, 12) === "WAVE" &&
+    bytes.toString("latin1", 12, 16) === "fmt " &&
+    bytes.readUInt32LE(16) === 16 &&
+    bytes.readUInt16LE(20) === 1 &&
+    bytes.readUInt16LE(22) === 1 &&
+    bytes.readUInt32LE(24) === 16_000 &&
+    bytes.readUInt32LE(28) === 32_000 &&
+    bytes.readUInt16LE(32) === 2 &&
+    bytes.readUInt16LE(34) === 16 &&
+    bytes.toString("latin1", 36, 40) === "data" &&
+    bytes.readUInt32LE(40) === bytes.length - 44
+  );
+}
 const MAX_TOTAL_ATTACHMENT_BYTES = PROVIDER_SEND_TURN_MAX_FILE_BYTES;
 // agy rejects a prompt whose decoded image and audio data exceeds 30 MiB (-32602).
 const ANTIGRAVITY_MAX_INLINE_MEDIA_BYTES = 30 * 1024 * 1024;
@@ -457,6 +568,7 @@ export const buildAntigravityPrompt = Effect.fn("buildAntigravityPrompt")(functi
     attachment: NonNullable<ProviderSendTurnInput["attachments"]>[number],
   ) => string | null;
   readonly promptCapabilities: EffectAcpSchema.AgentCapabilities["promptCapabilities"];
+  readonly model?: string | undefined;
 }): Effect.fn.Return<
   ReadonlyArray<EffectAcpSchema.ContentBlock>,
   EffectAcpErrors.AcpError,
@@ -466,6 +578,8 @@ export const buildAntigravityPrompt = Effect.fn("buildAntigravityPrompt")(functi
   const path = yield* Path.Path;
   const blocks: Array<EffectAcpSchema.ContentBlock> = [];
   const text = input.input?.trim();
+  const supportsAudio =
+    input.promptCapabilities?.audio === true && antigravityModelSupportsAudioInput(input.model);
   if (text) blocks.push({ type: "text", text });
   let totalBytes = 0;
   let inlineMediaBytes = 0;
@@ -490,7 +604,7 @@ export const buildAntigravityPrompt = Effect.fn("buildAntigravityPrompt")(functi
       (attachment.type === "file" &&
         (isPastedText ||
           (audio
-            ? input.promptCapabilities?.audio !== true
+            ? !supportsAudio
             : !(pdf || textFile) || input.promptCapabilities?.embeddedContext !== true)));
     const attachmentPath = input.resolveAttachmentPath(attachment);
     if (!attachmentPath) {
@@ -501,8 +615,10 @@ export const buildAntigravityPrompt = Effect.fn("buildAntigravityPrompt")(functi
     const info = yield* fileSystem
       .stat(attachmentPath)
       .pipe(
-        Effect.mapError(() =>
-          EffectAcpErrors.AcpRequestError.invalidParams(
+        Effect.mapError((cause) =>
+          (cause.reason._tag === "NotFound"
+            ? EffectAcpErrors.AcpRequestError.invalidParams
+            : EffectAcpErrors.AcpRequestError.internalError)(
             `Could not read attachment '${attachment.name}'.`,
           ),
         ),
@@ -555,7 +671,7 @@ export const buildAntigravityPrompt = Effect.fn("buildAntigravityPrompt")(functi
       Stream.runCollect,
       Effect.map((chunks) => Buffer.concat(chunks)),
       Effect.mapError(() =>
-        EffectAcpErrors.AcpRequestError.invalidParams(
+        EffectAcpErrors.AcpRequestError.internalError(
           `Could not read attachment '${attachment.name}'.`,
         ),
       ),
@@ -567,7 +683,7 @@ export const buildAntigravityPrompt = Effect.fn("buildAntigravityPrompt")(functi
       totalBytes > MAX_TOTAL_ATTACHMENT_BYTES ||
       inlineMediaBytes > ANTIGRAVITY_MAX_INLINE_MEDIA_BYTES
     ) {
-      return yield* EffectAcpErrors.AcpRequestError.invalidParams(
+      return yield* EffectAcpErrors.AcpRequestError.internalError(
         `Attachment '${attachment.name}' changed while being read and is too large.`,
       );
     }
@@ -578,7 +694,28 @@ export const buildAntigravityPrompt = Effect.fn("buildAntigravityPrompt")(functi
         mimeType: imageMimeTypeFromBytes(bytes) ?? mimeType,
       });
     } else if (audio) {
-      blocks.push({ type: "audio", data: Buffer.from(bytes).toString("base64"), mimeType });
+      if (
+        voiceMessageDuration({ name: attachment.name, mimeType, sizeBytes: bytes.length }) !==
+          null &&
+        isCanonicalSpeechWav(bytes)
+      ) {
+        const fallbackToOriginalWavOnEncoderDefect = () => Effect.succeedNone;
+        const mp3 = yield* encodeMp3(bytes.subarray(44), 16_000, 1).pipe(
+          Stream.runCollect,
+          Effect.map((chunks) => Buffer.concat(chunks)),
+          Effect.option,
+          Effect.catchDefect(fallbackToOriginalWavOnEncoderDefect),
+        );
+        if (Option.isSome(mp3) && mp3.value.length > 0 && mp3.value.length < bytes.length) {
+          blocks.push({
+            type: "audio",
+            data: mp3.value.toString("base64"),
+            mimeType: "audio/mpeg",
+          });
+          continue;
+        }
+      }
+      blocks.push({ type: "audio", data: bytes.toString("base64"), mimeType });
     } else {
       const encoding =
         bytes[0] === 0xff && bytes[1] === 0xfe
@@ -616,15 +753,7 @@ const decodeAntigravityMcpConfig = Schema.decodeEffect(
   ),
 );
 
-const decodeAntigravityPluginPreferences = Schema.decodeEffect(
-  Schema.fromJsonString(
-    Schema.Struct({
-      plugins: Schema.optional(
-        Schema.Record(Schema.String, Schema.Struct({ enabled: Schema.optional(Schema.Boolean) })),
-      ),
-    }),
-  ),
-);
+const decodeAntigravityPluginPreferences = Schema.decodeEffect(AntigravityPluginPreferences);
 
 const decodeAntigravityPluginManifest = Schema.decodeEffect(
   Schema.fromJsonString(Schema.Struct({ disabled: Schema.optional(Schema.Boolean) })),
@@ -634,7 +763,7 @@ const decodeAntigravityPluginManifest = Schema.decodeEffect(
 // `"disabled": true` unless config.json enables it.
 const isAntigravityPluginLoaded = Effect.fn("isAntigravityPluginLoaded")(function* (
   pluginDirectory: string,
-  enabled: boolean | undefined,
+  enabled: boolean | null | undefined,
 ) {
   if (enabled === false) return false;
   const fs = yield* FileSystem.FileSystem;

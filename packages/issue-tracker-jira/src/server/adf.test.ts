@@ -33,6 +33,32 @@ describe("adf", () => {
     ]);
   });
 
+  it("keeps a paragraph that starts with a tab or spaces a paragraph", () => {
+    const paragraph = (value: string) => ({
+      type: "paragraph",
+      content: [{ type: "text", text: value }],
+    });
+    const content = [paragraph("\tTabbed"), paragraph("    four spaces"), paragraph("  # two")];
+    expect(markdownToAdf(adfToMarkdown({ type: "doc", content })).content).toEqual(content);
+  });
+
+  it("keeps indentation inside code, after a line break and in a blank paragraph", () => {
+    const text = (value: string, marks?: Array<{ type: string }>) => ({
+      type: "text",
+      text: value,
+      ...(marks === undefined ? {} : { marks }),
+    });
+    const code = [{ type: "code" }];
+    const content = [
+      { type: "paragraph", content: [text("foo\n bar", code)] },
+      { type: "paragraph", content: [text("a"), { type: "hardBreak" }, text("  b")] },
+      { type: "paragraph", content: [text("    ")] },
+    ];
+    const markdown = adfToMarkdown({ type: "doc", content });
+    expect(markdown).not.toContain("&#32;bar");
+    expect(markdownToAdf(markdown).content).toEqual(content);
+  });
+
   it("reads what markdown cannot say as text and reports it as unwritable", () => {
     const text = (value: string) => ({ type: "text", text: value });
     const paragraph = (value: string) => ({ type: "paragraph", content: [text(value)] });
@@ -104,5 +130,34 @@ describe("adf", () => {
     expect(hasUnwritableContent(document)).toBe(true);
     expect(hasUnwritableContent(markdownToAdf(MARKDOWN))).toBe(false);
     expect(adfToMarkdown(null)).toBe("");
+  });
+
+  it("maps Jira's built-in Atlassian emoji shortcodes to Unicode while preserving others", () => {
+    const emoji = (attrs: Record<string, string>) => ({ type: "emoji", attrs });
+    const space = { type: "text", text: " " };
+    const document = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            emoji({ id: "atlassian-check_mark", shortName: ":check_mark:", text: ":check_mark:" }),
+            space,
+            emoji({ id: "atlassian-warning", shortName: ":warning:" }),
+            space,
+            emoji({ shortName: ":flag_off:", text: ":flag_off:" }),
+            space,
+            emoji({ id: "1f642", shortName: ":slight_smile:", text: "🙂" }),
+            space,
+            emoji({ id: "atlassian-red_star", shortName: ":red_star:", text: ":red_star:" }),
+            space,
+            emoji({ id: "custom-site-uuid", shortName: ":check_mark:", text: ":check_mark:" }),
+          ],
+        },
+      ],
+    };
+
+    expect(adfToMarkdown(document)).toBe("✅ ⚠️ 🏳️ 🙂 :red_star: :check_mark:");
+    expect(hasUnwritableContent(document)).toBe(true);
   });
 });

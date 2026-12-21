@@ -14,6 +14,7 @@ import { FilesystemBrowseError, SourceControlProviderKind } from "@t3tools/contr
 import {
   cloneUrlProtocol,
   cloneUrlRepositoryPath,
+  gitRemoteHelperAddress,
   isScpLikeCloneUrl,
   withoutScpQuery,
 } from "@t3tools/shared/cloneUrl";
@@ -22,6 +23,7 @@ import {
   isExplicitRelativePath,
   isHostPath,
   newProjectFolderName,
+  workspaceRelativeFilePath,
 } from "@t3tools/shared/path";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
@@ -192,7 +194,11 @@ export function normalizePastedCloneUrl(input: string): string {
 
 export function getDefaultCloneUrl(
   repository: Pick<SourceControlRepositoryInfo, "provider" | "url" | "sshUrl">,
+  input?: string,
 ): string {
+  // A pasted SSH URL carries a user and port the lookup result does not report.
+  const pasted = input?.trim();
+  if (pasted && cloneUrlProtocol(pasted) === "ssh") return pasted;
   return sourceControlClients.get(repository.provider).defaultCloneTransport === "https"
     ? repository.url
     : repository.sshUrl;
@@ -280,19 +286,20 @@ export function getAddProjectInitialQuery(baseDirectory: string | null | undefin
  * so this is the `/`-separated folder the project opens at once cloned ("" when none).
  */
 export function projectSubdirectory(repositoryRoot: string | undefined, workspaceRoot: string) {
-  if (!repositoryRoot) return "";
-  const prefix = repositoryRoot.replace(/[\\/]+$/, "");
-  const rest = workspaceRoot.slice(prefix.length);
-  return workspaceRoot.startsWith(prefix) && /^[\\/]/.test(rest)
-    ? rest.slice(1).replaceAll("\\", "/")
-    : "";
+  const subdirectory = workspaceRelativeFilePath(workspaceRoot, repositoryRoot);
+  return subdirectory === null || subdirectory === "." ? "" : subdirectory;
 }
 
 export function getCloneDirectoryName(repositoryOrRemoteUrl: string | null | undefined): string {
-  const trimmed = (repositoryOrRemoteUrl ?? "").trim();
-  // Local paths keep both delimiters. SSH remotes keep a literal # in the repository path.
+  const input = (repositoryOrRemoteUrl ?? "").trim();
+  // Git names the folder after a helper's address, which only the helper can interpret.
+  const helperAddress = gitRemoteHelperAddress(input);
+  const trimmed = helperAddress ?? input;
+  // Local paths and helper addresses that are not URLs keep both delimiters. SSH remotes keep
+  // a literal # in the repository path.
   const isLocalPath =
-    !trimmed.includes("://") && (isHostPath(trimmed) || isExplicitRelativePath(trimmed));
+    !trimmed.includes("://") &&
+    (helperAddress !== null || isHostPath(trimmed) || isExplicitRelativePath(trimmed));
   const withoutQuery = isLocalPath
     ? trimmed
     : isScpLikeCloneUrl(trimmed)

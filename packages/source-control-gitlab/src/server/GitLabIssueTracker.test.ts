@@ -169,6 +169,24 @@ function tracker(
 }
 
 describe("GitLabIssueTracker", () => {
+  it.effect("reads where a project's pages are from the login its remote names", () =>
+    Effect.gen(function* () {
+      const calls: string[] = [];
+      const api = yield* tracker((args, input) => {
+        calls.push(`${input.host} ${args.join(" ")}`);
+        return encode({ web_url: "https://gitlab.example.com/group/subgroup/project" });
+      });
+      expect(
+        yield* api.getScopeUrl!({
+          cwd: "/w",
+          host: "ssh.gitlab.example.com",
+          scope: "group/subgroup/project",
+        }),
+      ).toBe("https://gitlab.example.com/group/subgroup/project");
+      expect(calls).toEqual(["ssh.gitlab.example.com api projects/group%2Fsubgroup%2Fproject"]);
+    }),
+  );
+
   it.effect("joins the detail's endpoints into the neutral issue shape", () =>
     Effect.gen(function* () {
       const hosts = new Set<string | undefined>();
@@ -468,9 +486,8 @@ describe("GitLabIssueTracker", () => {
       });
       const target = { cwd: "/w", host: "gitlab.com", scope: "acme/web", key: "42" };
       yield* api.setState!({ ...target, state: "Closed" });
-      yield* api.setState!({ ...target, state: "Open" });
-      // The category is not a state name: nothing is sent for it.
-      const error = yield* Effect.flip(api.setState!({ ...target, state: "closed" }));
+      yield* api.setState!({ ...target, state: "open" });
+      const error = yield* Effect.flip(api.setState!({ ...target, state: "Merged" }));
       expect(error).toMatchObject({ operation: "setState", reason: "failed" });
       expect(writes).toEqual([
         ["projects/acme%2Fweb/issues/42", { state_event: "close" }],

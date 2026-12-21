@@ -475,6 +475,13 @@ const make = Effect.gen(function* () {
       (isDevStartupToken ? DEV_STARTUP_TTL_HOURS : DEFAULT_ONE_TIME_TOKEN_TTL_MINUTES);
     const now = yield* DateTime.now;
     const expiresAt = DateTime.add(now, { milliseconds: Duration.toMillis(ttl) });
+    if (Number.isNaN(expiresAt.epochMilliseconds)) {
+      return yield* new PairingCredentialIssueError({
+        pairingLinkId: id,
+        subject: input?.subject ?? "one-time-token",
+        cause: new RangeError("The TTL puts the expiry date out of range."),
+      });
+    }
     const issued: IssuedBootstrapCredential = {
       id,
       credential,

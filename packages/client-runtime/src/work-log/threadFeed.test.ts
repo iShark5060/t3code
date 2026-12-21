@@ -654,6 +654,29 @@ function assistantMessage(updatedAt = "2026-06-20T00:00:03.000Z") {
 }
 
 describe("buildThreadFeed", () => {
+  it.each([false, true])(
+    "removes a streamed reply only when a steer supersedes it (%s)",
+    (superseded) => {
+      const cache = createThreadFeedCache();
+      const reply = assistantMessage();
+      const stream = projected({ ...reply, streaming: true, status: "running" }, 0);
+      expect(buildThreadFeed([stream], { cache }).map((entry) => entry.id)).toEqual([
+        reply.messageId,
+      ]);
+      const settled = projected(
+        {
+          ...reply,
+          status: "cancelled",
+          ...(superseded ? { supersededBySteer: true as const } : {}),
+        },
+        0,
+      );
+      expect(buildThreadFeed([settled], { cache }).map((entry) => entry.id)).toEqual(
+        superseded ? [] : [reply.messageId],
+      );
+    },
+  );
+
   it("hides a withdrawn reply after its replacement completes", () => {
     const reply = assistantMessage();
     const withdrawn: OrchestrationV2TurnItem = {
@@ -1831,7 +1854,7 @@ describe("buildThreadFeed", () => {
       opened.flatMap((entry) =>
         entry.type === "activity-group" ? entry.activities.map((a) => a.projectedItem.item.id) : [],
       ),
-    ).toEqual(["loaded"]);
+    ).toEqual(["loaded", "live"]);
     const present = (
       tail: ReadonlyArray<OrchestrationV2TurnItem>,
       toolCallVisibility: "showAll" | "zen" = "showAll",
@@ -1854,7 +1877,7 @@ describe("buildThreadFeed", () => {
       );
     const thinkingLabel = (rows: ReadonlyArray<ThreadFeedEntry>) => {
       const row = rows.find((entry) => entry.type === "thinking");
-      return row?.type === "thinking" ? row.label : undefined;
+      return row?.type === "thinking" && row.waitingOnSubagents ? row.label : undefined;
     };
     expect(present([]).map((row) => row.type)).toEqual(["message", "activity-group", "run-fold"]);
     expect(thinkingLabel(present([], "zen"))).toBe("Waiting on 2 subagents");
@@ -1885,7 +1908,7 @@ describe("buildThreadFeed", () => {
     ).toBeUndefined();
   });
 
-  it("does not show Thinking once the provider turn has ended or its reply is streaming", () => {
+  it("does not show Thinking once the provider turn has ended or below its latest reply", () => {
     const startedAt = "2026-04-01T00:00:01.000Z";
     const run = { runId, status: "running" as const, startedAt, completedAt: null };
     expect(
@@ -1906,6 +1929,21 @@ describe("buildThreadFeed", () => {
         (row) => row.type,
       ),
     ).toEqual(["message", "run-fold", "message"]);
+    const present = (reply: OrchestrationV2TurnItem, latestRun = run) =>
+      deriveThreadFeedPresentation(
+        buildThreadFeed([projected(userMessage(), 0), projected(reply, 1)]),
+        latestRun,
+        new Set(),
+        new Set(),
+        startedAt,
+      ).map((row) => row.type);
+    const finalAnswer = { ...assistantMessage(), phase: "final_answer" as const };
+    expect(present(finalAnswer)).toEqual(["message", "run-fold", "message"]);
+    // Untagged narration before a slow tool call, or a reply from an earlier run, keeps Thinking.
+    expect(present(assistantMessage()).at(-1)).toBe("thinking");
+    expect(present(finalAnswer, { ...run, runId: RunId.make("run-later") }).at(-1)).toBe(
+      "thinking",
+    );
   });
   it("hides tool calls or everything but the final answer", () => {
     const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;

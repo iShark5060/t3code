@@ -129,8 +129,9 @@ const WINDOW: UsageSummaryInput = {
 };
 
 const setup = Effect.gen(function* () {
-  const home = yield* Effect.promise(() =>
-    NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "usage-service-test-")),
+  // The reader reports realpath'd sources; macOS tmpdir sits behind the /var symlink.
+  const home = yield* Effect.promise(async () =>
+    NodeFSP.realpath(await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "usage-service-test-"))),
   );
   yield* Effect.addFinalizer(() =>
     Effect.promise(() => NodeFSP.rm(home, { recursive: true, force: true })),
@@ -1403,6 +1404,75 @@ describe("UsageService", () => {
       }),
   );
 
+  it.effect("counts SDK runs on this machine that Cursor's account history does not reach", () =>
+    Effect.gen(function* () {
+      const { settings, home } = yield* setup;
+      yield* TestClock.setTime(CURSOR_NOW);
+      const store = NodePath.join(home, ".cursor", "projects", "repo", "sdk-agent-store", "hash");
+      yield* Effect.promise(() => NodeFSP.mkdir(store, { recursive: true }));
+      const database = new NodeSqlite.DatabaseSync(NodePath.join(store, "index.db"));
+      database.exec(
+        "CREATE TABLE runs (run_id TEXT PRIMARY KEY, agent_id TEXT, model TEXT, usage_json TEXT, created_at TEXT)",
+      );
+      const insert = database.prepare("INSERT INTO runs VALUES (?, 'agent-1', 'grok-4.7', ?, ?)");
+      for (const [runId, hoursAgo, outputTokens] of [
+        ["run-old", 4, 100],
+        ["run-new", 1, 20],
+      ] as const) {
+        insert.run(
+          runId,
+          // The SDK's inputTokens include cache reads and writes.
+          JSON.stringify({ inputTokens: 1_000, cacheReadTokens: 600, outputTokens }),
+          DateTime.formatIso(DateTime.makeUnsafe(CURSOR_NOW - hoursAgo * HOUR_MS)),
+        );
+      }
+      insert.run("run-unfinished", null, DateTime.formatIso(DateTime.makeUnsafe(CURSOR_NOW)));
+      database.close();
+      for (const [index, testCase] of [
+        // Cursor answers an account's recent history with no events at all.
+        { events: [], output: 120, uncachedInput: 800 },
+        // An event Cursor did return may be the older run; only the run after it is added.
+        {
+          events: [{ timestampMs: CURSOR_NOW - 3 * HOUR_MS, outputTokens: 7 }],
+          output: 27,
+          uncachedInput: 400,
+        },
+      ].entries()) {
+        const cursor = makeFakeCursor();
+        cursor.state.events = testCase.events;
+        const layer = () =>
+          layerService({
+            prefix: `usage-service-cursor-sdk-store-${index}`,
+            home,
+            // With Cursor alone no summary snapshot is saved to answer the restarted read.
+            settings: withDefaultInstances({ ...settings, providerInstances: {} }, "cursor"),
+            platform: "darwin",
+            environment: { CURSOR_API_KEY: "environment-key" },
+          });
+        const summary = yield* Effect.gen(function* () {
+          const service = yield* makeWithCursor(cursor.read);
+          const summary = yield* service.readSummary({ ...WINDOW, awaitRefresh: true });
+          yield* service.awaitPersisted;
+          return summary;
+        }).pipe(Effect.provide(layer()));
+        // After a restart the account cache is fresh and nothing is refreshing, so clients
+        // never ask again: the first provisional read has to carry the local runs already.
+        const provisional = yield* Effect.gen(function* () {
+          const restarted = yield* makeWithCursor(cursor.read);
+          return yield* restarted.readSummary({ ...WINDOW, provisional: true });
+        }).pipe(Effect.provide(layer()));
+        for (const read of [summary, provisional]) {
+          const buckets = read.buckets.filter((bucket) => bucket.provider === "cursor");
+          assert.strictEqual(totalOutputTokens({ buckets }), testCase.output);
+          assert.strictEqual(
+            buckets.reduce((sum, bucket) => sum + bucket.totals.uncachedInputTokens, 0),
+            testCase.uncachedInput,
+          );
+        }
+      }
+    }),
+  );
+
   it.effect("reads the Cursor account of an API key or T3 sign-in instead of a CLI login", () =>
     Effect.gen(function* () {
       const { settings, home } = yield* setup;
@@ -1628,9 +1698,9 @@ describe("UsageService", () => {
     }),
   );
 
-  it.effect(
-    "does not count a denied Antigravity instance's T3-managed profile beside an allowed one",
-    () =>
+  it.effect.each(["denied", "disabled", "unconfigured"] as const)(
+    "skips the %s Antigravity default profile beside an allowed instance",
+    (state) =>
       Effect.gen(function* () {
         const { settings, home } = yield* setup;
         const prefix = "usage-service-antigravity-denied-test";
@@ -1646,18 +1716,18 @@ describe("UsageService", () => {
           "conversations",
         );
         yield* Effect.promise(() => writeAntigravityStep(conversations));
-        const denied = {
+        const driver = ProviderDriverKind.make("antigravity");
+        const instances: Record<string, ProviderInstanceConfig> = {};
+        if (state !== "unconfigured") {
+          instances.antigravity =
+            state === "denied" ? { driver, usageAccess: "denied" } : { driver, enabled: false };
+        }
+        const configured = {
           ...settings,
           providerInstances: {
             ...settings.providerInstances,
-            [ProviderInstanceId.make("antigravity")]: {
-              driver: ProviderDriverKind.make("antigravity"),
-              usageAccess: "denied" as const,
-            },
-            // Allowed, so the scan runs and has to skip the denied instance's profile.
-            [ProviderInstanceId.make("antigravity-work")]: {
-              driver: ProviderDriverKind.make("antigravity"),
-            },
+            ...instances,
+            [ProviderInstanceId.make("antigravity-work")]: { driver },
           },
         };
         yield* Effect.gen(function* () {
@@ -1667,7 +1737,7 @@ describe("UsageService", () => {
             summary.sources.map((source) => source.fingerprint.resolvedHomePath),
             conversations,
           );
-        }).pipe(Effect.provide(layerService({ prefix, home, settings: denied })));
+        }).pipe(Effect.provide(layerService({ prefix, home, settings: configured })));
       }),
   );
 
@@ -1757,7 +1827,8 @@ describe("UsageService", () => {
                 },
                 [ProviderInstanceId.make("grok-work")]: {
                   driver: ProviderDriverKind.make("grok"),
-                  config: { customModels: "not-a-list" },
+                  enabled: true,
+                  config: { enabled: false, customModels: "not-a-list" },
                   environment: [{ name: "GROK_HOME", value: grokHome, sensitive: false }],
                 },
               },

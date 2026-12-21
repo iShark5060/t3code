@@ -1,4 +1,5 @@
 import type { OrchestrationV2Run, OrchestrationV2RunStatus, RunId } from "@t3tools/contracts";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
@@ -190,7 +191,9 @@ export function offeredPromptSuggestion<Suggestion extends { readonly runId: Run
   suggestion: Suggestion | null | undefined,
   latestRun: (RunState & { readonly startedAt: string | null }) | null | undefined,
   runs: ReadonlyArray<OrchestrationV2Run>,
+  pendingBackgroundTasks: Parameters<typeof backgroundWorkHoldsCompletion>[0] = [],
 ): Suggestion | null {
+  if (backgroundWorkHoldsCompletion(pendingBackgroundTasks)) return null;
   const latestExecutedKeptRun = () => {
     const run = latestExecutedRun(runs.filter((candidate) => candidate.status !== "rolled_back"));
     return run === null ? null : { runId: run.id, status: run.status };

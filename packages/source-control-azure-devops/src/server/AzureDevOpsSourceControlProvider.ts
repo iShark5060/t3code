@@ -27,6 +27,12 @@ function parseAzureAuth(input: SourceControlAuthProbeInput) {
     });
   }
 
+  // `authRetryArgs` prints a project URL on the collection the extension's credential reached.
+  const projectUrl = account === undefined ? null : URL.parse(account);
+  if (projectUrl?.protocol === "https:" || projectUrl?.protocol === "http:") {
+    return providerAuth({ status: "authenticated", host: projectUrl.host });
+  }
+
   if (account !== undefined && account.length > 0) {
     return providerAuth({
       status: "authenticated",
@@ -51,6 +57,10 @@ export const discovery = {
   // (~0.25 s), and its YAML starts with the `azure-cli: <version>` line discovery shows.
   versionArgs: ["version", "--output", "yaml"],
   authArgs: ["account", "show", "--query", "user.name", "-o", "tsv"],
+  // `az devops login` tokens (the only sign-in Azure DevOps Server takes) leave no `az login` account.
+  authRetryArgs: () => [
+    ["devops", "project", "list", "--top", "1", "--query", "value[0].url", "-o", "tsv"],
+  ],
   probeTimeoutMs: AzureDevOpsCli.AZ_TIMEOUT_MS,
   parseAuth: parseAzureAuth,
   installHint:

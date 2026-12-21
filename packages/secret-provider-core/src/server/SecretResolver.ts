@@ -98,16 +98,21 @@ export const make = Effect.fn("SecretResolver.make")(function* (options: {
     readOptions,
   ) {
     const fresh = readOptions?.fresh === true;
-    const providers = yield* options.secretProviders;
-    const plans = references.map((reference) => planFor(providers, reference));
-    const isMissing = (reference: SecretReference, index: number) => {
-      const plan = plans[index];
-      return plan !== undefined && (fresh || !isCached(reference, plan));
-    };
-    if (!references.some(isMissing)) return answer(references, plans);
+    const isMissingFor =
+      (plans: ReadonlyArray<ReadablePlan | undefined>) =>
+      (reference: SecretReference, index: number) => {
+        const plan = plans[index];
+        return plan !== undefined && (fresh || !isCached(reference, plan));
+      };
+    const initialProviders = yield* options.secretProviders;
+    const initialPlans = references.map((reference) => planFor(initialProviders, reference));
+    if (!references.some(isMissingFor(initialPlans))) return answer(references, initialPlans);
 
     return yield* semaphore.withPermits(1)(
       Effect.gen(function* () {
+        const providers = yield* options.secretProviders;
+        const plans = references.map((reference) => planFor(providers, reference));
+        const isMissing = isMissingFor(plans);
         const wanted = new Map<
           string,
           {
@@ -130,7 +135,7 @@ export const make = Effect.fn("SecretResolver.make")(function* (options: {
           const values = yield* plan.driver.read(plan.config, [...byReference.keys()]);
           [...byReference.values()].forEach((sameReference, index) => {
             const value = values[index];
-            const readable = value !== undefined && value.trim() !== "";
+            const readable = value !== undefined && value !== "";
             for (const reference of sameReference) {
               answered.set(cacheKey(reference), value);
               if (!fresh || readable || !isCached(reference, plan)) {

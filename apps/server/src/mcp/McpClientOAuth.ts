@@ -8,6 +8,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FiberMap from "effect/FiberMap";
 import * as Base64Url from "effect/encoding/Base64Url";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
@@ -101,15 +102,28 @@ const OAUTH_ERROR_CODES: ReadonlySet<string> = new Set([
   "server_error",
   "temporarily_unavailable",
 ]);
+const REGISTRATION_ERROR_CODES: ReadonlySet<string> = new Set([
+  "invalid_redirect_uri",
+  "invalid_client_metadata",
+  "invalid_software_statement",
+  "unapproved_software_statement",
+]);
 const DISCOVERY_TTL_MS = 10 * 60_000;
 /** Metadata and token responses are small JSON; a larger body is not one T3 will hold. */
 const MAX_RESPONSE_BYTES = 256 * 1024;
+const MAX_SHOWN_URL_LENGTH = 256;
 /**
  * Token errors that mean the grant itself is gone. A refused client (`invalid_client`,
  * `unauthorized_client`) is a settings problem: fixing the client recovers the same grant.
  */
 const TERMINAL_OAUTH_ERRORS: ReadonlySet<string> = new Set(["invalid_grant"]);
 const REQUEST_TIMEOUT = "15 seconds";
+const CHALLENGE_TIMEOUT = "3 seconds";
+/**
+ * How long `status()` waits for discovery, and for HEAD alongside it. A GET to a Streamable HTTP
+ * MCP endpoint may open an event stream and never send headers; HEAD still answers by then.
+ */
+export const STATUS_WAIT = Duration.seconds(10);
 
 const stringOf = (value: unknown) => (typeof value === "string" ? value : undefined);
 
@@ -151,6 +165,30 @@ function parsePasted(text: string): URL | undefined {
 /** Equal as identifiers: RFC 8414 and 9728 compare them exactly, a trailing slash aside. */
 const sameIdentifier = (left: string, right: string) =>
   left.replace(/\/$/, "") === right.replace(/\/$/, "");
+
+/** A discovered URL safe to show as a pin target: never carries a query, fragment or huge path. */
+const urlToPin = (raw: string, options?: { readonly stripRootSlash?: boolean }) => {
+  if (!URL.canParse(raw)) return undefined;
+  const parsed = new URL(raw);
+  if (parsed.href.includes("?") || parsed.href.includes("#")) return undefined;
+  const formatted =
+    options?.stripRootSlash && parsed.href === `${parsed.origin}/` ? parsed.origin : parsed.href;
+  return formatted.length <= MAX_SHOWN_URL_LENGTH ? formatted : undefined;
+};
+
+const resourceCovers = (named: string, url: string) => {
+  if (sameIdentifier(named, url)) return true;
+  if (!URL.canParse(named) || !URL.canParse(url)) return false;
+  const resource = new URL(named);
+  const endpoint = new URL(url);
+  const base = resource.pathname.replace(/\/$/, "");
+  return (
+    resource.origin === endpoint.origin &&
+    resource.search === "" &&
+    resource.hash === "" &&
+    (endpoint.pathname === base || endpoint.pathname.startsWith(`${base}/`))
+  );
+};
 
 const configuredOAuth = (server: ResolvedMcpServer) =>
   server.transport.type === "http" ? server.transport.oauth : undefined;
@@ -202,14 +240,22 @@ const grantMatches = (
 };
 
 function discoveryFrom(
-  issuer: string,
+  resource: URL,
+  fetchedFor: string,
+  pinned: string | undefined,
   protectedResource: Readonly<Record<string, unknown>> | undefined,
   authServer: Readonly<Record<string, unknown>> | undefined,
 ): Discovery | null {
   // The metadata must name the issuer it was fetched for, or another server's endpoints could
-  // stand in for it (RFC 8414 §3.3).
+  // stand in for it (RFC 8414 §3.3). Only the MCP server's own origin may name another
+  // (NetSuite's API host names its app host): it is held to the address it was fetched for, or
+  // to the issuer settings pin, so it gains nothing it couldn't by naming that.
   const named = stringOf(authServer?.issuer);
-  if (named === undefined || !sameIdentifier(named, issuer)) return null;
+  if (named === undefined) return null;
+  if (!sameIdentifier(named, fetchedFor) && new URL(fetchedFor).origin !== resource.origin) {
+    return null;
+  }
+  const issuer = pinned !== undefined && sameIdentifier(named, pinned) ? pinned : fetchedFor;
   // Codes, verifiers, client secrets and refresh tokens go to these, so each must pass the
   // same policy as the server itself; a discovery document can name any address.
   const endpoint = (value: unknown) => {
@@ -302,14 +348,35 @@ const make = Effect.gen(function* () {
       .pipe(Effect.map((hex) => `mcp-client-oauth-${hex.slice(0, 32)}`));
   const urlOf = (server: ResolvedMcpServer) =>
     server.transport.type === "http" ? server.transport.url : undefined;
+  // What discovery accepts depends on the pinned issuer too.
+  const discoveryKey = (server: ResolvedMcpServer) =>
+    `${urlOf(server) ?? ""}\u0000${configuredOAuth(server)?.issuer ?? ""}`;
   const fail = (server: ResolvedMcpServer, detail: string) =>
     new McpClientOAuthError({ server: server.name, detail });
-  const refuseTrust = (server: ResolvedMcpServer) =>
-    new McpClientOAuthError({
+  const refuseTrust = (
+    server: ResolvedMcpServer,
+    discovery: Discovery,
+    untrusted: { readonly issuer: boolean; readonly tokenEndpoint: boolean },
+  ) => {
+    const issuer = untrusted.issuer
+      ? urlToPin(discovery.issuer, { stripRootSlash: true })
+      : undefined;
+    const tokenEndpoint = untrusted.tokenEndpoint ? urlToPin(discovery.tokenEndpoint) : undefined;
+    const issuerLabel = issuer === undefined ? "OAuth issuer" : `OAuth issuer (${issuer})`;
+    const tokenLabel =
+      tokenEndpoint === undefined ? "token endpoint" : `token endpoint (${tokenEndpoint})`;
+    const guidance =
+      untrusted.issuer && untrusted.tokenEndpoint
+        ? `Set its ${issuerLabel} and ${tokenLabel} to trust them.`
+        : untrusted.issuer
+          ? `Set its ${issuerLabel} to trust it.`
+          : `Set its OAuth ${tokenLabel} to trust it.`;
+    return new McpClientOAuthError({
       server: server.name,
-      detail: `${server.name} sends its sign-in to a server it doesn't trust. Set its OAuth issuer and token endpoint to trust them.`,
+      detail: `${server.name} sends its sign-in to a server it doesn't trust. ${guidance}`,
       untrusted: true,
     });
+  };
   const randomText = (bytes: number) =>
     random.randomBytes(bytes).pipe(Effect.map(Base64Url.encode));
 
@@ -340,7 +407,7 @@ const make = Effect.gen(function* () {
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
       Effect.provideService(HttpClient.TracerPropagationEnabled, false),
       Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
-      Effect.timeout(REQUEST_TIMEOUT),
+      Effect.timeout(CHALLENGE_TIMEOUT),
       Effect.map((response) => {
         const challenge = response.headers["www-authenticate"] ?? "";
         const named = /resource_metadata="([^"]+)"/i.exec(challenge)?.[1];
@@ -358,21 +425,25 @@ const make = Effect.gen(function* () {
     );
 
   /** RFC 9728 resource metadata, then RFC 8414 server metadata; null when it takes no OAuth. */
-  const discover = Effect.fn("McpClientOAuth.discover")(function* (url: string) {
+  const discover = Effect.fn("McpClientOAuth.discover")(function* (server: ResolvedMcpServer) {
+    const url = urlOf(server);
+    if (url === undefined) return null;
+    const pinned = configuredOAuth(server)?.issuer;
+    const cacheKey = discoveryKey(server);
     const now = yield* Clock.currentTimeMillis;
-    const cached = discovered.get(url);
+    const cached = discovered.get(cacheKey);
     if (cached !== undefined && now - cached.at < DISCOVERY_TTL_MS) return cached.value;
     const resource = parseCredentialDestination(url);
     if (resource === undefined) return null;
-    const resourcePath = resource.pathname === "/" ? "" : resource.pathname;
+    const resourcePath = `${resource.pathname === "/" ? "" : resource.pathname}${resource.search}`;
     const protectedResource =
       (yield* metadata(`${resource.origin}/.well-known/oauth-protected-resource${resourcePath}`)) ??
       (yield* metadata(`${resource.origin}/.well-known/oauth-protected-resource`)) ??
       (yield* challengedMetadata(resource));
     // A resource document naming another resource describes some other server (RFC 9728 §3.3).
     const named = stringOf(protectedResource?.resource);
-    if (named !== undefined && !sameIdentifier(named, url)) {
-      discovered.set(url, { at: now, value: null });
+    if (named !== undefined && !resourceCovers(named, url)) {
+      discovered.set(cacheKey, { at: now, value: null });
       return null;
     }
     const servers = protectedResource?.authorization_servers;
@@ -380,16 +451,21 @@ const make = Effect.gen(function* () {
       Array.isArray(servers) && typeof servers[0] === "string" ? servers[0] : resource.origin;
     const issuer = parseCredentialDestination(issuerText);
     if (issuer === undefined) return null;
-    const issuerPath = issuer.pathname === "/" ? "" : issuer.pathname;
+    // RFC 8414 §3.1 drops an issuer path's trailing slash before inserting the well-known part.
+    const issuerPath = issuer.pathname.replace(/\/+$/, "");
     const authServer =
       (yield* metadata(`${issuer.origin}/.well-known/oauth-authorization-server${issuerPath}`)) ??
       (yield* metadata(`${issuer.origin}/.well-known/openid-configuration${issuerPath}`)) ??
       // OpenID Connect Discovery appends to an issuer's path instead.
       (issuerPath === ""
         ? undefined
-        : yield* metadata(`${issuer.origin}${issuerPath}/.well-known/openid-configuration`));
-    const value = discoveryFrom(issuer.toString(), protectedResource, authServer);
-    discovered.set(url, { at: now, value });
+        : ((yield* metadata(`${issuer.origin}${issuerPath}/.well-known/openid-configuration`)) ??
+          // Some gateways serve RFC 8414 metadata only at the same appended location.
+          (yield* metadata(
+            `${issuer.origin}${issuerPath}/.well-known/oauth-authorization-server`,
+          ))));
+    const value = discoveryFrom(resource, issuer.toString(), pinned, protectedResource, authServer);
+    discovered.set(cacheKey, { at: now, value });
     return value;
   });
 
@@ -492,7 +568,12 @@ const make = Effect.gen(function* () {
     ).pipe(Effect.mapError(() => fail(server, `Couldn't reach ${server.name}'s sign-in server.`)));
     const clientId = stringOf(response.body?.client_id);
     if (clientId === undefined) {
-      return yield* fail(server, `${server.name} didn't register T3 Code as a client.`);
+      const sent = stringOf(response.body?.error);
+      const code = sent !== undefined && REGISTRATION_ERROR_CODES.has(sent) ? ` (${sent})` : "";
+      return yield* fail(
+        server,
+        `${server.name} didn't register T3 Code as a client${code}. Edit the server, set Client registration to Manual, and enter a client ID you registered with it.`,
+      );
     }
     return { clientId, issuedClientSecret: stringOf(response.body?.client_secret) };
   });
@@ -504,21 +585,32 @@ const make = Effect.gen(function* () {
     if (url === undefined) {
       return yield* fail(server, `${server.name} runs locally; it has no sign-in.`);
     }
-    const discovery = yield* discover(url);
+    const discovery = yield* discover(server);
     if (discovery === null) {
       return yield* fail(server, `${server.name} doesn't offer an OAuth sign-in.`);
     }
-    if (!tokenEndpointTrusted(server, discovery.issuer, discovery.tokenEndpoint)) {
-      return yield* refuseTrust(server);
-    }
-    // Nothing listens here: the user pastes back the address the browser was sent to.
-    const port = yield* random.intBetween(20_000, 60_000);
-    const redirectUri = `http://127.0.0.1:${port}/callback`;
     const registered =
       server.transport.type === "http" ? server.transport.oauth?.clientId : undefined;
+    const untrustedIssuer =
+      registered !== undefined && !configuredIssuerAllowed(server, discovery.issuer);
+    const untrustedTokenEndpoint = !tokenEndpointTrusted(
+      server,
+      discovery.issuer,
+      discovery.tokenEndpoint,
+    );
+    if (untrustedIssuer || untrustedTokenEndpoint) {
+      return yield* refuseTrust(server, discovery, {
+        issuer: untrustedIssuer,
+        tokenEndpoint: untrustedTokenEndpoint,
+      });
+    }
+    // Nothing listens here: the user pastes back the address the browser was sent to.
+    // Clients we register get localhost: some firewalls refuse a literal 127.0.0.1 (Typeform
+    // answers 403). Configured clients keep 127.0.0.1, the loopback address users registered.
+    const port = yield* random.intBetween(20_000, 60_000);
+    const redirectUri = `http://${registered === undefined ? "localhost" : "127.0.0.1"}:${port}/callback`;
     let client: { readonly clientId: string; readonly issuedClientSecret: string | undefined };
     if (registered !== undefined) {
-      if (!configuredIssuerAllowed(server, discovery.issuer)) return yield* refuseTrust(server);
       client = { clientId: registered, issuedClientSecret: undefined };
     } else if (discovery.registrationEndpoint !== undefined) {
       client = yield* register(server, discovery.registrationEndpoint, redirectUri);
@@ -597,13 +689,23 @@ const make = Effect.gen(function* () {
         "That isn't an address. Paste the whole address from your browser.",
       );
     }
-    if (
-      `${callback.origin}${callback.pathname}` !== attempt.redirectUri ||
-      callback.searchParams.get("state") !== attempt.state
-    ) {
+    if (`${callback.origin}${callback.pathname}` !== attempt.redirectUri) {
       return yield* fail(
         server,
-        "That address isn't from this sign-in. Paste the address your browser went to after you approved.",
+        `The redirect address doesn't match. Paste the full address starting with ${attempt.redirectUri} from your browser.`,
+      );
+    }
+    const state = callback.searchParams.get("state");
+    if (!state) {
+      return yield* fail(
+        server,
+        "The address is missing the state parameter. Copy the entire address from your browser, including everything after the question mark.",
+      );
+    }
+    if (state !== attempt.state) {
+      return yield* fail(
+        server,
+        "The state doesn't match this sign-in. Use the address from the most recent sign-in tab.",
       );
     }
     const code = callback.searchParams.get("code");
@@ -660,9 +762,9 @@ const make = Effect.gen(function* () {
         unsaved.delete(key);
         // A newer sign-in may have started while this one saved; leave its attempt alone.
         if (pending.get(key) === attempt) pending.delete(key);
+        yield* keepFresh(key, server, grant);
       }),
     );
-    yield* keepFresh(key, server, grant);
   });
 
   /**
@@ -675,84 +777,84 @@ const make = Effect.gen(function* () {
   ): Effect.Effect<StoredToken | undefined> =>
     keyOf(server).pipe(
       Effect.flatMap((key) =>
-        refreshLock
-          .withLock(
-            key,
-            Effect.gen(function* () {
-              const stored = yield* readStored(server);
-              if (Option.isNone(stored)) return undefined;
-              const token = stored.value;
-              if (unsaved.has(key)) {
-                yield* writeStored(server, token).pipe(
-                  Effect.tap(() => Effect.sync(() => unsaved.delete(key))),
-                  Effect.ignore,
-                );
-              }
-              const now = yield* Clock.currentTimeMillis;
-              const rejected = refused !== undefined && refused === token.accessToken;
-              if (
-                !rejected &&
-                (token.expiresAt === undefined || token.expiresAt - now > REFRESH_MARGIN_MS)
-              ) {
-                return token;
-              }
-              if (token.refreshToken === undefined) {
-                // A token that still works lasts until it expires; then the user signs in again.
-                if (!rejected && token.expiresAt !== undefined && token.expiresAt > now)
-                  return token;
-                yield* forget(server);
-                return undefined;
-              }
-              const refreshed = yield* tokenRequest(
-                server,
-                token.tokenEndpoint,
-                {
-                  grant_type: "refresh_token",
-                  refresh_token: token.refreshToken,
-                  resource: token.resource,
-                },
-                { id: token.clientId, secret: clientSecretOf(server, token) },
-                token.basicAuth === true,
-              ).pipe(Effect.result);
-              if (refreshed._tag === "Failure") {
-                // The request took time: the old token must still be good now, not when it began.
-                const after = yield* Clock.currentTimeMillis;
-                const usable =
-                  !rejected && token.expiresAt !== undefined && token.expiresAt > after
-                    ? token
-                    : undefined;
-                // Only a refused grant is forgotten; an outage keeps it for the next try.
-                if (refreshed.failure.rejected === true && usable === undefined) {
-                  yield* forget(server);
-                }
-                return usable;
-              }
-              // A refresh without `expires_in` leaves no expiry, not the old token's.
-              const { expiresAt: _previous, ...kept } = token;
-              const next: StoredToken = {
-                ...kept,
-                ...refreshed.success,
-                refreshToken: refreshed.success.refreshToken ?? token.refreshToken,
-              };
-              // The issuer may already have retired the old refresh token: until the new grant is
-              // saved, it stays the one this process uses.
-              yield* writeStored(server, next).pipe(
+        refreshLock.withLock(
+          key,
+          Effect.gen(function* () {
+            const stored = yield* readStored(server);
+            if (Option.isNone(stored)) return undefined;
+            const token = stored.value;
+            if (unsaved.has(key)) {
+              yield* writeStored(server, token).pipe(
                 Effect.tap(() => Effect.sync(() => unsaved.delete(key))),
-                Effect.catch(() =>
-                  Effect.sync(() => unsaved.set(key, next)).pipe(
-                    Effect.andThen(
-                      Effect.logWarning("mcp-client-oauth.save-failed", { server: server.name }),
-                    ),
+                Effect.ignore,
+              );
+            }
+            const now = yield* Clock.currentTimeMillis;
+            const rejected = refused !== undefined && refused === token.accessToken;
+            if (
+              !rejected &&
+              (token.expiresAt === undefined || token.expiresAt - now > REFRESH_MARGIN_MS)
+            ) {
+              return token;
+            }
+            if (token.refreshToken === undefined) {
+              // A token that still works lasts until it expires; then the user signs in again.
+              if (!rejected && token.expiresAt !== undefined && token.expiresAt > now) return token;
+              yield* forget(server);
+              return undefined;
+            }
+            const refreshed = yield* tokenRequest(
+              server,
+              token.tokenEndpoint,
+              {
+                grant_type: "refresh_token",
+                refresh_token: token.refreshToken,
+                resource: token.resource,
+              },
+              { id: token.clientId, secret: clientSecretOf(server, token) },
+              token.basicAuth === true,
+            ).pipe(Effect.result);
+            if (refreshed._tag === "Failure") {
+              // The request took time: the old token must still be good now, not when it began.
+              const after = yield* Clock.currentTimeMillis;
+              const usable =
+                !rejected && token.expiresAt !== undefined && token.expiresAt > after
+                  ? token
+                  : undefined;
+              // Only a refused grant is forgotten; an outage keeps it for the next try.
+              if (refreshed.failure.rejected === true && usable === undefined) {
+                yield* forget(server);
+              }
+              return usable;
+            }
+            // A refresh without `expires_in` leaves no expiry, not the old token's.
+            const { expiresAt: _previous, ...kept } = token;
+            const next: StoredToken = {
+              ...kept,
+              ...refreshed.success,
+              refreshToken: refreshed.success.refreshToken ?? token.refreshToken,
+            };
+            // The issuer may already have retired the old refresh token: until the new grant is
+            // saved, it stays the one this process uses.
+            yield* writeStored(server, next).pipe(
+              Effect.tap(() => Effect.sync(() => unsaved.delete(key))),
+              Effect.catch(() =>
+                Effect.sync(() => unsaved.set(key, next)).pipe(
+                  Effect.andThen(
+                    Effect.logWarning("mcp-client-oauth.save-failed", { server: server.name }),
                   ),
                 ),
-              );
-              return next;
-              // A caller that stops must not abandon a refresh between the issuer rotating the
-              // grant and its save. Waiting for the lock stays interruptible, and each request
-              // still ends at its own timeout.
-            }).pipe(Effect.uninterruptible),
-          )
-          .pipe(Effect.tap((token) => keepFresh(key, server, token))),
+              ),
+            );
+            return next;
+            // A caller that stops must not abandon a refresh between the issuer rotating the
+            // grant and its save. Waiting for the lock stays interruptible, and each request
+            // still ends at its own timeout.
+          }).pipe(
+            Effect.tap((token) => keepFresh(key, server, token)),
+            Effect.uninterruptible,
+          ),
+        ),
       ),
     );
 
@@ -807,10 +909,26 @@ const make = Effect.gen(function* () {
     const url = urlOf(server);
     if (url === undefined) return undefined;
     if ((yield* freshToken(server)) !== undefined) return "signedIn" as const;
-    if ((yield* discover(url)) !== null) return "signedOut" as const;
-    if (yield* answers(url)) return "noSignIn" as const;
+    const now = yield* Clock.currentTimeMillis;
+    const cached = discovered.get(discoveryKey(server));
+    if (cached !== undefined && now - cached.at < DISCOVERY_TTL_MS && cached.value !== null) {
+      return "signedOut" as const;
+    }
+    // Discovery that runs out of time caches nothing, so the next check asks again.
+    const reachable = yield* Effect.forkChild(
+      answers(url).pipe(
+        Effect.timeoutOption(STATUS_WAIT),
+        Effect.map(Option.getOrElse(() => false)),
+      ),
+    );
+    const discovery = yield* discover(server).pipe(Effect.timeoutOption(STATUS_WAIT));
+    if (Option.isSome(discovery) && discovery.value !== null) {
+      yield* Fiber.interrupt(reachable);
+      return "signedOut" as const;
+    }
+    if (yield* Fiber.join(reachable)) return "noSignIn" as const;
     // Asked again next time, rather than reporting a server that's back as having no sign-in.
-    discovered.delete(url);
+    discovered.delete(discoveryKey(server));
     return "unreachable" as const;
   });
 
@@ -836,8 +954,6 @@ const make = Effect.gen(function* () {
 
   const signOut = Effect.fn("McpClientOAuth.signOut")(function* (server: ResolvedMcpServer) {
     const key = yield* keyOf(server);
-    backgroundGrants.delete(key);
-    yield* FiberMap.remove(backgroundRefreshes, key);
     yield* refreshLock.withLock(
       key,
       Effect.gen(function* () {
@@ -849,7 +965,9 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(() => fail(server, `Couldn't sign out of ${server.name}.`)));
         // Only now: if the removal failed, a rotated grant held here is still the current one.
         unsaved.delete(key);
-      }),
+        backgroundGrants.delete(key);
+        yield* FiberMap.remove(backgroundRefreshes, key);
+      }).pipe(Effect.uninterruptible),
     );
   });
 

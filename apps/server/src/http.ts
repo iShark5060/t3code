@@ -19,13 +19,18 @@ import {
   FILE_PREVIEW_SCROLL_SCRIPT,
   HTML_RENDER_ESCAPE_SCRIPT,
   HTML_RENDER_FULLSCREEN_PARAM,
+  HTML_RENDER_PREVENT_DOWNLOAD_DRAG_PARAM,
+  HTML_RENDER_PREVENT_DOWNLOAD_DRAG_SCRIPT,
 } from "@t3tools/shared/htmlRender";
 import { hostPreviewMimeTypeFromExtension } from "@t3tools/shared/filePreview";
 import {
+  DESKTOP_CONTROL_PROOF_HEADER,
+  DESKTOP_CONTROL_SOCKET_PATH,
   DESKTOP_READINESS_CHALLENGE_MAX_LENGTH,
   DESKTOP_READINESS_CHALLENGE_PARAM,
   DESKTOP_READINESS_PROOF_PATH,
   desktopReadinessProof,
+  isValidDesktopControlSocketProof,
 } from "@t3tools/shared/desktopReadinessProof";
 import { decodeOtlpTraceRecords } from "@t3tools/shared/observability";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
@@ -37,6 +42,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -59,9 +65,12 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { OtlpTracer, OtlpSerialization } from "effect/observability";
 
 import * as ServerConfig from "./config.ts";
+import * as DesktopTelemetryReceiver from "./resourceTelemetry/DesktopTelemetryReceiver.ts";
 import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
+import * as PreviewManager from "./preview/Manager.ts";
 import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.ts";
 import { statMediaFile, streamMediaFile, type OpenMediaFile } from "./assets/MediaFile.ts";
+import { makeEnsureLocalFile } from "./workspace/cloudOnlyFile.ts";
 import {
   ATTACHMENT_UPLOAD_ROUTE_PREFIX,
   storeAttachmentUpload,
@@ -280,7 +289,7 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     readonly file?: OpenMediaFile;
     readonly renderIntent?: "mcp-app" | "file-preview";
     readonly mcpAppDocumentProof?: string;
-    readonly forwardHtmlEscape?: boolean;
+    readonly htmlRenderScript?: string;
   },
   rangeHeader?: string,
   ifRangeHeader?: string,
@@ -339,7 +348,7 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     }
   }
   if (
-    asset.forwardHtmlEscape &&
+    asset.htmlRenderScript &&
     !asset.download &&
     headers["Content-Type"] === "text/html; charset=utf-8"
   ) {
@@ -350,7 +359,7 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     return HttpServerResponse.stream(
       fs
         .stream(asset.path)
-        .pipe(Stream.concat(Stream.make(new TextEncoder().encode(HTML_RENDER_ESCAPE_SCRIPT)))),
+        .pipe(Stream.concat(Stream.make(new TextEncoder().encode(asset.htmlRenderScript)))),
       { headers },
     );
   }
@@ -499,6 +508,29 @@ const compressSync = (
   }
 };
 
+const encodedResponse = (
+  response: HttpServerResponse.HttpServerResponse,
+  algorithm: HttpPlatform.CompressionAlgorithm,
+  compressed: Uint8Array,
+  contentType: string | undefined,
+) => {
+  const vary = response.headers.vary;
+  const varyHasEncoding = vary?.toLowerCase().includes("accept-encoding") === true;
+  const etag = response.headers.etag;
+  return HttpServerResponse.setHeaders(
+    HttpServerResponse.setBody(
+      response,
+      HttpBody.uint8Array(compressed, response.headers["content-type"] ?? contentType),
+    ),
+    {
+      "content-length": String(compressed.byteLength),
+      "content-encoding": algorithm,
+      vary: varyHasEncoding ? vary : vary ? `${vary}, Accept-Encoding` : "Accept-Encoding",
+      ...(etag !== undefined && !etag.startsWith("W/") ? { etag: `W/${etag}` } : {}),
+    },
+  );
+};
+
 const withSyncCompression = (compression: HttpPlatform.Compression): HttpPlatform.Compression => ({
   algorithms: compression.algorithms,
   compressResponse(response, algorithm, options) {
@@ -506,23 +538,64 @@ const withSyncCompression = (compression: HttpPlatform.Compression): HttpPlatfor
     if (body._tag !== "Uint8Array" || body.body.byteLength > SYNC_COMPRESSION_MAX_BYTES) {
       return compression.compressResponse(response, algorithm, options);
     }
-    const compressed = compressSync(body.body, algorithm, options?.level);
-    const vary = response.headers.vary;
-    const varyHasEncoding = vary?.toLowerCase().includes("accept-encoding") === true;
-    const etag = response.headers.etag;
     return Effect.succeed(
-      HttpServerResponse.setHeaders(
-        HttpServerResponse.setBody(
-          response,
-          HttpBody.uint8Array(compressed, response.headers["content-type"] ?? body.contentType),
-        ),
-        {
-          "content-length": String(compressed.byteLength),
-          "content-encoding": algorithm,
-          vary: varyHasEncoding ? vary : vary ? `${vary}, Accept-Encoding` : "Accept-Encoding",
-          ...(etag !== undefined && !etag.startsWith("W/") ? { etag: `W/${etag}` } : {}),
-        },
+      encodedResponse(
+        response,
+        algorithm,
+        compressSync(body.body, algorithm, options?.level),
+        body.contentType,
       ),
+    );
+  },
+});
+
+interface ImmutableAsset {
+  readonly encodings: Map<HttpPlatform.CompressionAlgorithm, Uint8Array>;
+  readonly size: number;
+  readonly contentType: string;
+  readonly read: Effect.Effect<Uint8Array, PlatformError.PlatformError>;
+}
+
+// The static route marks GET bodies of hashed build assets here. Compression is negotiated
+// after the route returns, so this is how the encoder finds the asset's cached encodings.
+const immutableAssetBodies = new WeakMap<HttpBody.HttpBody, ImmutableAsset>();
+
+// Every fresh browser asks for the same hashed build assets, so each is compressed once per
+// encoding and file version. A miss reads the whole file before compressing: one code path
+// then covers opened files and Electron's no-handle fallback, whatever their size.
+const withImmutableAssetCache = (
+  compression: HttpPlatform.Compression,
+): HttpPlatform.Compression => ({
+  algorithms: compression.algorithms,
+  compressResponse(response, algorithm, options) {
+    const asset = immutableAssetBodies.get(response.body);
+    if (asset === undefined) return compression.compressResponse(response, algorithm, options);
+    const cached = asset.encodings.get(algorithm);
+    if (cached !== undefined) {
+      return Effect.succeed(encodedResponse(response, algorithm, cached, asset.contentType));
+    }
+    return asset.read.pipe(
+      Effect.flatMap((bytes) =>
+        compression
+          .compressResponse(
+            HttpServerResponse.setBody(
+              response,
+              HttpBody.uint8Array(bytes, response.headers["content-type"] ?? asset.contentType),
+            ),
+            algorithm,
+            options,
+          )
+          .pipe(
+            Effect.map((encoded) => {
+              // A file truncated while it was read must not become the cached copy.
+              if (bytes.byteLength === asset.size && encoded.body._tag === "Uint8Array") {
+                asset.encodings.set(algorithm, encoded.body.body);
+              }
+              return encoded;
+            }),
+          ),
+      ),
+      Effect.orElseSucceed(() => HttpServerResponse.text("Internal Server Error", { status: 500 })),
     );
   },
 });
@@ -538,7 +611,7 @@ export const layerHttpCompression = HttpRouter.middleware(
     compressionMiddleware(httpApp).pipe(
       Effect.updateService(HttpPlatform.HttpPlatform, (platform) => ({
         ...platform,
-        compression: withSyncCompression(platform.compression),
+        compression: withImmutableAssetCache(withSyncCompression(platform.compression)),
       })),
     ),
   { global: true },
@@ -587,9 +660,7 @@ export const layerBrowserApiCors = Layer.unwrap(
       (httpEffect) => {
         const withWildcardCors = wildcardCors(httpEffect);
         const withDevCors = devCors ? devCors(httpEffect) : undefined;
-        return Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
-          const path = request.url.split("?", 1)[0];
-          if (path === MCP_HTTP_PATH || path?.startsWith(`${MCP_HTTP_PATH}/up/`)) return httpEffect;
+        const applyCors = (request: HttpServerRequest.HttpServerRequest) => {
           if (!withDevCors) return withWildcardCors;
           if (request.headers.origin !== undefined) return withDevCors;
           if (request.method === "OPTIONS") {
@@ -598,6 +669,26 @@ export const layerBrowserApiCors = Layer.unwrap(
           return HttpEffect.appendPreResponseHandler((_request, response) =>
             Effect.succeed(withVaryOrigin(response)),
           ).pipe(Effect.andThen(withWildcardCors));
+        };
+        return Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
+          const path = request.url.split("?", 1)[0];
+          if (path === MCP_HTTP_PATH || path?.startsWith(`${MCP_HTTP_PATH}/up/`)) return httpEffect;
+          const response = applyCors(request);
+          // Chromium's Private Network Access blocks public HTTPS pages from reaching LAN or
+          // tailnet servers unless the preflight grants it; Effect's cors does not.
+          if (
+            request.method === "OPTIONS" &&
+            request.headers["access-control-request-private-network"] === "true"
+          ) {
+            return Effect.map(response, (preflight) =>
+              HttpServerResponse.setHeader(
+                preflight,
+                "access-control-allow-private-network",
+                "true",
+              ),
+            );
+          }
+          return response;
         });
       },
       { global: true },
@@ -680,6 +771,30 @@ export const layerDesktopReadinessProofRoute = HttpRouter.add(
       return HttpServerResponse.empty({ status: 404 });
     }
     return HttpServerResponse.text(yield* desktopReadinessProof(secret, challenge));
+  }),
+);
+
+// The WSL backend's update channel to its desktop app, which cannot pass it a control fd.
+export const layerDesktopControlSocketRoute = HttpRouter.add(
+  "GET",
+  DESKTOP_CONTROL_SOCKET_PATH,
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const secret = config.desktopReadinessSecret;
+    const proof = request.headers[DESKTOP_CONTROL_PROOF_HEADER];
+    if (
+      secret === undefined ||
+      config.desktopTelemetryControlFd !== undefined ||
+      typeof proof !== "string" ||
+      !(yield* isValidDesktopControlSocketProof(secret, proof))
+    ) {
+      return HttpServerResponse.empty({ status: 404 });
+    }
+    const receiver = yield* DesktopTelemetryReceiver.DesktopTelemetryReceiver;
+    const socket = yield* request.upgrade;
+    yield* receiver.serveDesktopControlSocket(socket).pipe(Effect.scoped);
+    return HttpServerResponse.empty();
   }),
 );
 
@@ -789,9 +904,12 @@ export const layerAssetRoute = HttpRouter.add(
       return HttpServerResponse.text("Not Found", { status: 404 });
     }
 
+    const relativePath = suffix.slice(separatorIndex + 1);
+    const preview = yield* Effect.serviceOption(PreviewManager.PreviewManager);
     const asset = yield* resolveAsset(
       suffix.slice(0, separatorIndex),
-      suffix.slice(separatorIndex + 1),
+      relativePath,
+      Option.isNone(preview) ? undefined : () => preview.value.showsAssetPath(relativePath),
     );
     if (!asset) {
       return HttpServerResponse.text("Not Found", { status: 404 });
@@ -836,8 +954,24 @@ export const layerAssetRoute = HttpRouter.add(
         ),
       );
     }
+    const ensureLocalFile = yield* makeEnsureLocalFile;
+    if (!(yield* ensureLocalFile(asset.path))) {
+      return HttpServerResponse.text(
+        "The file is stored in the cloud and has not downloaded yet.",
+        {
+          status: 503,
+          headers: { "cache-control": "private, no-store", "x-content-type-options": "nosniff" },
+        },
+      );
+    }
+    const { searchParams } = url.value;
+    const htmlRenderScript =
+      (searchParams.has(HTML_RENDER_FULLSCREEN_PARAM) ? HTML_RENDER_ESCAPE_SCRIPT : "") +
+      (searchParams.has(HTML_RENDER_PREVENT_DOWNLOAD_DRAG_PARAM)
+        ? HTML_RENDER_PREVENT_DOWNLOAD_DRAG_SCRIPT
+        : "");
     return yield* assetFileResponse(
-      { ...asset, forwardHtmlEscape: url.value.searchParams.has(HTML_RENDER_FULLSCREEN_PARAM) },
+      { ...asset, htmlRenderScript },
       request.method === "GET" ? request.headers.range : undefined,
       request.headers["if-range"],
       request.method === "HEAD" ? "HEAD" : "GET",
@@ -981,10 +1115,17 @@ const streamStaticFile = (file: FileSystem.File, size: bigint) =>
 const SPA_FRAME_HEADERS = {
   "Content-Security-Policy": "frame-ancestors 'none'",
   "X-Frame-Options": "DENY",
+  "Referrer-Policy": "same-origin",
 };
 
 const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
-  function* (immutableBuildAssets: ReadonlySet<string>) {
+  function* (
+    immutableBuildAssets: ReadonlySet<string>,
+    encodedAssets: Map<
+      string,
+      { readonly etag: string; readonly encodings: ImmutableAsset["encodings"] }
+    >,
+  ) {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const url = requestUrl(request);
 
@@ -1104,29 +1245,61 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     }
 
     const contentType = isHtml ? "text/html; charset=utf-8" : mimeType;
+    // The ETag names the file version, so a replaced file is compressed again. HEAD is left
+    // out because its body is never read.
+    const cacheEncodings = (
+      response: HttpServerResponse.HttpServerResponse,
+      version: string | undefined,
+      size: number,
+      read: ImmutableAsset["read"],
+    ) => {
+      if (!immutable || version === undefined || request.method === "HEAD") return response;
+      let encoded = encodedAssets.get(relativePath);
+      if (encoded?.etag !== version) {
+        encoded = { etag: version, encodings: new Map() };
+        encodedAssets.set(relativePath, encoded);
+      }
+      immutableAssetBodies.set(response.body, {
+        encodings: encoded.encodings,
+        size,
+        contentType,
+        read,
+      });
+      return response;
+    };
     if (opened.file === null && request.method !== "HEAD") {
       const fileSystem = yield* FileSystem.FileSystem;
       // Complete fallback reads before success headers; stream errors arrive too late for a 500.
       const bytes = yield* fileSystem.readFile(filePath);
       const info = yield* fileSystem.stat(filePath);
-      return HttpServerResponse.uint8Array(bytes, {
-        headers: {
-          "Cache-Control": cacheControl,
-          ...(isHtml ? SPA_FRAME_HEADERS : {}),
-          ...validators({ ...info, size: ByteSize.bytes(bytes.byteLength) }),
-        },
-        contentType,
-      });
+      const fallbackValidators = validators({ ...info, size: ByteSize.bytes(bytes.byteLength) });
+      return cacheEncodings(
+        HttpServerResponse.uint8Array(bytes, {
+          headers: {
+            "Cache-Control": cacheControl,
+            ...(isHtml ? SPA_FRAME_HEADERS : {}),
+            ...fallbackValidators,
+          },
+          contentType,
+        }),
+        fallbackValidators.ETag,
+        bytes.byteLength,
+        Effect.succeed(bytes),
+      );
     }
     // The request scope closes the handle for GET, HEAD, 304, errors, and cancellation.
     // HEAD still passes through compression, which selects headers without reading the stream.
-    return HttpServerResponse.stream(
-      opened.file === null ? Stream.empty : streamStaticFile(opened.file, fileInfo.size),
-      {
+    const stream =
+      opened.file === null ? Stream.empty : streamStaticFile(opened.file, fileInfo.size);
+    return cacheEncodings(
+      HttpServerResponse.stream(stream, {
         headers,
         contentType,
         contentLength: Number(fileInfo.size),
-      },
+      }),
+      etag,
+      Number(fileInfo.size),
+      Stream.runCollect(stream).pipe(Effect.map((chunks) => Buffer.concat(chunks))),
     );
   },
   Effect.catchTags({
@@ -1137,6 +1310,8 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
 
 export const layerStaticAndDevRoute = Layer.unwrap(
   loadImmutableBuildAssets.pipe(
-    Effect.map((assets) => HttpRouter.add("GET", "*", handleStaticAndDevRequest(assets))),
+    Effect.map((assets) =>
+      HttpRouter.add("GET", "*", handleStaticAndDevRequest(assets, new Map())),
+    ),
   ),
 );

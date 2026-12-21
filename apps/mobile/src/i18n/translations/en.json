@@ -4482,12 +4482,12 @@
     ["organization"],
     "'s policy does not allow project worktree layout commands."
   ],
-  "b13dfb8a465528df": [
+  "055f9995311fcf86": [
     "Prepare context while the agent works with ",
     ["providers"],
     ". For ",
     ["openCode"],
-    ", changes apply the next time T3 Code starts the server. In Codex tests, pauses fell from 7–8 seconds to about 20 ms. Codex requires remote compaction v2 and applies changes on the next turn."
+    ", changes apply the next time T3 Code starts the server. In Codex tests, pauses fell from 7–8 seconds to about 20 ms. Codex needs CLI 0.163 or later."
   ],
   "5d32a2f2dc3fa825": "Use default",
   "9166fb07e13f1ba7": "When you return",
@@ -4794,6 +4794,7 @@
       }
     ]
   ],
+  "aff588f544649c09": [["instances"], ": ", ["notice"]],
   "59f4536684883ae6": [
     "No project in this environment can read ",
     ["host"],
@@ -7295,6 +7296,11 @@
   "1519e7e4a83d00bb": "Failed to connect. Reconnecting...",
   "279a88b41264b2ee": "Pull request routing preferences are unavailable on this client.",
   "6321741d2a855181": "This environment does not have a saved connection endpoint.",
+  "d6aa71d561ac0bcd": [
+    "That machine reports the same environment ID as ",
+    ["host"],
+    ", so it can't be added. This happens when one machine's T3 data was copied to another."
+  ],
   "d1e6755c9ba29266": [
     "That address claims to be ",
     ["host"],
@@ -8170,6 +8176,8 @@
       }
     ]
   ],
+  "bf01549bbbaa9ae7": "Goal commands must run as a separate turn.",
+  "ae885314e551dcba": "Queued message is still loading.",
   "45fefda8ed839d5d": "Could not synchronize the thread.",
   "da591440b6b0d949": "Could not load earlier activity.",
   "716d2957c562c136": "Work history changed. Retry loading it.",
@@ -8251,6 +8259,7 @@
   "f1a5c9265c6696b0": "Declined command",
   "0e2fac3a29f00795": "Stopped command",
   "88a050751d858e0e": "Ran command",
+  "0cfbaaa7b9cc0a58": "Changed files",
   "07376fb60aafbb40": ["Declined · ", ["path"]],
   "fab434b13ad60559": ["Stopped · ", ["path"]],
   "ab679a5ba95bf9b2": ["Failed to create ", ["label"]],
@@ -8310,6 +8319,13 @@
     ]
   ],
   "87c10abe82b4aaef": "Searched files",
+  "bb83060b761c8f25": "Always allow",
+  "53ba69bbc26f9ad6": "Allow for this thread",
+  "bf587ec07350b1ba": "Always allow this session",
+  "a33947f17a81a235": "Approve",
+  "b4707ca271ed6492": "Decline",
+  "9b21cb7d12ee73d7": "Deny",
+  "c4a614427d045f96": "Cancel",
   "7701f3e9568afec7": [
     [
       "count",
@@ -10330,6 +10346,7 @@
   "b8b564f4038a8c82": [["days"], "d ", ["hours"], "h"],
   "f721d8b0131c9d36": [["label"], " · ", ["count"], " left · expires in ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], " left"],
+  "67c807957d43f2a9": "can't be used yet",
   "f9caec72d5132aad": "Use",
   "ba8e8fdf3b1af88d": [["label"], ": ", ["description"], " This cannot be undone."],
   "749971a0806cfceb": "No reset credits banked",

@@ -510,16 +510,21 @@ export const make = Effect.gen(function* () {
                           "Relay client did not start after the update",
                           status,
                         );
-                        // The supervisor skips exits while detached; request recovery explicitly.
-                        const previousRunning = previous
-                          ? yield* previous.child.isRunning.pipe(Effect.orElseSucceed(() => false))
-                          : false;
-                        if (previous && previousRunning) {
+                        // Restore ownership before probing so the supervisor cannot miss an exit.
+                        if (previous) {
                           yield* Ref.set(activeRef, previous);
-                        } else {
-                          yield* stopConnector(previous);
-                          yield* Queue.offer(recoveryRequests, desiredConfig);
+                          const previousRunning = yield* previous.child.isRunning.pipe(
+                            Effect.orElseSucceed(() => false),
+                          );
+                          if (previousRunning) {
+                            return;
+                          }
+                          yield* Ref.update(activeRef, (current) =>
+                            current === previous ? null : current,
+                          );
                         }
+                        yield* stopConnector(previous);
+                        yield* Queue.offer(recoveryRequests, desiredConfig);
                         return;
                       }
                       if (previous) {
@@ -969,6 +974,8 @@ export const make = Effect.gen(function* () {
                   // user's own value wins; reading it finds any spelling on Windows, where a second
                   // spelling of the name would lose to this one.
                   ...(env.TUNNEL_POST_QUANTUM?.trim() ? {} : { TUNNEL_POST_QUANTUM: "true" }),
+                  // Go >= 1.24 aborts at startup when a removed GODEBUG setting (e.g. tlskyber=0) is inherited.
+                  GODEBUG: undefined,
                   TUNNEL_TOKEN: config.connectorToken,
                 },
                 shell: false,
