@@ -3170,6 +3170,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             : flavor.extractSubagentUpdate?.(tool);
         let turnAttached = yield* Deferred.make<boolean>();
         const activeSessionId = yield* Ref.make<string | null>(null);
+        const hydratedSessionId = yield* Ref.make<string | null>(null);
         // Tracks a session reopened via `session/resume` until its first non-continuation prompt.
         const resumedSessionAwaitingFirstPrompt = yield* Ref.make<string | null>(null);
         // Reported through hasPendingBackgroundWorkForThread so the run keeps ingesting their replies.
@@ -11188,6 +11189,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               resumedSessionAwaitingFirstPrompt,
               usedResume ? activatedSession.sessionId : null,
             );
+            yield* Ref.set(hydratedSessionId, usedResume ? null : activatedSession.sessionId);
             return activatedSession;
           }).pipe(
             Effect.onError(() => Ref.set(loadingSessionId, null)),
@@ -12793,6 +12795,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           );
           yield* Ref.set(runtimeRestartRequired, false);
           yield* Ref.set(activeSessionId, null);
+          yield* Ref.set(hydratedSessionId, null);
           yield* Ref.set(resumedSessionAwaitingFirstPrompt, null);
           yield* Ref.set(activeSessionSetup, null);
           yield* resetPublishedCatalogKey;
@@ -14982,7 +14985,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     snapshotInput.providerThread.appThreadId,
                   ).pipe(Effect.ensuring(Effect.suspend(() => reportStartupPhase(undefined))));
                   const sessionId = yield* nativeThreadId(driver, snapshotInput.providerThread);
-                  if ((yield* Ref.get(activeSessionId)) !== sessionId) {
+                  const activeTurnForSession =
+                    (yield* Ref.get(activeTurn))?.nativeThreadId === sessionId;
+                  if (
+                    (yield* Ref.get(activeSessionId)) !== sessionId ||
+                    ((yield* Ref.get(hydratedSessionId)) !== sessionId && !activeTurnForSession)
+                  ) {
                     if (!capabilities.threads.canReadThreadSnapshot) {
                       return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                         driver,
@@ -15004,6 +15012,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                         snapshotInput.providerThread.appThreadId,
                       ),
                     );
+                    yield* Ref.set(hydratedSessionId, activated.sessionId);
                     yield* Ref.set(activeSessionId, activated.sessionId);
                     yield* Ref.set(loadingSessionId, null);
                     yield* setActiveSessionSetup(activated);

@@ -27,6 +27,8 @@ const run = (
 });
 
 const projection = {
+  thread: { id: "source-thread" },
+  contextTransfers: [],
   runs: [
     {
       ...run("source", 1, from, "source"),
@@ -115,6 +117,31 @@ describe("pending context handoff", () => {
     expect(
       resolvePendingHandoff(handedOff, { instanceId: to, model: "destination" }, []),
     ).toBeNull();
+  });
+
+  it("previews a merged-back fork before the next turn consumes it", () => {
+    const merged = {
+      ...projection,
+      contextTransfers: [
+        {
+          type: "merge_back",
+          status: "pending",
+          sourceThreadId: "fork",
+          targetThreadId: "source-thread",
+          sourceProviderInstanceId: from,
+        },
+      ],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const selection = { instanceId: from, model: "source" };
+    expect(resolvePendingHandoff(merged, selection, [])?.to).toEqual(selection);
+    const consumed = {
+      ...merged,
+      contextTransfers: merged.contextTransfers.map((transfer) => ({
+        ...transfer,
+        status: "consumed",
+      })),
+    } as unknown as OrchestrationV2ThreadProjection;
+    expect(resolvePendingHandoff(consumed, selection, [])).toBeNull();
   });
 });
 

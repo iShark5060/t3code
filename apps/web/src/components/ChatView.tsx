@@ -3088,6 +3088,7 @@ export default function ChatView(props: ChatViewProps) {
       entry.enabled &&
       entry.isAvailable,
   );
+  // A send in flight is about to commit the handoff row, so the preview would be stale.
   const pendingHandoff = usePendingHandoffRow(
     environmentId,
     providerEnvironmentId,
@@ -3095,6 +3096,7 @@ export default function ChatView(props: ChatViewProps) {
     serverProjection,
     pendingHandoffSelectionUsable ? pendingHandoffSelection : null,
     freshSessionPending,
+    isSendBusy,
   );
   const compactThreadUnavailable =
     !canOperateThread ||
@@ -5045,12 +5047,15 @@ function usePendingHandoffRow(
   projection: ThreadStructure | null,
   selection: ModelSelection | null | undefined,
   freshSession: boolean,
+  sendBusy: boolean,
 ) {
   const providers = useAtomValue(
     providersIgnoringCheckedAtAtom(providerEnvironmentId ?? environmentId),
   );
   const available = providerEnvironmentId === undefined ? EMPTY_PROVIDERS : providers;
-  const endpoints = resolvePendingHandoff(projection, selection, available, freshSession);
+  const endpoints = sendBusy
+    ? null
+    : resolvePendingHandoff(projection, selection, available, freshSession);
   if (endpoints === null) return null;
   return (
     <div className="chat-content-lane">
