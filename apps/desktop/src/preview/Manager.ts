@@ -74,7 +74,9 @@ import {
   MENU_ACTION_CHANNEL,
   PREVIEW_ANNOTATION_VOICE_EVENT_CHANNEL,
   PREVIEW_PICTURE_IN_PICTURE_FRAME_CHANNEL,
+  PREVIEW_PICTURE_IN_PICTURE_INPUT_CHANNEL,
 } from "../ipc/channels.ts";
+import { applyPictureInPictureInput, parsePictureInPictureInput } from "./pictureInPictureInput.ts";
 import * as DesktopBrowserHost from "./DesktopBrowserHost.ts";
 import { flattenBitmapOntoWhite } from "./flattenOntoWhite.ts";
 import * as PreviewPasskeys from "./Passkeys.ts";
@@ -209,15 +211,74 @@ const buildPreviewPictureInPictureDataUrl = (): string => {
     <style>
       html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #111; }
       body { display: grid; place-items: center; }
-      img { width: 100%; height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; }
+      img { width: 100%; height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; cursor: default; }
     </style>
   </head>
   <body>
-    <img id="preview-frame" alt="Live browser preview">
+    <img id="preview-frame" alt="Live browser preview" tabindex="0">
     <script>
       const frame = document.getElementById("preview-frame");
+      const modifiersOf = (event) => {
+        const modifiers = [];
+        if (event.shiftKey) modifiers.push("shift");
+        if (event.controlKey) modifiers.push("control");
+        if (event.altKey) modifiers.push("alt");
+        if (event.metaKey) modifiers.push("meta");
+        return modifiers;
+      };
+      const modifierBits = (event) =>
+        (event.altKey ? 1 : 0) + (event.controlKey ? 2 : 0) + (event.metaKey ? 4 : 0) + (event.shiftKey ? 8 : 0);
+      const buttonOf = (button) => (button === 1 ? "middle" : button === 2 ? "right" : "left");
+      const sendPointer = (type, action, event) => {
+        window.previewPictureInPicture.sendInput({
+          type,
+          action,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          viewWidth: window.innerWidth,
+          viewHeight: window.innerHeight,
+          button: buttonOf(event.button),
+          clickCount: event.detail || 1,
+          deltaX: event.deltaX,
+          deltaY: event.deltaY,
+          modifiers: modifiersOf(event),
+        });
+      };
       window.previewPictureInPicture.onFrame((next) => {
         frame.src = "data:image/jpeg;base64," + next.data;
+      });
+      frame.addEventListener("pointerdown", (event) => {
+        frame.focus();
+        frame.setPointerCapture(event.pointerId);
+        sendPointer("mouse", "down", event);
+      });
+      frame.addEventListener("pointermove", (event) => sendPointer("mouse", "move", event));
+      frame.addEventListener("pointerup", (event) => sendPointer("mouse", "up", event));
+      frame.addEventListener("wheel", (event) => {
+        event.preventDefault();
+        sendPointer("wheel", undefined, event);
+      }, { passive: false });
+      frame.addEventListener("contextmenu", (event) => event.preventDefault());
+      window.addEventListener("keydown", (event) => {
+        if (event.isComposing) return;
+        event.preventDefault();
+        window.previewPictureInPicture.sendInput({
+          type: "key",
+          action: "down",
+          key: event.key,
+          text: event.key.length === 1 && !event.controlKey && !event.metaKey && !event.altKey ? event.key : "",
+          modifiers: modifierBits(event),
+        });
+      });
+      window.addEventListener("keyup", (event) => {
+        event.preventDefault();
+        window.previewPictureInPicture.sendInput({
+          type: "key",
+          action: "up",
+          key: event.key,
+          text: "",
+          modifiers: modifierBits(event),
+        });
       });
     </script>
   </body>
@@ -449,6 +510,7 @@ interface PictureInPictureSession {
   readonly webContentsId: number;
   readonly ready: Deferred.Deferred<void, PreviewManagerError>;
   readonly initializationScope: Scope.Closeable;
+  guestSize: { width: number; height: number };
 }
 
 interface PendingRecording {
@@ -3240,10 +3302,33 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       height: size.height,
       receivedAt,
     };
-    const pictureInPictureWindow = (yield* SynchronizedRef.get(pictureInPictureSessionsRef)).get(
+    const pictureInPictureSession = (yield* SynchronizedRef.get(pictureInPictureSessionsRef)).get(
       tabId,
-    )?.window;
-    if (!pictureInPictureWindow || pictureInPictureWindow.isDestroyed()) return;
+    );
+    const pictureInPictureWindow = pictureInPictureSession?.window;
+    if (!pictureInPictureSession || !pictureInPictureWindow || pictureInPictureWindow.isDestroyed())
+      return;
+    if (
+      pictureInPictureSession.guestSize.width !== frame.width ||
+      pictureInPictureSession.guestSize.height !== frame.height
+    ) {
+      void wc
+        .executeJavaScript("({width:innerWidth,height:innerHeight})")
+        .then((size: unknown) => {
+          if (
+            typeof size !== "object" ||
+            size === null ||
+            !("width" in size) ||
+            !("height" in size) ||
+            typeof size.width !== "number" ||
+            typeof size.height !== "number" ||
+            !(size.width > 0 && size.height > 0)
+          )
+            return;
+          pictureInPictureSession.guestSize = { width: size.width, height: size.height };
+        })
+        .catch(() => undefined);
+    }
     yield* Effect.gen(function* () {
       const previousAspectRatio = (yield* Ref.get(pictureInPictureAspectRatiosRef)).get(tabId);
       const aspectRatio = frame.width / frame.height;
@@ -3526,6 +3611,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           webContentsId: wc.id,
           ready,
           initializationScope,
+          guestSize: { width: 1280, height: 720 },
         };
         const onClosed = () => {
           runFork(
@@ -3545,6 +3631,31 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             }),
           );
         };
+        const refreshGuestSize = () => {
+          void wc
+            .executeJavaScript("({width:innerWidth,height:innerHeight})")
+            .then((size: unknown) => {
+              if (
+                typeof size !== "object" ||
+                size === null ||
+                !("width" in size) ||
+                !("height" in size) ||
+                typeof size.width !== "number" ||
+                typeof size.height !== "number" ||
+                !(size.width > 0 && size.height > 0)
+              )
+                return;
+              session.guestSize = { width: size.width, height: size.height };
+            })
+            .catch(() => undefined);
+        };
+        const onPictureInPictureInput = (_event: unknown, channel: unknown, raw: unknown) => {
+          if (channel !== PREVIEW_PICTURE_IN_PICTURE_INPUT_CHANNEL) return;
+          const input = parsePictureInPictureInput(raw);
+          if (!input || wc.isDestroyed()) return;
+          applyPictureInPictureInput(wc, input, session.guestSize);
+        };
+        refreshGuestSize();
         const pipWebContents = pictureInPictureWindow.webContents;
         yield* attempt(
           {
@@ -3566,6 +3677,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
               });
             }
             pipWebContents.on("did-finish-load", onDidFinishLoad);
+            pipWebContents.on("ipc-message", onPictureInPictureInput);
           },
         ).pipe(
           Effect.onError(() =>
@@ -3584,6 +3696,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           initializationScope,
           Effect.sync(() => {
             pipWebContents.off("did-finish-load", onDidFinishLoad);
+            pipWebContents.off("ipc-message", onPictureInPictureInput);
           }).pipe(Effect.ignore),
         );
         yield* SynchronizedRef.update(pictureInPictureSessionsRef, (sessions) =>
