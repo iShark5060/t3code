@@ -13,7 +13,7 @@ interface Target {
   last: ResizeObserverEntry | null;
 }
 
-let observer: ResizeObserver | null = null;
+const observers = new Map<Document, ResizeObserver>();
 const targets = new Map<Element, Target>();
 
 function deliver(entries: readonly ResizeObserverEntry[]) {
@@ -55,16 +55,27 @@ function deliver(entries: readonly ResizeObserverEntry[]) {
   });
 }
 
+function observerFor(element: Element): ResizeObserver | null {
+  const view = element.ownerDocument.defaultView;
+  if (!view || typeof view.ResizeObserver === "undefined") return null;
+  const existing = observers.get(element.ownerDocument);
+  if (existing) return existing;
+  const observer = new view.ResizeObserver(deliver);
+  observers.set(element.ownerDocument, observer);
+  return observer;
+}
+
 /** Flushes callbacks together before paint; ordinary React updates would leave a stale frame. */
 export function observeResize(
   elements: Element | readonly Element[],
   callback: ResizeCallback,
 ): () => void {
   if (typeof ResizeObserver === "undefined") return () => {};
-  const shared = (observer ??= new ResizeObserver(deliver));
   const subscription: Subscription = { callback, active: true };
   const observed: readonly Element[] = Array.isArray(elements) ? elements : [elements as Element];
   for (const element of observed) {
+    const shared = observerFor(element);
+    if (!shared) continue;
     const target = targets.get(element);
     if (!target) {
       targets.set(element, { subscriptions: new Set([subscription]), waiting: null, last: null });
@@ -86,11 +97,13 @@ export function observeResize(
       target.waiting?.delete(subscription);
       return target.subscriptions.size === 0 && targets.delete(element);
     });
-    if (targets.size > 0) {
-      for (const element of unobserved) shared.unobserve(element);
-    } else {
-      observer?.disconnect();
-      observer = null;
+    for (const element of unobserved) {
+      observers.get(element.ownerDocument)?.unobserve(element);
+    }
+    for (const [document, observer] of observers) {
+      if ([...targets.keys()].some((element) => element.ownerDocument === document)) continue;
+      observer.disconnect();
+      observers.delete(document);
     }
   };
 }
