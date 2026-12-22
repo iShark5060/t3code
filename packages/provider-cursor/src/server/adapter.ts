@@ -53,6 +53,7 @@ import { backgroundWorkNotification } from "@t3tools/provider-core/server/notifi
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
+import { unwrapT3ToolCallProxy } from "@t3tools/shared/t3McpToolPresentation";
 import { CursorTransportFailure } from "./transportFailure.ts";
 import {
   cursorContextWindowTokens,
@@ -1066,6 +1067,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           readonly device: boolean;
           readonly browser: boolean;
           readonly backgroundWait: boolean;
+          readonly deferredProxy: boolean;
           readonly runtime: string | undefined;
         } | null>(null);
         // Servers the team MCP policy rejected, left out of later turns so they skip the failed start.
@@ -1699,22 +1701,43 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               };
               break;
             }
-            default:
+            default: {
+              const unwrappedProxy =
+                toolCall.type === "mcp"
+                  ? unwrapT3ToolCallProxy({
+                      serverName: toolCall.args.providerIdentifier,
+                      toolName: toolCall.args.toolName,
+                      args: toolCall.args.args,
+                    })
+                  : undefined;
               turnItem = {
                 ...base,
                 type: "dynamic_tool",
                 ...(toolCall.type === "mcp"
-                  ? mcpToolPresentation({
-                      serverName: toolCall.args.providerIdentifier,
-                      toolName: toolCall.args.toolName,
-                    })
+                  ? mcpToolPresentation(
+                      unwrappedProxy !== undefined
+                        ? { serverName: T3_MCP_SERVER, toolName: unwrappedProxy.toolName }
+                        : {
+                            serverName: toolCall.args.providerIdentifier,
+                            toolName: toolCall.args.toolName,
+                          },
+                    )
                   : {}),
-                toolName: cursorToolName(toolCall),
-                input: toolCall.type === "mcp" ? (toolCall.args.args ?? {}) : toolCall.args,
+                toolName:
+                  unwrappedProxy !== undefined
+                    ? `${T3_MCP_SERVER}.${unwrappedProxy.toolName}`
+                    : cursorToolName(toolCall),
+                input:
+                  unwrappedProxy !== undefined
+                    ? unwrappedProxy.args
+                    : toolCall.type === "mcp"
+                      ? (toolCall.args.args ?? {})
+                      : toolCall.args,
                 ...(cursorToolOutput(toolCall) === undefined
                   ? {}
                   : { output: cursorToolOutput(toolCall) }),
               };
+            }
           }
           yield* emitProviderEvent({
             type: "node.updated",
@@ -2511,6 +2534,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   device: false,
                   browser: false,
                   backgroundWait: false,
+                  deferredProxy: false,
                   runtime: undefined,
                 });
                 yield* Ref.update(interruptedPrompt, (current) =>
@@ -2921,6 +2945,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             readonly device: boolean;
             readonly browser: boolean;
             readonly backgroundWait: boolean;
+            readonly deferredProxy: boolean;
             readonly runtime: string | undefined;
           },
           interrupted: string | undefined,
@@ -2947,6 +2972,8 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             browserInstructionsDelivered: delivered.browser,
             providerInstructions: CURSOR_BACKGROUND_WAIT_INSTRUCTIONS,
             providerInstructionsDelivered: delivered.backgroundWait,
+            toolExposure: "deferred-proxy",
+            toolExposureDelivered: delivered.deferredProxy,
           });
           const userText =
             interrupted === undefined
@@ -3041,6 +3068,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                     device: false,
                     browser: false,
                     backgroundWait: false,
+                    deferredProxy: false,
                     runtime: undefined,
                   };
             const interrupted = yield* Ref.get(interruptedPrompt);
@@ -3213,6 +3241,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 browser: !compacted && hasBrowserTools,
                 backgroundWait:
                   !compacted && (delivered.backgroundWait || mcpServers !== undefined),
+                deferredProxy: !compacted && (delivered.deferredProxy || mcpServers !== undefined),
                 runtime: compacted ? undefined : delivered.runtime,
               });
             }
@@ -3776,6 +3805,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                     device: false,
                     browser: false,
                     backgroundWait: false,
+                    deferredProxy: false,
                     runtime: undefined,
                   }),
                   Ref.set(interruptedPrompt, null),
