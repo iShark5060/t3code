@@ -2514,6 +2514,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         viewerSize: current?.viewerSize ?? null,
         ...(current?.favicon ? { favicon: current.favicon } : {}),
         ...(current?.serverTab ? { serverTab: current.serverTab } : {}),
+        ...(current?.dialog ? { dialog: current.dialog } : {}),
         updatedAt,
       };
       return [

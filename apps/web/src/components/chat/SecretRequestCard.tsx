@@ -298,7 +298,9 @@ function PendingSecretRequestForm(props: {
           return;
         if (event.target.closest("input, button, a")) return;
         if (window.getSelection()?.isCollapsed === false) return;
-        const empty = inputs.findIndex((input) => !secretRequestValue(values, input.key).trim());
+        const empty = inputs.findIndex(
+          (input) => secretRequestValue(values, input.key).length === 0,
+        );
         document.getElementById(inputId(Math.max(empty, 0)))?.focus();
       }}
     >

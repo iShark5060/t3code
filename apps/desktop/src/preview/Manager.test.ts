@@ -939,6 +939,43 @@ describe("PreviewManager", () => {
     ),
   );
 
+  effectIt.effect("keeps an active page dialog when navigate emits a loading update", () =>
+    withManager((manager) =>
+      Effect.gen(function* () {
+        const preview = makeFaviconWebContents();
+        fromId.mockReturnValue(preview.webContents);
+        const states: PreviewManager.PreviewTabState[] = [];
+        const answer = vi.fn();
+        yield* manager.subscribeStateChanges((_tabId, state) =>
+          Effect.sync(() => {
+            states.push(state);
+          }),
+        );
+        yield* manager.createTab("tab_dialog_nav");
+        yield* manager.prepareWebview(preview.webContents);
+        yield* manager.registerWebview("tab_dialog_nav", 42);
+        yield* Effect.yieldNow;
+
+        preview.emit(
+          "-run-dialog",
+          { dialogType: "confirm", messageText: "Leave page?", defaultPromptText: "" },
+          answer,
+        );
+        yield* Effect.yieldNow;
+        const dialog = states.at(-1)?.dialog;
+        expect(dialog).toBeDefined();
+
+        yield* manager.navigate("tab_dialog_nav", "http://localhost:3200/next");
+        yield* Effect.yieldNow;
+        expect(states.at(-1)?.navStatus).toMatchObject({
+          kind: "Loading",
+          url: "http://localhost:3200/next",
+        });
+        expect(states.at(-1)?.dialog).toEqual(dialog);
+      }),
+    ),
+  );
+
   effectIt.effect("holds passkeys until the renderer reports the tab shown", () =>
     withManager((manager) =>
       Effect.gen(function* () {

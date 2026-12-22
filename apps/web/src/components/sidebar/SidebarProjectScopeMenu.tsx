@@ -352,13 +352,18 @@ export function SidebarProjectScopeMenu({
               toggleProjectGroupPin(project);
               return;
             }
-            if (event.ctrlKey || event.altKey || event.metaKey) return;
-            if (event.shiftKey && event.key === "Enter") {
+            if (
+              event.key === "Enter" &&
+              !event.shiftKey &&
+              !event.altKey &&
+              isPlatformModKey(event)
+            ) {
               if (!project) return;
               event.preventDefault();
               onToggleProjectScopeKey(project.projectKey);
               return;
             }
+            if (event.ctrlKey || event.altKey || event.metaKey) return;
             if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) {
               return;
             }
