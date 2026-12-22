@@ -17,10 +17,12 @@ import {
   toReviewerCandidates,
   toReviewThreadCommentsPage,
   toReviewThreadPage,
+  toLabelCandidates,
   toViewerPermissions,
 } from "./gitHubPullRequestJson.ts";
 import { PullRequestWatchFingerprint } from "./pullRequestBatches.graphql.ts";
 import {
+  LabelCandidates,
   PullRequestActivity,
   PullRequestCore,
   ReviewerCandidates,
@@ -421,6 +423,20 @@ describe("pull request detail decoding", () => {
     pullRequest?: Record<string, unknown>,
   ) => expectSuccess(decodePullRequestCoreJson(coreJson(rollup, pullRequest)));
 
+  const bug = { name: "bug", color: "ff0000", description: null };
+  it.each([
+    ["a complete empty page", { pageInfo: { hasNextPage: false }, nodes: [] }, false, []],
+    ["a complete page", { pageInfo: { hasNextPage: false }, nodes: [bug] }, false, [bug]],
+    ["no connection", null, true, []],
+    ["no nodes", { pageInfo: { hasNextPage: false }, nodes: null }, true, []],
+    ["an unreadable entry", { pageInfo: { hasNextPage: false }, nodes: [bug, null] }, true, [bug]],
+    ["a page with more after it", { pageInfo: { hasNextPage: true }, nodes: [bug] }, true, [bug]],
+  ])("says whether the applied labels are the whole set: %s", (_, labels, incomplete, read) => {
+    const detail = detailOf([], { labels });
+    expect(detail.labelsIncomplete).toBe(incomplete);
+    expect(detail.labels).toEqual(read);
+  });
+
   it.each([
     [{}, true],
     [{ headRepositoryOwner: { __typename: "Organization", login: "team" } }, false],
@@ -528,9 +544,24 @@ describe("pull request detail decoding", () => {
     const detail = detailOf([
       check({ name: "build", status: "COMPLETED", conclusion: "SUCCESS" }),
       check({ name: "contributor tests", status: "COMPLETED", conclusion: "ACTION_REQUIRED" }),
+      check({
+        name: "deploy after review",
+        status: "WAITING",
+        pendingDeploymentRequest: { reviewers: { totalCount: 1 } },
+      }),
+      check({
+        name: "deploy after timer",
+        status: "WAITING",
+        pendingDeploymentRequest: { reviewers: { totalCount: 0 } },
+      }),
     ]);
 
-    expect(detail.checks.map((check) => check.status)).toEqual(["success", "action-required"]);
+    expect(detail.checks.map((check) => check.status)).toEqual([
+      "success",
+      "action-required",
+      "action-required",
+      "pending",
+    ]);
     expect(detail.checksState).toBe("pending");
   });
 
@@ -561,6 +592,26 @@ describe("pull request detail decoding", () => {
       [running, finished],
       [finished, queued],
       [queued, finished],
+    ]) {
+      expect(checksOf(rollup)).toEqual([[["check", "pending"]], "pending"]);
+    }
+    const held = {
+      ...running,
+      status: "WAITING",
+      pendingDeploymentRequest: { reviewers: { totalCount: 1 } },
+    };
+    for (const rollup of [
+      [finished, held],
+      [held, finished],
+    ]) {
+      expect(checksOf(rollup)).toEqual([[["check", "action-required"]], "pending"]);
+    }
+    const timer = { ...held, pendingDeploymentRequest: { reviewers: { totalCount: 0 } } };
+    for (const rollup of [
+      [timer, held],
+      [held, timer],
+      [running, held],
+      [held, running],
     ]) {
       expect(checksOf(rollup)).toEqual([[["check", "pending"]], "pending"]);
     }
@@ -963,6 +1014,45 @@ describe("reviewer candidate decoding", () => {
       },
     ]);
     expect(list.truncated).toBe(false);
+  });
+});
+
+const decodeLabelCandidates = Schema.decodeUnknownSync(LabelCandidates.result);
+
+describe("label candidate decoding", () => {
+  const candidatesOf = (pullRequest: unknown) =>
+    toLabelCandidates(
+      decodeLabelCandidates({
+        repository: {
+          labels: {
+            pageInfo: { hasNextPage: false },
+            nodes: [{ name: "example", color: "ff0000", description: null }],
+          },
+          pullRequest,
+        },
+      }),
+    );
+  const complete = { pageInfo: { hasNextPage: false } };
+
+  it("marks a label unapplied only when the applied set is complete", () => {
+    expect(expectSuccess(candidatesOf({ labels: { ...complete, nodes: [] } }))).toEqual({
+      candidates: [{ name: "example", color: "ff0000", description: null, isApplied: false }],
+      truncated: false,
+    });
+    expect(
+      expectSuccess(candidatesOf({ labels: { ...complete, nodes: [{ name: "example" }] } }))
+        ?.candidates[0]?.isApplied,
+    ).toBe(true);
+    expect(expectSuccess(candidatesOf(null))).toBeNull();
+  });
+
+  it.each([
+    ["no connection", null],
+    ["no nodes", { ...complete, nodes: null }],
+    ["an unreadable entry", { ...complete, nodes: [null] }],
+    ["a page with more after it", { pageInfo: { hasNextPage: true }, nodes: [] }],
+  ])("fails instead of marking labels unapplied: %s", (_, labels) => {
+    expect(Result.isFailure(candidatesOf({ labels }))).toBe(true);
   });
 });
 

@@ -60,7 +60,7 @@ const makeFetchMedia = Effect.gen(function* () {
 
 const makeInstance = Effect.all({
   sourceControl: GitLabSourceControlProvider.make,
-  discovery: Effect.succeed(GitLabSourceControlProvider.discovery),
+  discovery: GitLabSourceControlProvider.makeDiscovery,
   pullRequests: GitLabPullRequestProvider.make,
   issues: GitLabIssueTracker.make,
   fetchMedia: makeFetchMedia,

@@ -450,9 +450,10 @@ function toPolicyCheckUrl(raw: RawPolicyEvaluation): string | null {
 function toPeoplePolicyCheck(raw: RawPolicyEvaluation): PullRequestCheck | null {
   const { configuration } = raw;
   const typeId = configuration.type.id.toLowerCase();
-  if (configuration.isBlocking !== true || !PEOPLE_POLICY_TYPES.has(typeId)) return null;
+  if (configuration.isBlocking !== true) return null;
   const evaluation = raw.status.trim().toLowerCase();
   const rejected = evaluation === "rejected" || evaluation === "broken";
+  if (!PEOPLE_POLICY_TYPES.has(typeId) && !rejected) return null;
   // A met policy is not required: otherwise it alone would count, hiding optional builds still
   // running or failed.
   const status: PullRequestCheck["status"] =

@@ -90,8 +90,10 @@ import {
   pullRequestChecksFromContexts,
   decodeWorkflowRunsJson,
   decodeWorkflowRunChecksJson,
+  toWorkflowRunsAwaitingReview,
   type GitHubPullRequestCore,
   type GitHubPullRequestFileStat,
+  type GitHubWorkflowRunCheck,
   type GitHubPullRequestWatchFingerprint,
   isSubjectOfPullRequest,
   LenientPullRequestList,
@@ -137,7 +139,6 @@ import {
   type GitHubPullRequestActivity,
   type GitHubPullRequestActivityPage,
   type GitHubWorkflowRunPage,
-  type GitHubWorkflowRunCheck,
   type GitHubPullRequestListItem,
   type GitHubPullRequestSearchItem,
   type GitHubPullRequestStack,
@@ -2511,16 +2512,38 @@ export const make = Effect.gen(function* () {
     ),
     listWorkflowRunsRequiringApproval,
     listWorkflowRunChecks: Effect.fn("GitHubPullRequestApi.listWorkflowRunChecks")(
-      function (input) {
+      function* (input) {
         const { owner, name } = parseRepositorySelector(input.repository);
+        const operation = "listWorkflowRunChecks";
         // Read with every pull request detail, so revalidate it.
-        return revalidatedRestRead({
+        const runs = yield* revalidatedRestRead({
           cwd: input.cwd,
           host: input.host,
-          operation: "listWorkflowRunChecks",
+          operation,
           path: `repos/${owner}/${name}/actions/runs?head_sha=${encodeURIComponent(input.headSha)}&per_page=100`,
           decode: (raw) => decodeWorkflowRunChecksJson(raw, input.localHeadBranch),
         });
+        const ids = runs.flatMap((run) => run.waitingNodeId ?? []);
+        const awaitingReview =
+          ids.length === 0 || !asksRequired(input.host)
+            ? new Set<string>()
+            : yield* client.WaitingWorkflowRuns({ ids }).pipe(
+                graphql({ ...input, operation }),
+                Effect.map(toWorkflowRunsAwaitingReview),
+                Effect.catchIf(
+                  (error) =>
+                    error._tag !== "GitHubApiRateLimitError" &&
+                    error._tag !== "SourceControlRateLimitPausedError",
+                  () => Effect.succeed(new Set<string>()),
+                ),
+              );
+        return runs.map(({ waitingNodeId, ...run }): GitHubWorkflowRunCheck => ({
+          ...run,
+          status:
+            waitingNodeId !== null && awaitingReview.has(waitingNodeId)
+              ? "action-required"
+              : run.status,
+        }));
       },
     ),
 
@@ -3021,13 +3044,15 @@ export const make = Effect.gen(function* () {
     listLabelCandidates: Effect.fn("GitHubPullRequestApi.listLabelCandidates")(function (input) {
       const { owner, name } = parseRepositorySelector(input.repository);
       const operation = "listLabelCandidates";
-      return client
-        .LabelCandidates({ owner, name, number: input.number })
-        .pipe(
-          graphql({ ...input, operation, allowReserve: true }),
-          Effect.map(toLabelCandidates),
-          Effect.flatMap(found({ ...input, operation })),
-        );
+      return client.LabelCandidates({ owner, name, number: input.number }).pipe(
+        graphql({ ...input, operation, allowReserve: true }),
+        Effect.flatMap((result) =>
+          Effect.mapError(Effect.fromResult(toLabelCandidates(result)), (cause) =>
+            readError(input.cwd, operation, cause),
+          ),
+        ),
+        Effect.flatMap(found({ ...input, operation })),
+      );
     }),
 
     listRepositoryLabels: Effect.fn("GitHubPullRequestApi.listRepositoryLabels")(function (input) {

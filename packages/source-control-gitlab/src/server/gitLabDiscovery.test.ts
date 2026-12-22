@@ -11,12 +11,42 @@ import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import { processOutput } from "@t3tools/source-control-testing/TestSourceControlHost";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import type * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
+import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import { ChildProcessSpawner } from "effect/process";
 
 import * as GitLabSourceControlProvider from "./GitLabSourceControlProvider.ts";
 
 const onPath = (command: string) => `/usr/bin/${command}`;
+
+// glab reads its keyring through godbus, so with no session bus each probe would leak a dbus-daemon.
+it.effect("turns the D-Bus session bus off for the auth probes when none can be found", () => {
+  const authEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
+  const run: SourceControlHost.SourceControlHost["Service"]["process"]["run"] = ({ args, env }) => {
+    if (args[0] === "auth") authEnvs.push(env);
+    return Effect.succeed(processOutput(args[0] === "--version" ? "glab 1.80.4\n" : ""));
+  };
+  return Effect.gen(function* () {
+    const discovery = yield* GitLabSourceControlProvider.makeDiscovery;
+    yield* discovery.probe("/repo");
+    assert.isNotEmpty(authEnvs);
+    for (const env of authEnvs) assert.strictEqual(env?.DBUS_SESSION_BUS_ADDRESS, "disabled:");
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        TestSourceControlHost.layer({ process: { run } }),
+        FileSystem.layerNoop({ exists: () => Effect.succeed(false) }),
+      ),
+    ),
+    Effect.provideService(SpawnExecutableResolution, onPath),
+    Effect.provideService(HostProcess.Platform, "linux"),
+    Effect.provideService(HostProcess.UserId, 1000),
+    Effect.provideService(HostProcess.Environment, {}),
+  );
+});
 
 // Without `--all`, glab 1.79+ checks only the current host unless that is gitlab.com.
 it.effect("reports a signed-in host when glab's default host is signed out", () =>

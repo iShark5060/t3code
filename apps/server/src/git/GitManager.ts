@@ -3327,6 +3327,9 @@ export const make = Effect.gen(function* () {
         cwd,
         baseRefName: baseBranch,
         headSelector: headContext.preferredHeadSelector,
+        headRepository: headContext.isCrossRepository
+          ? (headContext.headRepositoryNameWithOwner ?? undefined)
+          : undefined,
         ...(provider.kind === "gitlab" &&
         headContext.isCrossRepository &&
         headContext.headRepositoryNameWithOwner

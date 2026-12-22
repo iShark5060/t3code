@@ -31,6 +31,9 @@ import {
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+// glab's own message for these is a bare 404; private projects answer it to a signed-out glab too.
+const NOT_FOUND_DETAIL =
+  "GitLab returned 404 Not Found. Check that glab is signed in to this host (`glab auth status`) and can read the project.";
 const isVcsProcessExitError = Schema.is(VcsProcessExitError);
 // GitLab allows ~1M-character descriptions; glab's JSON escaping (`\u003c`) can grow one sixfold.
 const MERGE_REQUEST_LIST_MAX_BYTES = 8_000_000;
@@ -574,7 +577,8 @@ export const hostOf = (value: string) =>
 
 /** @public */
 export const make = Effect.gen(function* () {
-  const process = yield* makeKeyringCliProcess;
+  const { process } = yield* SourceControlHost.SourceControlHost;
+  const glabProcess = yield* makeKeyringCliProcess;
   const fileSystem = yield* FileSystem.FileSystem;
   const environment = yield* HostProcess.Environment;
   const defaultGitLabHost = defaultHost(environment);
@@ -604,13 +608,14 @@ export const make = Effect.gen(function* () {
   const run = Effect.fnUntraced(function* (
     input: Parameters<GitLabCli["Service"]["execute"]>[0],
     mapError: (error: VcsError) => GitLabCliError,
+    notFoundDetail = NOT_FOUND_DETAIL,
   ) {
     const namedHosts = [input.host, input.callerNamedHost].filter((host) => host !== undefined);
     const withholdToken =
       namedHosts.length > 0
         ? namedHosts.some((host) => hostOf(host) !== defaultGitLabHost)
         : hasEnvironmentToken(environment) && (yield* checkoutHasOtherHost(input.cwd));
-    return yield* process
+    return yield* glabProcess
       .run({
         operation: "GitLabCli.execute",
         command: "glab",
@@ -623,7 +628,7 @@ export const make = Effect.gen(function* () {
         },
         classifyFailure: classifyGlabFailure,
         failureDetail: glabFailureDetail,
-        notFoundDetail: "Merge request not found.",
+        notFoundDetail,
         timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         ...(input.stdin === undefined ? {} : { stdin: input.stdin }),
         ...(input.maxOutputBytes === undefined ? {} : { maxOutputBytes: input.maxOutputBytes }),
@@ -649,16 +654,19 @@ export const make = Effect.gen(function* () {
     const callerNamedHost = /^https?:\/\//i.test(input.reference)
       ? hostOf(input.reference)
       : undefined;
-    return run({ ...input, callerNamedHost }, (error) =>
-      GitLabMergeRequestNotFoundError.fromVcsError(
-        {
-          operation: "execute",
-          command: "glab",
-          cwd: input.cwd,
-          reference: input.reference,
-        },
-        error,
-      ),
+    return run(
+      { ...input, callerNamedHost },
+      (error) =>
+        GitLabMergeRequestNotFoundError.fromVcsError(
+          {
+            operation: "execute",
+            command: "glab",
+            cwd: input.cwd,
+            reference: input.reference,
+          },
+          error,
+        ),
+      "Merge request not found.",
     );
   };
 
