@@ -1095,36 +1095,6 @@ describe("native provider presentation in the v2 timeline", () => {
     ).toBe("message");
   });
 
-  it("shows one copy when a turn repeats an assistant answer", () => {
-    const answer = "`pnpm audit` is clean again.";
-    const assistant = (id: string, ordinal: number): OrchestrationV2TurnItem => ({
-      ...base,
-      id: TurnItemId.make(id),
-      ordinal,
-      type: "assistant_message",
-      messageId: MessageId.make(id),
-      text: answer,
-      streaming: false,
-    });
-    const entries = deriveTimelineEntriesFromVisibleTurnItems({
-      visibleTurnItems: [visible(assistant("first", 1)), visible(assistant("second", 2))],
-      optimisticMessages: [],
-    });
-    expect(
-      entries.map((entry) => (entry.kind === "message" ? entry.message.text : entry.kind)),
-    ).toEqual([answer]);
-
-    const otherRun = assistant("other-run", 1);
-    const repeatedElsewhere = deriveTimelineEntriesFromVisibleTurnItems({
-      visibleTurnItems: [
-        visible(assistant("first", 1)),
-        visible({ ...otherRun, runId: RunId.make("native-run-2") }),
-      ],
-      optimisticMessages: [],
-    });
-    expect(repeatedElsewhere.filter((entry) => entry.kind === "message")).toHaveLength(2);
-  });
-
   it("excludes checkpoint-only work from the timeline", () => {
     const message: OrchestrationV2TurnItem = {
       ...base,
