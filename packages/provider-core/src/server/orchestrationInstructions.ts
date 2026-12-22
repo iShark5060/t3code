@@ -194,6 +194,8 @@ export function t3OrchestrationPrompt(input: {
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
   readonly providerInstructions?: string;
   readonly providerInstructionsDelivered?: boolean;
+  readonly toolExposure?: McpToolExposureMode | undefined;
+  readonly toolExposureDelivered?: boolean | undefined;
 }): string {
   if (!input.hasT3Mcp) return input.prompt;
   const instructions = [
@@ -205,8 +207,17 @@ export function t3OrchestrationPrompt(input: {
           input.hasDeviceTools && !input.deviceInstructionsDelivered
             ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS
             : undefined,
+          input.toolExposure === "deferred-proxy" && input.toolExposureDelivered !== true
+            ? T3_CODE_DEFERRED_PROXY_INSTRUCTIONS
+            : undefined,
         ]
-      : [orchestrationInstructions(input.hasDeviceTools, input.hasBrowserTools)]),
+      : [
+          orchestrationInstructions(
+            input.hasDeviceTools,
+            input.hasBrowserTools,
+            input.toolExposure,
+          ),
+        ]),
     input.providerInstructionsDelivered === true ? undefined : input.providerInstructions,
   ].flatMap((part) => (part === undefined ? [] : [part.trim()]));
   return instructions.length === 0
