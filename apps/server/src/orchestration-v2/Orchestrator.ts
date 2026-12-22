@@ -2876,7 +2876,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     return !child.runtimeRequests.some(
       (request) =>
-        request.kind === "user_input" &&
         request.status === "pending" &&
         messageId === `message:delegated-task-question:${threadId}:${request.id}`,
     );
@@ -5358,6 +5357,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             },
           )
         : undefined;
+    // Archive detaches the provider session, which would kill a live turn mid-flight.
+    // Queued and preparing runs have no turn yet and are cancelled by the archive below.
+    if (
+      archive &&
+      archive.runs.some(
+        (run) => run.status === "starting" || run.status === "running" || run.status === "waiting",
+      )
+    ) {
+      if (origin === "side-chat") return;
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Thread ${command.threadId} is still running. Stop it before archiving.`,
+      });
+    }
     if (archive && hasRunningDelegatedTasks(archive.subagents)) {
       if (origin === "side-chat") return;
       return yield* new OrchestratorDispatchError({
@@ -5678,7 +5692,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
 
     // Archive and settle stop idle background work; serialized commands prevent starts racing detach.
-    // Settlement rejects active or blocked runs.
+    // Both reject threads with a live turn before reaching here.
     const detachSessionIds = new Set(
       command.type === "thread.archive" || command.type === "thread.settle"
         ? (providerContext?.providerSessions ?? []).map((session) => session.id)
@@ -19112,6 +19126,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause: `Thread ${command.threadId} is not active.`,
           });
         }
+        yield* refuseMovedThread(command, thread.handoff);
         const queued = runs.filter((run) => run.status === "queued");
         const { messages } = yield* loadProjectionForCommand(command, ["messages"], {
           messageIds: queued.map((run) => run.userMessageId),

@@ -6,6 +6,8 @@ import {
   ProviderInstanceId,
   ScheduledTaskId,
 } from "@t3tools/contracts";
+import { ACP_ATTACHMENT_PROMPT_FAILURE_DETAIL } from "@t3tools/provider-acp/server/adapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 import * as Effect from "effect/Effect";
 
@@ -819,4 +821,58 @@ describe("Regressions: Provider Switch & Fork Recovery", () => {
       );
     },
   );
+
+  it.effect.each([
+    {
+      name: "a rejected attachment does not fail every later turn in the thread",
+      detail: ACP_ATTACHMENT_PROMPT_FAILURE_DETAIL,
+      carried: false,
+    },
+    {
+      name: "a closed transport keeps the attachment for the next turn",
+      detail: "Provider app-server transport closed",
+      carried: true,
+    },
+  ])("$name", ({ detail, carried }) => {
+    const t = Thread.ref(`rejected-attachment-${carried ? "carried" : "dropped"}`);
+    const rejected = ChatFileAttachment.make({
+      type: "file",
+      id: ChatAttachmentId.make("gb18030-export"),
+      name: "export.csv",
+      mimeType: "text/csv",
+      sizeBytes: 31,
+    });
+    const refusal = new ProviderAdapter.ProviderAdapterProtocolError({
+      driver: ProviderDriverKind.make("claudeAgent"),
+      detail,
+    });
+    return story(
+      Story.when(Thread.create(t, { modelSelection: claudeModel })),
+      Story.when(Thread.send(t, "Request 1")),
+      Story.turnStarts(t, "Request 1", { provider: claude }),
+      Story.emit(Provider.turnCompleted(t)),
+
+      Story.when(Thread.send(t, "Request 2", { attachments: [rejected] })),
+      Story.call(claude.startTurn, { threadId: t, attachments: ["export.csv"] }),
+      Story.fail(claude.startTurn, Provider.startError(refusal)),
+      Story.runs(t, ["completed", "failed"]),
+
+      Story.when(Thread.send(t, "Request 3")),
+      Story.call(claude.startTurn, {
+        threadId: t,
+        text: /Request 3$/,
+        attachments: carried ? ["export.csv"] : [],
+      }),
+      carried
+        ? Story.fail(claude.startTurn, Provider.startError(refusal))
+        : Story.succeed(claude.startTurn),
+      ...(carried
+        ? [Story.runs(t, ["completed", "failed", "failed"])]
+        : [
+            Story.emit(Provider.turnRunning(t)),
+            Story.emit(Provider.turnCompleted(t)),
+            Story.runs(t, ["completed", "failed", "completed"]),
+          ]),
+    );
+  });
 });

@@ -66,6 +66,7 @@ interface Options {
 /** What the test supplies before the layer is built; the last commit's events land in `committed`. */
 interface State extends TaskFoldersTestState {
   readonly committed: Array<OrchestrationV2DomainEvent>;
+  readonly providerRollbacks: Array<unknown>;
 }
 
 const layerFor = (state: State) => {
@@ -97,7 +98,14 @@ const layerFor = (state: State) => {
   const layerRuntime = ProviderReplayHarness.layerWithRegistry(
     { name: "checkpoint-rollback-task-folder" },
     ProviderAdapterRegistry.layerFromAdapters([
-      makeRollbackAdapter({ instanceId: providerInstanceId, driver }),
+      makeRollbackAdapter({
+        instanceId: providerInstanceId,
+        driver,
+        onRollbackThread: (input) =>
+          Effect.sync(() => {
+            state.providerRollbacks.push(input);
+          }),
+      }),
     ]),
     {
       databaseLayer: layerDatabase,
@@ -448,12 +456,20 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
 const withThread = <A, E>(
   options: Options,
   test: (
-    thread: Effect.Success<ReturnType<typeof taskFolderThread>>,
+    thread: Effect.Success<ReturnType<typeof taskFolderThread>> & {
+      readonly providerRollbacks: ReadonlyArray<unknown>;
+    },
   ) => Effect.Effect<A, E, Layer.Success<ReturnType<typeof layerFor>>>,
 ) => {
-  const state: State = { workspaceRoot: "/unset", trackedFolders: [], thread: null, committed: [] };
+  const state: State = {
+    workspaceRoot: "/unset",
+    trackedFolders: [],
+    thread: null,
+    committed: [],
+    providerRollbacks: [],
+  };
   return taskFolderThread(state, options).pipe(
-    Effect.flatMap(test),
+    Effect.flatMap((thread) => test({ ...thread, providerRollbacks: state.providerRollbacks })),
     Effect.provide(layerFor(state)),
     Effect.scoped,
   );
@@ -625,6 +641,7 @@ it.live("puts restored folders back when a later folder's restore fails", () =>
       const recorded = yield* thread.recorded;
       assert.deepEqual(recorded.runs, ["completed", "completed"]);
       assert.deepEqual(recorded.checkpoints.api, { 0: "ready", 1: "ready", 2: "ready" });
+      assert.deepEqual(thread.providerRollbacks, []);
     }),
   ),
 );

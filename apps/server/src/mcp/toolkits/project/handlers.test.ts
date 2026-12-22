@@ -41,6 +41,20 @@ import { ProjectToolkit } from "./tools.ts";
 
 const environmentId = EnvironmentId.make("environment");
 
+const readyProvider = (driver: string): ServerProvider => ({
+  instanceId: ProviderInstanceId.make(driver),
+  driver: ProviderDriverKind.make(driver),
+  enabled: true,
+  installed: true,
+  status: "ready",
+  version: null,
+  auth: { status: "authenticated" },
+  checkedAt: "2026-01-01T00:00:00Z",
+  models: [],
+  slashCommands: [],
+  skills: [],
+});
+
 const clientLaunchHarness = (input: {
   readonly runtimeModeCeiling: RuntimeMode;
   readonly pullRequests?: boolean;
@@ -754,6 +768,7 @@ it.effect("a launch binds only an existing checkout that is one of the project's
       launched,
       workspaceRoot: repo,
       linked: true,
+      providers: [readyProvider("claudeAgent")],
       importThread: (input) => {
         expect(input.worktreePath).toBe(worktree);
         return Effect.succeed({
@@ -1103,6 +1118,96 @@ it.effect("a client that is not a linked environment cannot import a thread", ()
         messages: [],
       });
       expect(result.at(-1)?.result).toMatchObject({ code: "capability_denied" });
+    }),
+  ),
+);
+
+it.effect("a moved thread does not land on a provider this environment does not have", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const providers = ["claudeAgent", "codex"].map(readyProvider);
+      const imported: Array<string> = [];
+      const { projectId, call } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched: [],
+        linked: true,
+        providers,
+        importThread: (input) =>
+          Effect.sync(() => {
+            imported.push(input.modelSelection.instanceId);
+            return {
+              threadId: ThreadId.make("thread:import:missing-provider"),
+              projectId: input.projectId,
+              created: true,
+              runId: null,
+            };
+          }),
+      });
+      yield* call("t3_thread_import", {
+        source: {
+          environmentId: EnvironmentId.make("elsewhere"),
+          threadId: ThreadId.make("thread-there"),
+          handoffId: "handoff-missing-provider",
+        },
+        projectId,
+        title: "Moved",
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("antigravity"),
+          model: "gemini-4-neon",
+        },
+        messages: [],
+        continuationPrompt: "Continue where it left off.",
+      });
+      // Landing on an instance this side lacks leaves the thread with no agent to answer it.
+      const available = providers.map((provider) => provider.instanceId as string);
+      for (const instanceId of imported) expect(available).toContain(instanceId);
+      expect(imported).toEqual(["claudeAgent"]);
+    }),
+  ),
+);
+
+it.effect("a move is refused when neither its provider nor the project default runs here", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      let landed = false;
+      const { projectId, call } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched: [],
+        linked: true,
+        providers: [readyProvider("codex")],
+        // Like the service: the workspace step runs only when this import creates the thread.
+        importThread: (input) => {
+          const result = {
+            threadId: ThreadId.make("thread:import:no-provider"),
+            projectId: input.projectId,
+            created: !landed,
+            runId: null,
+          };
+          return landed || input.workspace === undefined
+            ? Effect.succeed(result)
+            : input.workspace(result.threadId).pipe(Effect.as(result));
+        },
+      });
+      const importThread = () =>
+        call("t3_thread_import", {
+          source: {
+            environmentId: EnvironmentId.make("elsewhere"),
+            threadId: ThreadId.make("thread-there"),
+            handoffId: "handoff-no-provider",
+          },
+          projectId,
+          title: "Moved",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+          },
+          messages: [],
+        });
+      // The source keeps its thread rather than handing it to a side that cannot answer.
+      expect((yield* importThread()).at(-1)?.result).toMatchObject({ code: "invalid_request" });
+      // A retry of an import that already landed finds that thread, so the source does not reopen.
+      landed = true;
+      expect((yield* importThread()).at(-1)?.result).toMatchObject({ projectId, created: false });
     }),
   ),
 );

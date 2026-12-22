@@ -494,17 +494,23 @@ export const layer: Layer.Layer<
       // A first prompt stopped before the provider started left no native conversation to rewind.
       const providerNeverStarted =
         providerThread.nativeThreadRef?.nativeId == null && providerThreadTurns.length === 0;
-      const snapshot =
+      const rollbackProvider =
         runsToRollback.length === 0 || providerNeverStarted
-          ? { providerThread }
-          : yield* session.rollbackThread({
+          ? Effect.succeed({ providerThread })
+          : session.rollbackThread({
               providerThread,
               target: rollbackTarget,
               providerThreadTurns,
             });
-      if (restoreFiles) {
-        yield* checkpoints.restore({ targets: restoreTargets, scopes: [scope, ...repositories] });
-      }
+      // Inside the restore, so a restore that fails leaves the conversation as it was and a
+      // provider that fails puts the files back.
+      const snapshot = restoreFiles
+        ? yield* checkpoints.restore({
+            targets: restoreTargets,
+            scopes: [scope, ...repositories],
+            whileRestored: rollbackProvider,
+          })
+        : yield* rollbackProvider;
       // Lock against full-row thread writes that could restore the old native session after rollback.
       const committed = yield* threadCommands.withLock(
         input.threadId,
