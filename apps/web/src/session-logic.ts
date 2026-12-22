@@ -623,10 +623,22 @@ export interface TimelineEntriesProjection {
   readonly entries: TimelineEntry[];
 }
 
+function assistantRepeatKey(
+  item: Extract<OrchestrationV2TurnItem, { type: "assistant_message" }>,
+): string | null {
+  const text = item.text.trim();
+  if (text.length === 0) return null;
+  const attachments = item.attachments;
+  if (attachments === undefined || attachments.length === 0) return text;
+  return `${text}\0${attachments.map((attachment) => attachment.id).join("\0")}`;
+}
+
 export function deriveTimelineEntriesFromVisibleTurnItems(
   input: TimelineEntriesInput,
 ): TimelineEntry[] {
   const committedMessageIds = new Set<string>();
+  // Cursor can resume a turn that already answered and emit that answer again.
+  const deliveredAssistantTextByRun = new Map<string, Set<string>>();
   const entries: TimelineEntry[] = [];
   const attemptByRootNodeId = new Map(
     (input.attempts ?? []).map((attempt) => [attempt.rootNodeId, attempt] as const),
@@ -699,6 +711,17 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       continue;
     }
     if (item.type === "user_message" || item.type === "assistant_message") {
+      if (item.type === "assistant_message") {
+        const repeated = assistantRepeatKey(item);
+        if (repeated !== null) {
+          const seen = deliveredAssistantTextByRun.get(item.runId ?? "") ?? new Set<string>();
+          if (seen.has(repeated)) continue;
+          if (!item.streaming) {
+            seen.add(repeated);
+            deliveredAssistantTextByRun.set(item.runId ?? "", seen);
+          }
+        }
+      }
       const message: ChatMessage = {
         id: item.messageId,
         role: item.type === "user_message" ? "user" : "assistant",
