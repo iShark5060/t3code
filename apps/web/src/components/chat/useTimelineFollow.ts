@@ -275,11 +275,6 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     }
     return visitScrollRef.current;
   };
-  // The anchor whose list position LegendList reported ready; until then a
-  // newly started run must not re-anchor.
-  const [laidOutAnchor, setLaidOutAnchor] = useState<MessageId | null>(null);
-  const anchorPending =
-    timelineAnchorMessageId !== null && laidOutAnchor !== timelineAnchorMessageId;
   const viewportRef = useRef<TimelineViewport | null>(null);
   const releaseFollowForNavigation = () => {
     const { before } = followStore.dispatch(visit, { type: "navigated" });
@@ -294,8 +289,9 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     if (before.mode === "following") legendListRef.current?.cancelScroll();
   };
 
-  // A run that starts while the live end is followed anchors its user message
-  // near the top, unless the previous anchor has not been laid out yet.
+  // A new run used to pin its user message to the top of the viewport. Thinking
+  // then dropped that pin and scrolled back to the end, so a long thread jumped
+  // up and down as the turn changed state. Stay on the live end instead.
   const [observedRun, setObservedRun] = useState<TimelineRunObservation | null>(null);
   const dispatchedUserItem =
     observedRun?.hydrated &&
@@ -316,10 +312,8 @@ export function useTimelineFollow(input: TimelineFollowInput) {
   });
   if (!sameRunObservation(runObservation.observation, observedRun)) {
     setObservedRun(runObservation.observation);
-    const startedRunAnchor = runObservation.anchorMessageId;
-    if (startedRunAnchor !== null && !anchorPending && timelineLiveFollowEnabled) {
+    if (runObservation.anchorMessageId !== null && timelineLiveFollowEnabled) {
       setShowScrollToBottom(false);
-      setTimelineAnchor({ threadKey: activeThreadKey, messageId: startedRunAnchor });
     }
   }
   const timelineRealContentOverflowsViewport = () =>
@@ -348,7 +342,11 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     // Stops a running position restore; follow itself is re-armed below.
     viewportRef.current?.navigate({ releasesFollow: false });
     followStore.dispatch(visit, { type: "followEnd" });
-    visitScroll().showScrollDebouncer.cancel();
+    const scroll = visitScroll();
+    scroll.showScrollDebouncer.cancel();
+    // An in-flight pin to the top must not land after this scroll to the end.
+    stopAnchorPositioning(scroll);
+    legendListRef.current?.cancelScroll();
     setShowScrollToBottom(false);
     setTimelineAnchor(releaseChatTimelineAnchor);
   };
@@ -473,7 +471,6 @@ export function useTimelineFollow(input: TimelineFollowInput) {
   };
 
   const onTimelineAnchorReady = (messageId: MessageId, anchorIndex: number) => {
-    setLaidOutAnchor(messageId);
     const scroll = visitScroll();
     if (scroll.positionedAnchor === messageId) {
       return;
@@ -620,13 +617,10 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     timelineLiveFollowEnabled,
   ]);
 
-  /** Arms the anchor for a message the user just sent, before its run exists. */
-  const anchorNewTurn = (threadKey: string, messageId: MessageId) => {
+  /** Keeps a message the user just sent on the live end, before its run exists. */
+  const anchorNewTurn = (_threadKey: string, _messageId: MessageId) => {
     if (boundaryScrollRef.current?.visit === visit) cancelBoundaryScroll();
-    followStore.dispatch(visit, { type: "followEnd" });
-    visitScroll().showScrollDebouncer.cancel();
-    setShowScrollToBottom(false);
-    setTimelineAnchor({ threadKey, messageId });
+    scrollToEnd();
   };
 
   return {
