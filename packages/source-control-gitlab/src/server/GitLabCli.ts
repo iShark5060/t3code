@@ -13,6 +13,8 @@ import {
   GitRefName,
   TrimmedNonEmptyString,
   VcsProcessExitError,
+  VcsProcessOutputLimitError,
+  VcsProcessTimeoutError,
   type SourceControlRepositoryVisibility,
   type VcsError,
   type VcsProcessExitFailureKind,
@@ -35,6 +37,8 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const NOT_FOUND_DETAIL =
   "GitLab returned 404 Not Found. Check that glab is signed in to this host (`glab auth status`) and can read the project.";
 const isVcsProcessExitError = Schema.is(VcsProcessExitError);
+const isVcsProcessTimeoutError = Schema.is(VcsProcessTimeoutError);
+const isVcsProcessOutputLimitError = Schema.is(VcsProcessOutputLimitError);
 // GitLab allows ~1M-character descriptions; glab's JSON escaping (`\u003c`) can grow one sixfold.
 const MERGE_REQUEST_LIST_MAX_BYTES = 8_000_000;
 const decodeJsonArray = Schema.decodeUnknownExit(
@@ -143,6 +147,12 @@ export class GitLabCliCommandError extends Schema.TaggedError<GitLabCliCommandEr
     }
     if (isVcsProcessExitError(cause) && cause.detail.startsWith(GITLAB_API_DETAIL_PREFIX)) {
       return `GitLab CLI command failed: ${cause.detail}`;
+    }
+    if (isVcsProcessTimeoutError(cause)) {
+      return `GitLab CLI timed out after ${cause.timeoutMs}ms.`;
+    }
+    if (isVcsProcessOutputLimitError(cause)) {
+      return `GitLab CLI ${cause.stream} exceeded ${cause.maxBytes} bytes.`;
     }
     return "GitLab CLI command failed.";
   }

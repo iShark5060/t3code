@@ -6,6 +6,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -932,6 +933,118 @@ it.live(
               }),
               { type: "root" },
             );
+          }).pipe(Effect.provide(fixture.layer));
+        }).pipe(Effect.provide(layerTaskFolders));
+      }),
+    ),
+);
+
+// A delegated child of a plain multi-repo folder thread works in its parent's repository, not the plain copy.
+it.live.each(["", "docs"])(
+  "starts a delegated child in its task folder's worktree of the parent's repository (folder '%s')",
+  (subfolder) =>
+    withGitRepo("launch-child-parent-repo-", ({ tmp, git }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const plainRoot = path.join(tmp, "plain-root");
+        const session = path.join(plainRoot, "session");
+        yield* fs.makeDirectory(path.join(session, "docs"), { recursive: true });
+        const run = (cwd: string, ...args: ReadonlyArray<string>) =>
+          git
+            .execute({ operation: "launch-test", cwd, args })
+            .pipe(Effect.map((result) => result.stdout.trim()));
+        yield* run(session, "init", "-b", "master");
+        yield* run(session, "config", "user.email", "launch@example.test");
+        yield* run(session, "config", "user.name", "Launch");
+        yield* fs.writeFileString(path.join(session, "NOTES.md"), "notes\n");
+        yield* fs.writeFileString(path.join(session, "docs", "guide.md"), "guide\n");
+        yield* run(session, "add", ".");
+        yield* run(session, "commit", "-m", "notes");
+        const commit = yield* run(session, "rev-parse", "HEAD");
+        const state: TaskFoldersTestState = {
+          workspaceRoot: plainRoot,
+          trackedFolders: [{ path: session, name: "session" }],
+          thread: null,
+        };
+        const layerGit = GitVcsDriver.layer.pipe(
+          Layer.provideMerge(ServerConfig.layerTest(tmp, { prefix: "t3-launch-working-" })),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+        const layerTaskFolders = layerTaskFoldersWithGit(state).pipe(
+          Layer.provide(layerGit),
+          Layer.orDie,
+        );
+        yield* Effect.gen(function* () {
+          const taskFolders = yield* TaskFolders.TaskFolders;
+          const fixture = makeLaunchFixture({
+            workspaceRoot: plainRoot,
+            taskFolders: Layer.succeed(TaskFolders.TaskFolders, taskFolders),
+          });
+          yield* Effect.gen(function* () {
+            const launches = yield* ThreadLaunch.ThreadLaunchService;
+            const threads = yield* ThreadManagement.ThreadManagementService;
+            const parent = yield* launches.launch(
+              launchInput({
+                command: "launch:plain-parent",
+                thread: "thread:plain-parent",
+                message: "Start",
+                workspace: {
+                  type: "existing_worktree",
+                  worktreePath: path.join(session, subfolder),
+                },
+              }),
+            );
+            const parentRun = (yield* threads.getThreadProjection(parent.threadId)).runs[0]!;
+            const commandId = CommandId.make("launch:plain-parent:delegate");
+            const delegated = yield* threads.dispatch({
+              type: "delegated_task.request",
+              createdBy: "agent",
+              creationSource: "mcp",
+              commandId,
+              parentThreadId: parent.threadId,
+              parentRunId: parentRun.id,
+              parentNodeId: parentRun.rootNodeId!,
+              task: "Edit NOTES.md",
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              workspaceStrategy: {
+                type: "worktree",
+                baseRef: commit,
+                startFromOrigin: false,
+                repositories: [{ path: session }],
+              },
+              completionWake: "always",
+            });
+            const childRun = delegated.storedEvents.find(
+              (stored) =>
+                stored.event.type === "run.created" && stored.event.threadId !== parent.threadId,
+            )!;
+            yield* launches.prepareRun({
+              commandId,
+              threadId: childRun.event.threadId,
+              runId: (childRun.event.payload as { readonly id: RunId }).id,
+            });
+            const { thread } = yield* preparationSettled(childRun.event.threadId);
+            const worktreePath = thread.worktreePath!;
+            const taskFolder = yield* taskFolders.find(worktreePath);
+            const checkout = taskFolder!.repositories[0]!.worktreePath;
+            assert.equal(worktreePath, path.join(checkout, subfolder));
+            assert.equal(yield* run(worktreePath, "rev-parse", "--show-toplevel"), checkout);
+            assert.equal(yield* run(worktreePath, "rev-parse", "HEAD"), commit);
+            assert.isTrue(yield* fs.exists(path.join(checkout, "NOTES.md")));
+
+            // Another thread working in the folder keeps it; once unused, project-level removal deletes it.
+            yield* taskFolders
+              .removeWorktree({
+                cwd: plainRoot,
+                path: worktreePath,
+                force: true,
+                projectCommands: "permitted",
+              })
+              .pipe(Effect.flip);
+            assert.isTrue(yield* fs.exists(checkout));
           }).pipe(Effect.provide(fixture.layer));
         }).pipe(Effect.provide(layerTaskFolders));
       }),

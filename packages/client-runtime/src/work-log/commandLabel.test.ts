@@ -163,11 +163,29 @@ describe("commandProgramName", () => {
   });
 
   it.each([
-    [String.raw`cd x\ #tag; git --version`, "git"],
-    [String.raw`cd x\;#tag; git --version`, "git"],
-    [String.raw`cd x\\ #tag; git --version`, null],
-  ])("respects shell comment boundaries: %j", (command, program) => {
-    expect(commandProgramName(command)).toBe(program);
+    [String.raw`bash -lc 'cd x\ #tag; git --version'`, "git"],
+    [String.raw`/bin/zsh -lc 'cd /tmp && cd x\;#tag && git --version'`, "git"],
+    [String.raw`bash -lc 'cd x\\ #tag; git --version'`, null],
+    // Bare commands may be PowerShell, where backslash escapes nothing.
+    [String.raw`cd repo\ # note; git --version`, null],
+    [String.raw`Set-Location C:\repo\ # note; git --version`, null],
+    [String.raw`pwsh -Command 'cd C:\repo\ # note; git --version'`, null],
+    [String.raw`bash -lc "pwsh -Command 'cd C:\repo\ # note; git --version'"`, null],
+  ])(
+    "keeps a hash after an escaped boundary out of comments only in POSIX shell scripts: %s",
+    (command, program) => {
+      expect(commandProgramName(command)).toBe(program);
+    },
+  );
+
+  it("applies POSIX escapes to a bare command from a tool known to run a POSIX shell", () => {
+    expect(commandProgramName(String.raw`cd x\ #tag; git --version`, false, "posix")).toBe("git");
+    expect(commandProgramName(String.raw`cd x\\ #tag; git --version`, false, "posix")).toBeNull();
+    // Git Bash on Windows still uses POSIX escapes when the tool reports shell: "posix".
+    expect(commandProgramName(String.raw`cd x\ #tag; git --version`, true, "posix")).toBe("git");
+    expect(
+      commandProgramName(String.raw`pwsh -Command 'cd C:\repo\ # note; git --version'`, true),
+    ).toBeNull();
   });
 
   it.each([

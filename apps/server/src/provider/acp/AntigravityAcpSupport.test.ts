@@ -285,13 +285,28 @@ describe("Antigravity Auto", () => {
         autoSession,
       ),
     ).toBe("allow");
-    expect(
-      antigravityPermissionDisposition(
-        policy,
-        request("MCP Tool delegate_task", { ServerName: "t3-code", ToolName: "delegate_task" }),
-        autoSession,
-      ),
-    ).toBe("ask");
+    for (const call of [
+      request("MCP Tool tool_search", { ServerName: "t3-code", ToolName: "tool_search" }),
+      request("MCP Tool t3_submit_output", { ServerName: "t3-code", ToolName: "t3_submit_output" }),
+      request("MCP Tool tool_call", {
+        ServerName: "t3-code",
+        ToolName: "tool_call",
+        Arguments: { name: "t3_submit_output", arguments: {} },
+      }),
+      request("Run mcp_t3-code_t3_submit_output?"),
+    ]) {
+      expect(antigravityPermissionDisposition(policy, call, autoSession)).toBe("allow");
+    }
+    for (const call of [
+      request("MCP Tool delegate_task", { ServerName: "t3-code", ToolName: "delegate_task" }),
+      request("MCP Tool tool_call", {
+        ServerName: "t3-code",
+        ToolName: "tool_call",
+        Arguments: { name: "t3_thread_send", arguments: {} },
+      }),
+    ]) {
+      expect(antigravityPermissionDisposition(policy, call, autoSession)).toBe("ask");
+    }
   });
 });
 
@@ -527,6 +542,7 @@ it.layer(NodeServices.layer)("buildAntigravityPrompt", (it) => {
         attachments: [voiceAttachment],
         resolveAttachmentPath: fixture.resolve,
         promptCapabilities: { audio: true },
+        model: "gemini-4-neon",
       });
 
       expect(prompt).toHaveLength(1);
@@ -557,12 +573,31 @@ it.layer(NodeServices.layer)("buildAntigravityPrompt", (it) => {
         attachments: [sample, voiceAttachment],
         resolveAttachmentPath: fixture.resolve,
         promptCapabilities: { audio: true },
+        model: "gemini-4-neon",
       });
 
       expect(prompt).toEqual([
         { type: "audio", data: wav.toString("base64"), mimeType: "audio/wav" },
         { type: "audio", data: otherRate.toString("base64"), mimeType: "audio/wav" },
       ]);
+    }),
+  );
+
+  it.effect("keeps audio path-only when the model is unknown", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeAttachmentFixture();
+      const wav = Buffer.from(encodeSpeechWav(new Float32Array(16_000)));
+      const upload = yield* fixture.write(voiceAttachment, wav);
+      const input = `Listen to ${upload.filePath}`;
+      const prompt = yield* buildAntigravityPrompt({
+        input,
+        attachments: [voiceAttachment],
+        resolveAttachmentPath: fixture.resolve,
+        promptCapabilities: { audio: true },
+        model: undefined,
+      });
+
+      expect(prompt).toEqual([{ type: "text", text: input }]);
     }),
   );
 

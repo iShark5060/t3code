@@ -1163,6 +1163,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
   options: OpenCodeAdapterOptions,
 ) {
   const runtime = yield* OpenCodeRuntime.OpenCodeRuntime;
+  const hostPlatform = yield* HostProcess.Platform;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const host = yield* ProviderHost.ProviderHost;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -2108,6 +2109,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 files,
                 completedMetadata:
                   part.state.status === "completed" ? part.state.metadata : undefined,
+                hostPlatform,
               });
           yield* emitProviderEvent({
             type: "node.updated",

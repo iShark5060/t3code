@@ -477,6 +477,7 @@ export function McpAppFrame(props: {
           variant="ghost"
           onClick={() => {
             setAppDocument(null);
+            setHeight(MCP_APP_DEFAULT_HEIGHT);
             setDocumentId(randomUUID());
             setClosed(false);
           }}
@@ -503,16 +504,17 @@ export function McpAppFrame(props: {
   }
 
   const fullscreen = displayMode === "fullscreen";
+  const rowHeight = navigatedAway ? Math.max(height, MCP_APP_MIN_HEIGHT) : height;
   return (
     // Preserve inline row height during fullscreen to prevent timeline jumps.
     <div
       // Content-box keeps the iframe at the height the app reported.
       className={
-        app.prefersBorder === true
+        app.prefersBorder === true && rowHeight > 0
           ? "box-content overflow-hidden rounded-lg border border-border"
           : undefined
       }
-      style={{ height: navigatedAway ? Math.max(height, MCP_APP_MIN_HEIGHT) : height }}
+      style={{ height: rowHeight }}
     >
       <div
         ref={attachBox}

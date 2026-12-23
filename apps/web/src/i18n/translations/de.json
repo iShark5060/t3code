@@ -2932,6 +2932,11 @@
   "1519e7e4a83d00bb": "Verbindung fehlgeschlagen. Verbinde neu...",
   "279a88b41264b2ee": "Einstellungen für das Pull-Request-Routing sind auf diesem Client nicht verfügbar.",
   "6321741d2a855181": "Diese Umgebung hat keinen gespeicherten Verbindungsendpunkt.",
+  "d6aa71d561ac0bcd": [
+    "Dieser Rechner meldet dieselbe Umgebungs-ID wie ",
+    ["host"],
+    " und kann daher nicht hinzugefügt werden. Das passiert, wenn die T3-Daten eines Rechners auf einen anderen kopiert wurden."
+  ],
   "d1e6755c9ba29266": [
     "Diese Adresse gibt sich als ",
     ["host"],
@@ -6043,7 +6048,7 @@
   "b8b564f4038a8c82": [["days"], " T. ", ["hours"], " Std."],
   "f721d8b0131c9d36": [["label"], " · noch ", ["count"], " · läuft ab in ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · noch ", ["count"]],
-  "67c807957d43f2a9": "can't be used yet",
+  "67c807957d43f2a9": "noch nicht nutzbar",
   "f9caec72d5132aad": "Einlösen",
   "ba8e8fdf3b1af88d": [
     ["label"],
@@ -7961,6 +7966,7 @@
   "290697130e4e1406": "Verbindung wird wiederhergestellt",
   "63017a5a1c6eb4e8": "Offline",
   "6268469827bc3657": "Plan bereit",
+  "3a0e58d3159a0c3f": "Hintergrund",
   "1afc6188772d29dd": "Thread konnte nicht zurückgestellt werden",
   "feb74aaaa671c005": "Dieser Zeitpunkt ist bereits vorbei. Wähle einen anderen.",
   "9fc9c45ad6a9bd17": "Thread-Aktion nicht verfügbar",
@@ -8028,7 +8034,12 @@
   "67869bdb794465ef": "Suchergebnisse für Threads",
   "234faf7d865dd9e7": "Thread-Nachrichten konnten nicht durchsucht werden",
   "783b07af89f80cc1": "Keine Threads gefunden",
-  "0c17d706b53d9339": ["Threads in ", ["project"], " show under the threads that delegated them"],
+  "8a0f2ca4464245ca": "Threads in diesen Projekten werden unter den Threads angezeigt, die sie delegiert haben",
+  "0c17d706b53d9339": [
+    "Threads in ",
+    ["project"],
+    " werden unter den Threads angezeigt, die sie delegiert haben"
+  ],
   "ca631f58b4dc43da": "Keine aktiven Threads in diesen Projekten",
   "90ed733a01d81862": ["Keine aktiven Threads in ", ["project"]],
   "88ebc386a522f422": "Noch keine Threads in diesen Projekten",
@@ -8743,7 +8754,7 @@
   "37217296b2d03faf": "In ein Projekt verschieben…",
   "73b1134b02efda15": "Auf einem anderen Rechner fortsetzen…",
   "be9c6f9e4e9bd781": "In Projekt umwandeln",
-  "71d6b85f86f3fc7f": ["Continue on ", ["machine"], "…"],
+  "71d6b85f86f3fc7f": ["Auf ", ["machine"], " fortsetzen…"],
   "662e3aee2fab6995": "Verhalten beim automatischen Erledigen",
   "b342eb56e62beedd": "Einstellungen folgen",
   "8f769eaef1b7d7e8": "Nie",
@@ -10087,7 +10098,7 @@
   "a5d211c810f56b07": "Ablehnen",
   "481373fbd4042755": "Nur eine Sitzung, die hier den Zugriff verwaltet, kann darauf antworten.",
   "474774458cbb272c": "Adresse",
-  "0476e6727f6abe67": "That address is not an http or https address.",
+  "0476e6727f6abe67": "Diese Adresse ist keine http- oder https-Adresse.",
   "89a68ae66d9266dc": "Diese App hat keine Adresse für einen Rechner, die ein anderer Rechner erreichen kann. Gib seine HTTPS- oder Tailscale-Adresse ein.",
   "890d9af4a3637219": [
     "Diese App hat keine Adresse für ",
@@ -10951,7 +10962,10 @@
   "ad21c43bec138cbf": ["Der Thread konnte nicht nach ", ["machine"], " verschoben werden"],
   "eb1ec0903b8ed338": "Dieser Rechner hat keine verknüpften Rechner.",
   "36b67972144524cb": "Verknüpfe einen in den Einstellungen",
-  "539eb895fa7e7f0f": [["machine"], " can't take this thread now. Pick another machine."],
+  "539eb895fa7e7f0f": [
+    ["machine"],
+    " kann diesen Thread gerade nicht übernehmen. Wähle einen anderen Rechner."
+  ],
   "6984eaf8ef935d1e": "Thread verschieben",
   "66e4b3e778f6dc5b": ["Nach ", ["machine"], " verschieben"],
   "5c22704c8f35eb62": "Auf einem anderen Rechner fortsetzen",

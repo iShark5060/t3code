@@ -34,6 +34,7 @@ import { fileHeaderMimeType } from "./fileHeaderMimeType.ts";
 import { toHostDrivePath } from "./hostDrivePath.ts";
 
 const PROJECT_READ_FILE_MAX_BYTES = 1024 * 1024;
+const decodeBase64 = Schema.decodeUnknownEffect(Schema.Uint8ArrayFromBase64);
 // Reading a file whose bytes never arrive (macOS evicted it to iCloud and the sync is stalled) holds a
 // libuv pool thread until the OS answers; no timeout or interruption frees it. Two lanes leave half of
 // the default four-thread pool to the rest of the server.
@@ -685,26 +686,19 @@ export const make = Effect.gen(function* () {
     // readFile decodes the BOM away, so an editor save would otherwise drop it from the file.
     const decoded =
       input.encoding === "base64"
-        ? yield* Effect.try({
-            try: () => {
-              if (
-                !/^[A-Za-z0-9+/]*={0,2}$/.test(input.contents) ||
-                input.contents.length % 4 !== 0
-              ) {
-                throw new Error("Malformed base64.");
-              }
-              return Buffer.from(input.contents, "base64");
-            },
-            catch: (cause) =>
-              new WorkspaceFileSystemOperationError({
-                workspaceRoot: input.cwd,
-                relativePath: input.relativePath,
-                resolvedPath: realTargetPath,
-                operationPath: realTargetPath,
-                operation: "write-file",
-                cause,
-              }),
-          })
+        ? yield* decodeBase64(input.contents).pipe(
+            Effect.mapError(
+              (cause) =>
+                new WorkspaceFileSystemOperationError({
+                  workspaceRoot: input.cwd,
+                  relativePath: input.relativePath,
+                  resolvedPath: realTargetPath,
+                  operationPath: realTargetPath,
+                  operation: "write-file",
+                  cause,
+                }),
+            ),
+          )
         : input.contents;
     const keepsBom =
       typeof decoded === "string" &&

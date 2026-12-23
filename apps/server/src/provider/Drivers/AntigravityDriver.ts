@@ -36,6 +36,7 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FiberHandle from "effect/FiberHandle";
 import * as Option from "effect/Option";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -1039,12 +1040,12 @@ export const AntigravityDriver: ProviderDriver<
           : fileSystem
               .exists(path.join(profileDirectory, "antigravity-acp", "acp_token.json"))
               .pipe(Effect.orElseSucceed(() => false));
-    let refreshStaleModels: Effect.Effect<void> = Effect.void;
+    const refreshStaleModels = yield* Deferred.make<Effect.Effect<void>>();
 
     // Health checks must not open an ACP session; PATH agy only runs a cached --version / acp --help probe.
     const probe = Effect.gen(function* () {
       yield* modelCatalog.refreshInBackground;
-      yield* refreshStaleModels;
+      yield* Deferred.await(refreshStaleModels).pipe(Effect.flatten);
       if (authConfigIssue !== null) {
         return yield* new ProviderSetupError({
           instanceId,
@@ -1285,9 +1286,15 @@ export const AntigravityDriver: ProviderDriver<
           supportsNativeGoals,
           profileDirectory,
           onSessionStarted: (started, cwd, session) =>
-            provider
-              .onSessionStarted(started, cwd, session)
-              .pipe(Effect.andThen(authFlow.onSignedInElsewhere)),
+            Clock.currentTimeMillis.pipe(
+              Effect.tap((now) =>
+                Effect.sync(() => {
+                  modelsReadAtMs = now;
+                }),
+              ),
+              Effect.andThen(provider.onSessionStarted(started, cwd, session)),
+              Effect.andThen(authFlow.onSignedInElsewhere),
+            ),
           onSessionEvent: (event, cwd) => {
             if (event._tag === "ConfigOptionsUpdated") {
               return provider.onConfigOptionsUpdated(event.configOptions);
@@ -1384,15 +1391,22 @@ export const AntigravityDriver: ProviderDriver<
       ),
     );
 
-    refreshStaleModels = Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis;
-      if (now - modelsReadAtMs < MODEL_REFRESH_INTERVAL_MS || !(yield* canReadModels)) return;
-      modelsReadAtMs = now;
-      yield* refreshModels().pipe(
-        Effect.catch(() => Effect.logWarning("Antigravity could not refresh its model list.")),
-        Effect.forkIn(driverScope),
-      );
-    });
+    const modelRefresh = yield* FiberHandle.make();
+    yield* Deferred.succeed(
+      refreshStaleModels,
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        if (now - modelsReadAtMs < MODEL_REFRESH_INTERVAL_MS || !(yield* canReadModels)) return;
+        modelsReadAtMs = now;
+        yield* FiberHandle.run(
+          modelRefresh,
+          // A fixed message: the cause can carry the agent's raw reply to the key.
+          refreshModels().pipe(
+            Effect.catch(() => Effect.logWarning("Antigravity could not refresh its model list.")),
+          ),
+        );
+      }),
+    );
 
     const instance = {
       instanceId,

@@ -1218,25 +1218,10 @@ const make = Effect.gen(function* () {
           Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot),
           Effect.orElseSucceed(() => undefined),
         ));
-      const handoffId = (yield* random.uuidV4()).replaceAll("-", "");
       if (cwd !== undefined && projectId !== undefined) {
-        yield* checkRemoteBranch(scopeFor(thread), input.environmentId, projectId, cwd).pipe(
-          Effect.tapError((error) =>
-            setHandoff(
-              input.threadId,
-              current,
-              {
-                state: "failed",
-                handoffId,
-                environmentId: input.environmentId,
-                label: link.label,
-                lastError: error.message,
-              },
-              "failed",
-            ),
-          ),
-        );
+        yield* checkRemoteBranch(scopeFor(thread), input.environmentId, projectId, cwd);
       }
+      const handoffId = (yield* random.uuidV4()).replaceAll("-", "");
       const busy = records.runs.some(
         (run) =>
           !(run.status === "queued" && run.queueHeld === true) &&

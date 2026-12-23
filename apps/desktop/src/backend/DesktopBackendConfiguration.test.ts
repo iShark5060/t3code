@@ -502,6 +502,34 @@ describe("DesktopBackendConfiguration", () => {
     );
   });
 
+  it.effect(
+    "resolveWsl puts the probed node bin dir ahead of resolvedPath on node-script fallback",
+    () =>
+      withPackagedWslHarness(
+        {
+          archiveHash: "d".repeat(64),
+          wsl: () => ({
+            prepareRuntime: () => ({ ok: false, reason: "archive is corrupt" }),
+            ensureNodePty: () => ({
+              ok: true,
+              nodePath: "/home/test user's/.nvm/versions/node/v22.0.0/bin/node",
+              resolvedPath: "/opt/tools/bin:/usr/bin:/bin",
+              t3Home: null,
+            }),
+          }),
+        },
+        () =>
+          Effect.gen(function* () {
+            const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+            const config = yield* configuration.resolveWsl({ port: 5000, distro: "Ubuntu" });
+            assert.include(
+              config.args,
+              "PATH=/home/test user's/.nvm/versions/node/v22.0.0/bin:/opt/tools/bin:/usr/bin:/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            );
+          }),
+      ),
+  );
+
   it.effect("resolveWsl runs no wsl.exe once WSL is uninstalled while Desktop is open", () => {
     const wslLaunches: Array<string> = [];
     return withPackagedWslHarness(

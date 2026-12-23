@@ -15,6 +15,7 @@ import {
   linkRequestInitialMachine,
   type LinkRequestItem,
   linkRequestTarget,
+  originOf,
   rankMachinesByHint,
 } from "@t3tools/client-runtime/link-request";
 import {
@@ -272,10 +273,15 @@ function LinkRequestSheet(props: {
   const canMint = pairing.kind === "mint";
   const waiting = pairing.kind === "checking" || pairing.kind === "unavailable" ? pairing : null;
   const useExisting = target.kind === "machine" && target.linked;
+  // The server links only an http or https address; say so before the user fetches a code.
+  const addressValid = originOf(address.trim()) !== undefined;
+  const addressInvalid = address.trim().length > 0 && !addressValid;
+  const asksAddress =
+    needsAddress && (item.url === undefined || originOf(item.url.trim()) === undefined);
   const ready =
     target.kind !== "none" &&
     (useExisting ||
-      ((!needsAddress || address.trim().length > 0) && (canMint || pairingCode.trim().length > 0)));
+      ((!needsAddress || addressValid) && (canMint || pairingCode.trim().length > 0)));
 
   const prepareAnswer = async () => {
     if (target.kind === "none") return null;
@@ -397,7 +403,7 @@ function LinkRequestSheet(props: {
             />
           </SettingsSection>
         ) : null}
-        {needsAddress && item.url === undefined ? (
+        {asksAddress ? (
           <View className="gap-2">
             <TextInput
               accessibilityLabel={gt`Address`}
@@ -410,6 +416,11 @@ function LinkRequestSheet(props: {
               keyboardType="url"
               spellCheck={false}
             />
+            {addressInvalid ? (
+              <Text className="font-sans text-xs text-danger-foreground">
+                <T>That address is not an http or https address.</T>
+              </Text>
+            ) : null}
             {target.kind === "machine" ? (
               <Text className="font-sans text-xs text-foreground-muted">
                 <T>

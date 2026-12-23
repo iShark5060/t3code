@@ -3430,6 +3430,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
         const wasPoppedOut = isThreadPoppedOut(threadRef);
+        const canContinueElsewhere =
+          threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId);
+        const handoffTargets = canContinueElsewhere
+          ? readHandoffTargets(threadRef.environmentId)
+          : null;
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildSidebarThreadMenuItems(
@@ -3454,14 +3459,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   canShareWithGuestAtom(threadRef.environmentId),
                 ),
                 canMoveWorkspace: canMoveThreadWorkspace(thread),
-                canContinueElsewhere:
-                  threadCanStartHandoff(thread.handoff) &&
-                  readCanMoveThreads(threadRef.environmentId),
-                handoffTargets:
-                  threadCanStartHandoff(thread.handoff) &&
-                  readCanMoveThreads(threadRef.environmentId)
-                    ? readHandoffTargets(threadRef.environmentId)
-                    : null,
+                canContinueElsewhere,
+                handoffTargets,
                 canTurnIntoProject: canTurnThreadIntoProject(threadRef),
                 canRename: !fromSearch,
                 // With Labs off, an open window still offers its way back.
@@ -3492,7 +3491,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           !checkThreadOperations([thread], isThreadTriageAction(clicked.value), messages)
         )
           return;
-        const handoffTarget = readHandoffTargets(threadRef.environmentId)?.find(
+        const handoffTarget = handoffTargets?.find(
           (target) => clicked.value === `continue-on:${target.environmentId}`,
         );
         if (handoffTarget) {
@@ -4052,7 +4051,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     scopedProjectRefs.some((ref) =>
                       delegatedUnderParentProjectKeys.has(projectKey(ref)),
                     )
-                      ? gt`Threads in ${{ project: scopedProjectGroups[0]!.displayName }} show under the threads that delegated them`
+                      ? scopedProjectGroups.length > 1
+                        ? gt`Threads in these projects show under the threads that delegated them`
+                        : gt`Threads in ${{ project: scopedProjectGroups[0]!.displayName }} show under the threads that delegated them`
                       : settledCount > 0
                         ? scopedProjectGroups.length > 1
                           ? gt`No active threads in these projects`

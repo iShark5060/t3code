@@ -1539,6 +1539,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               title: toolName,
               type: "command_execution",
               input: recordString(args, "command") ?? "",
+              ...(toolName === "bash" ? { shell: "posix" as const } : {}),
               ...commandDescription(args),
               ...(outputText.length > 0 ? { output: outputText } : {}),
               ...(exitCode === undefined ? {} : { exitCode }),

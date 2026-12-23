@@ -2493,7 +2493,7 @@ it.layer(
 
   it.effect("gives terminals the desktop session display a boot-started Linux server missed", () =>
     Effect.gen(function* () {
-      const env = { PATH: "/usr/bin:/bin", XDG_RUNTIME_DIR: "/run/user/1000" };
+      const env = { PATH: "/usr/bin:/bin", XDG_RUNTIME_DIR: "/run/user/1000", DISPLAY: "" };
       const managerEnvironment = JSON.stringify({
         type: "as",
         data: ["DISPLAY=:0", "HOME=/home/user", "WAYLAND_DISPLAY=wayland-1"],

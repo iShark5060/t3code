@@ -26,10 +26,12 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
@@ -976,6 +978,24 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           expect(h.launches.filter((launch) => launch.agent)).toHaveLength(1);
         }
       }),
+  );
+
+  it.effect.skipIf(windowsHost)("health checks re-read the model list once it is stale", () =>
+    Effect.gen(function* () {
+      const acquired = yield* Queue.unbounded<void>();
+      const h = yield* makeHarness({
+        config: { authMethod: "gemini-api-key", apiKey: "fixture-gemini-key" },
+        beforeAcquire: Queue.offer(acquired, undefined).pipe(Effect.asVoid),
+      });
+      yield* h.instance.snapshot.refresh;
+      yield* Queue.take(acquired);
+      yield* TestClock.adjust("5 hours");
+      yield* h.instance.snapshot.refresh;
+      yield* TestClock.adjust("1 hour");
+      yield* h.instance.snapshot.refresh;
+      yield* Queue.take(acquired);
+      expect(h.acquisitions).toHaveLength(2);
+    }),
   );
 
   it.effect.skipIf(windowsHost)(

@@ -8,6 +8,8 @@ describe("removeSpeechFillerWords", () => {
     expect(removeSpeechFillerWords("well, eeee, yes.", "pl-PL")).toBe("well, yes.");
     expect(removeSpeechFillerWords("see eee.pl now", "pl")).toBe("see eee.pl now");
     expect(removeSpeechFillerWords("yyy popraw login", "en")).toBe("yyy popraw login");
+    expect(removeSpeechFillerWords("yyy popraw login", "pl", "yyy")).toBe("yyy popraw login");
+    expect(removeSpeechFillerWords("czekaj, yyy.", "pl", "czekaj,")).toBe("czekaj,");
   });
 
   it("keeps the sentence period when it drops a filler", () => {

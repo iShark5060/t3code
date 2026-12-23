@@ -1309,18 +1309,12 @@ export function createEnvironmentThreadShellAtoms(input: {
 
   let previousDelegatedUnderParentProjects: ReadonlySet<string> = new Set();
   const delegatedUnderParentProjectKeysAtom = Atom.make((get) => {
-    const environmentIds = new Set(enabledEnvironmentIds(get(input.catalogValueAtom)));
-    const underParent = get(delegatedUnderParentAtom);
     const next = new Set<string>();
-    for (const environmentId of environmentIds) {
-      for (const thread of get(environmentThreadsAtom(environmentId))) {
-        if (
-          underParent.has(threadKey({ environmentId, threadId: thread.id })) &&
-          thread.projectId !== null
-        ) {
-          next.add(projectKey({ environmentId, projectId: thread.projectId }));
-        }
-      }
+    for (const key of get(delegatedUnderParentAtom)) {
+      const ref = parseThreadKey(key);
+      const thread = get(environmentThreadIndexAtom(ref.environmentId)).get(ref.threadId);
+      if (thread === undefined || thread.archivedAt !== null || thread.projectId === null) continue;
+      next.add(projectKey({ environmentId: ref.environmentId, projectId: thread.projectId }));
     }
     if (
       next.size === previousDelegatedUnderParentProjects.size &&

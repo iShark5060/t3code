@@ -3102,6 +3102,135 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       ),
   );
 
+  // A Scratch thread's own folder can be a Git repository the plain Scratch root does not track.
+  it.effect.each(["", "/subdir"])(
+    "does not hand a worktree child a plain-folder copy when the parent works in an untracked Git repository (folder '%s')",
+    (subfolder) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const workspaceRoot = yield* fileSystem.realPath(
+            yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-mcp-delegate-scratch-" }),
+          );
+          const parentCheckout = `${workspaceRoot}/2026-11-28-session`;
+          yield* fileSystem.makeDirectory(parentCheckout);
+          for (const args of [
+            ["init", "-b", "master"],
+            ["config", "user.email", "delegate@example.test"],
+            ["config", "user.name", "Delegate"],
+            ["commit", "--allow-empty", "-m", "init"],
+          ]) {
+            yield* git.execute({ operation: "delegate-scratch-test", cwd: parentCheckout, args });
+          }
+          const parentFolder = `${parentCheckout}${subfolder}`;
+          yield* fileSystem.makeDirectory(parentFolder, { recursive: true });
+          const parentCommit = (yield* git.resolveCommit({ cwd: parentCheckout, revision: "HEAD" }))
+            .commitSha;
+          const commands: Array<OrchestrationV2ServerCommand> = [];
+          const task = makeSubagent({
+            id: taskId,
+            threadId: parentThreadId,
+            childThreadId,
+            providerInstanceId: codexInstanceId,
+            model: "gpt-5.4",
+            status: "running",
+          });
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            const result = yield* service
+              .delegateTask(scope, {
+                task: "Edit the repository.",
+                isolation: "worktree",
+                mode: "async",
+                clientRequestId: "worktree-scratch-repo",
+              })
+              .pipe(Effect.result);
+            assert.isTrue(Result.isSuccess(result));
+            assert.deepEqual(
+              (commands[0] as { workspaceStrategy?: unknown }).workspaceStrategy,
+              {
+                type: "worktree",
+                baseRef: parentCommit,
+                startFromOrigin: false,
+                repositories: [{ path: parentCheckout }],
+              },
+              "the child gets a plain copy of the project root instead of a checkout of the parent's repository",
+            );
+          }).pipe(
+            Effect.provide(
+              layerOrchestratorMcp({
+                providers: [
+                  providerSnapshot({
+                    instanceId: codexInstanceId,
+                    driver: ProviderDriverKind.make("codex"),
+                    model: "gpt-5.4",
+                  }),
+                ],
+                adapterInstanceIds: [codexInstanceId],
+                wrapThreads: (real) =>
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...real,
+                    hasReceipt: () => Effect.succeed(false),
+                    getThreadRecords: (threadId) =>
+                      Effect.succeed(
+                        threadId === parentThreadId
+                          ? (() => {
+                              const parent = parentProjection(commands.length > 0 ? [task] : []);
+                              return {
+                                ...parent,
+                                thread: {
+                                  ...parent.thread,
+                                  worktreePath: parentFolder,
+                                  branch: "master",
+                                },
+                              };
+                            })()
+                          : childProjection,
+                      ),
+                    dispatch: (command) =>
+                      Effect.sync(() => {
+                        commands.push(command);
+                        return {
+                          sequence: 1,
+                          storedEvents: [subagentUpdatedEvent(1, task)],
+                        };
+                      }),
+                  }),
+                wrapProjects: (real) =>
+                  ProjectService.ProjectService.of({
+                    ...real,
+                    getById: () =>
+                      Effect.succeedSome(
+                        makeProject({ id: projectId, title: "No project", workspaceRoot }),
+                      ),
+                  }),
+                wrapThreadLaunch: (real) =>
+                  ThreadLaunchService.ThreadLaunchService.of({
+                    ...real,
+                    isNonGitProject: () => Effect.succeed(true),
+                    childWorktreeRepositories: () => Effect.undefined,
+                  }),
+              }),
+            ),
+          );
+        }),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            GitVcsDriver.layer.pipe(
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-delegate-scratch-" }),
+              ),
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ),
+        ),
+      ),
+  );
+
   it.effect("driver-only delegation skips an instance the project turned off", () =>
     Effect.gen(function* () {
       const altInstanceId = ProviderInstanceId.make("codex-alt");
@@ -4668,6 +4797,81 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         );
       }
     }),
+  );
+
+  it.effect(
+    "task_status reports configured only when the child thread selection differs from the run",
+    () =>
+      Effect.gen(function* () {
+        const startedSelection = {
+          instanceId: codexInstanceId,
+          model: "gpt-5.4",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        };
+        const reconfiguredSelection = {
+          instanceId: codexInstanceId,
+          model: "gpt-5.4",
+          options: [{ id: "reasoningEffort", value: "medium" }],
+        };
+        let threadSelection = startedSelection;
+        const childRunId = RunId.make("run:mcp-configured-child");
+        const scope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:mcp-configured"),
+          requestNamespace: "provider-session:mcp-configured",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "provider-session:mcp-configured",
+            providerInstanceId: codexInstanceId,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const task = makeSubagent({
+          id: taskId,
+          threadId: parentThreadId,
+          childThreadId,
+          providerInstanceId: codexInstanceId,
+          model: "gpt-5.4",
+          status: "running",
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const same = yield* service.taskStatus(scope, taskId);
+          assert.isUndefined(same.configured);
+          threadSelection = reconfiguredSelection;
+          const changed = yield* service.taskStatus(scope, taskId);
+          assert.deepEqual(changed.configured, reconfiguredSelection);
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  getThreadRecords: (threadId) =>
+                    Effect.sync(() =>
+                      threadId === parentThreadId
+                        ? parentProjection([task])
+                        : {
+                            ...childProjection,
+                            thread: { ...childProjection.thread, modelSelection: threadSelection },
+                            runs: [
+                              makeRun({
+                                id: childRunId,
+                                threadId: childThreadId,
+                                ordinal: 1,
+                                status: "running",
+                                modelSelection: startedSelection,
+                                delegatedTaskId: taskId,
+                              }),
+                            ],
+                          },
+                    ),
+                }),
+            }),
+          ),
+        );
+      }),
   );
 
   describe("resolveRuntimeMode", () => {

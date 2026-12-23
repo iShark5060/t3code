@@ -834,7 +834,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
         Story.Network.wakeup("network-changed"),
         Connection.stepUntil(relayLanBox, {
           step: "1 second",
-          maxSteps: 6,
+          maxSteps: 8,
           preparedUrl: "https://relay-lan-deep.example.test",
           connected: true,
         }),

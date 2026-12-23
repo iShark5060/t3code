@@ -919,8 +919,57 @@ it.live("starts each repository from the base branch where it has one", () =>
         yield* head(path.join(unset.taskFolder.root, "web"), "HEAD"),
         yield* head(web, "main"),
       );
+
+      // A commit (a delegated child's parent's) starts the repository holding it there.
+      const releaseCommit = yield* head(api, "release");
+      const pinned = yield* create("at-commit", undefined, releaseCommit);
+      assert.equal(yield* head(path.join(pinned.taskFolder.root, "api"), "HEAD"), releaseCommit);
+      assert.equal(
+        yield* head(path.join(pinned.taskFolder.root, "web"), "HEAD"),
+        yield* head(web, "main"),
+      );
     }),
   ),
+);
+
+it.live(
+  "removes a task folder when removing a nested checkout from the project root once unused",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, repository } = yield* fixture;
+        const api = yield* repository("shop/api");
+        const projectRoot = path.join(tmp, "shop");
+        state.workspaceRoot = projectRoot;
+        state.trackedFolders = tracked(api);
+        const { taskFolder } = yield* create("feature");
+        const nested = taskFolder.repositories[0]!.worktreePath;
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const thread = makeThread(threadId, now, { worktreePath: taskFolder.projectPath });
+        yield* projections.apply(threadCreatedEvent("parent", thread));
+        const removeFromProjectRoot = taskFolders.removeWorktree({
+          cwd: projectRoot,
+          path: nested,
+          force: true,
+          projectCommands: "permitted",
+        });
+        const refused = yield* Effect.flip(removeFromProjectRoot);
+        assert.include(refused.message, "still used by a thread");
+        assert.isTrue(yield* fileSystem.exists(taskFolder.root));
+
+        yield* projections.apply({
+          id: EventId.make("parent-deleted"),
+          type: "thread.deleted",
+          threadId,
+          occurredAt: now,
+          payload: { ...thread, deletedAt: now },
+        });
+        yield* removeFromProjectRoot;
+        assert.isFalse(yield* fileSystem.exists(taskFolder.root));
+      }),
+    ),
 );
 
 it.live("starts a repository from a base written as a full remote-tracking ref", () =>

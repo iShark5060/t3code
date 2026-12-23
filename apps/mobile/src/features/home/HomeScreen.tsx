@@ -77,6 +77,8 @@ import { useSearchScrollRestoration } from "../layout/workspace/useSearchScrollR
 import { useThreadJumpShortcuts } from "../keyboard/threadKeyboardShortcuts";
 import { usePendingThreadOrder } from "../../state/thread-order";
 import { relayEnvironmentDiscovery } from "../../state/relay";
+import { projectKey } from "@t3tools/client-runtime/state/entities";
+import { environmentThreadShells } from "../../state/threads";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
 import { threadRowPermissionsAtom } from "../../state/thread-row-permissions-atom";
 import { DEFAULT_THREAD_ROW_PERMISSIONS } from "../../state/thread-row-permissions";
@@ -420,6 +422,9 @@ export function HomeScreen(props: HomeScreenProps) {
   })();
 
   const projectScopeKey = props.selectedProjectKey;
+  const delegatedUnderParentProjectKeys = useAtomValue(
+    environmentThreadShells.delegatedUnderParentProjectKeysAtom,
+  );
   // An archived project's filter reads as all projects, matching the filter menu.
   const scopedProjectGroup = findHomeProjectScope(
     pickableProjectGroups(projectScopes),
@@ -1051,7 +1056,13 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     ) : scopedProjectGroup !== null ? (
       <EmptyState
-        title={gt`No threads in ${{ name: scopedProjectGroup.title }}`}
+        title={
+          scopedProjectGroup.projectRefs.some((ref) =>
+            delegatedUnderParentProjectKeys.has(projectKey(ref)),
+          )
+            ? gt`Threads in ${{ name: scopedProjectGroup.title }} show under the threads that delegated them`
+            : gt`No threads in ${{ name: scopedProjectGroup.title }}`
+        }
         detail={gt`Choose another project or create a new task.`}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />

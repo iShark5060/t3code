@@ -6,7 +6,11 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import { ChildProcessSpawner } from "effect/process";
 
-import { VcsProcessExitError } from "@t3tools/contracts";
+import {
+  VcsProcessExitError,
+  VcsProcessOutputLimitError,
+  VcsProcessTimeoutError,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
@@ -486,6 +490,43 @@ layer("GitLabCli.layer", (it) => {
 
       expect(mockedRun.mock.calls[0]?.[0].notFoundDetail).not.toBe("Merge request not found.");
       expect(error.detail).toMatch(/^GitLab returned 404 Not Found\./);
+    }),
+  );
+
+  it.effect("names timeouts and output limits in command error details", () =>
+    Effect.gen(function* () {
+      const glab = yield* GitLabCli.GitLabCli;
+      mockedRun.mockImplementationOnce(() =>
+        Effect.fail(
+          new VcsProcessTimeoutError({
+            operation: "GitLabCli.execute",
+            command: "glab",
+            cwd: "/repo",
+            timeoutMs: 30_000,
+          }),
+        ),
+      );
+      const timedOut = yield* glab
+        .listMergeRequests({ cwd: "/repo", headSelector: "feature", state: "open" })
+        .pipe(Effect.flip);
+      expect(timedOut.detail).toBe("GitLab CLI timed out after 30000ms.");
+
+      mockedRun.mockImplementationOnce(() =>
+        Effect.fail(
+          new VcsProcessOutputLimitError({
+            operation: "GitLabCli.execute",
+            command: "glab",
+            cwd: "/repo",
+            stream: "stdout",
+            maxBytes: 8_000_000,
+            observedBytes: 8_000_001,
+          }),
+        ),
+      );
+      const limited = yield* glab
+        .listMergeRequests({ cwd: "/repo", headSelector: "feature", state: "open" })
+        .pipe(Effect.flip);
+      expect(limited.detail).toBe("GitLab CLI stdout exceeded 8000000 bytes.");
     }),
   );
 });

@@ -15,6 +15,7 @@ import {
   linkRequestInitialMachine,
   type LinkRequestItem,
   linkRequestTarget,
+  originOf,
   rankMachinesByHint,
 } from "@t3tools/client-runtime/link-request";
 import {
@@ -348,9 +349,14 @@ function LinkRequestSheet(props: {
   const canMint = pairing.kind === "mint";
   const waiting = pairing.kind === "checking" || pairing.kind === "unavailable" ? pairing : null;
   const useExisting = target.kind === "machine" && target.linked;
+  // The server links only an http or https address; say so before the user fetches a code.
+  const addressValid = originOf(address.trim()) !== undefined;
+  const addressInvalid = address.trim().length > 0 && !addressValid;
+  const asksAddress =
+    needsAddress && (item.url === undefined || originOf(item.url.trim()) === undefined);
   const ready =
     target.kind !== "none" &&
-    (useExisting || ((!needsAddress || address.trim().length > 0) && (canMint || hasCode)));
+    (useExisting || ((!needsAddress || addressValid) && (canMint || hasCode)));
 
   const prepareAnswer = async () => {
     if (target.kind === "none") return null;
@@ -484,13 +490,18 @@ function LinkRequestSheet(props: {
           ]}
         </GroupedSection>
       ) : null}
-      {needsAddress && item.url === undefined ? (
+      {asksAddress ? (
         <View layout={{ gap: 8 }}>
           <RequestField
             placeholder="https://machine.tailnet.ts.net"
             defaultValue={address}
             editable={!busy}
             onChange={setAddress}
+          />
+          <RequestError
+            message={
+              addressInvalid ? m(msg("That address is not an http or https address.")) : null
+            }
           />
           {target.kind === "machine" ? (
             <RequestNote>

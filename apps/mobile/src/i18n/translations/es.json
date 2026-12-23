@@ -3616,6 +3616,7 @@
   "10264c12d025db14": "Esta app no puede confirmar que sea una de tus máquinas. El código de emparejamiento que pegues se envía allí.",
   "3aea27773d2ebc38": "Otra dirección…",
   "299defa04a3b0fa0": "Vincula una máquina que esta app no conoce mediante su dirección https o de Tailscale.",
+  "590955ef9c6663c8": "Esa dirección no es una dirección http o https.",
   "4c2148a633c800a8": [
     "Esta app no tiene una dirección para ",
     ["label"],
@@ -7414,6 +7415,11 @@
   "1519e7e4a83d00bb": "No se pudo conectar. Reconectando...",
   "279a88b41264b2ee": "Las preferencias de enrutamiento de pull requests no están disponibles en este cliente.",
   "6321741d2a855181": "Este entorno no tiene un endpoint de conexión guardado.",
+  "d6aa71d561ac0bcd": [
+    "Esa máquina informa el mismo ID de entorno que ",
+    ["host"],
+    ", por lo que no se puede añadir. Esto ocurre cuando se copiaron los datos de T3 de una máquina a otra."
+  ],
   "d1e6755c9ba29266": [
     "Esa dirección dice ser ",
     ["host"],
@@ -8425,7 +8431,7 @@
   "f1a5c9265c6696b0": "Comando rechazado",
   "0e2fac3a29f00795": "Comando detenido",
   "88a050751d858e0e": "Comando ejecutado",
-  "0cfbaaa7b9cc0a58": "Changed files",
+  "0cfbaaa7b9cc0a58": "Archivos modificados",
   "07376fb60aafbb40": ["Rechazado · ", ["path"]],
   "fab434b13ad60559": ["Detenido · ", ["path"]],
   "ab679a5ba95bf9b2": ["No se pudo crear ", ["label"]],
@@ -8485,13 +8491,13 @@
     ]
   ],
   "87c10abe82b4aaef": "Archivos buscados",
-  "bb83060b761c8f25": "Always allow",
-  "53ba69bbc26f9ad6": "Allow for this thread",
-  "bf587ec07350b1ba": "Always allow this session",
-  "a33947f17a81a235": "Approve",
-  "b4707ca271ed6492": "Decline",
-  "9b21cb7d12ee73d7": "Deny",
-  "c4a614427d045f96": "Cancel",
+  "bb83060b761c8f25": "Permitir siempre",
+  "53ba69bbc26f9ad6": "Permitir en este hilo",
+  "bf587ec07350b1ba": "Permitir siempre en esta sesión",
+  "a33947f17a81a235": "Aprobar",
+  "b4707ca271ed6492": "Rechazar",
+  "9b21cb7d12ee73d7": "Denegar",
+  "c4a614427d045f96": "Cancelar",
   "7701f3e9568afec7": [
     [
       "count",
@@ -10521,7 +10527,7 @@
   "b8b564f4038a8c82": [["days"], " d ", ["hours"], " h"],
   "f721d8b0131c9d36": [["label"], " · quedan ", ["count"], " · caduca en ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · quedan ", ["count"]],
-  "67c807957d43f2a9": "can't be used yet",
+  "67c807957d43f2a9": "aún no se puede usar",
   "f9caec72d5132aad": "Usar",
   "ba8e8fdf3b1af88d": [["label"], ": ", ["description"], " No se puede deshacer."],
   "749971a0806cfceb": "No hay créditos de restablecimiento acumulados",
@@ -11532,6 +11538,11 @@
         }
       ]
     }
+  ],
+  "ff613ab5721106e7": [
+    "Los hilos de ",
+    ["name"],
+    " aparecen debajo de los hilos que los delegaron"
   ],
   "da26d922c7e1895b": ["Forzar detención de ", ["name"]],
   "c4664e872a13bbbb": "Filtrar hilos por entorno",
@@ -12578,6 +12589,7 @@
   "a5df4321e1820773": "Así los agentes de aquí podrán iniciar hilos allí, enviarles mensajes y esperarlos. Aparece en Clientes autorizados, en Compartir y acceso de esa máquina, donde se puede revocar.",
   "9cab5bd6475291cf": "Comprobar esta dirección",
   "03ce9bea5f88ddbd": "Esta app no puede confirmar que sea una de tus máquinas. El código de emparejamiento que pegues se envía allí.",
+  "0476e6727f6abe67": "Esa dirección no es una dirección http o https.",
   "890d9af4a3637219": [
     "Esta app no tiene ninguna dirección de ",
     {
@@ -12959,6 +12971,11 @@
   "ed052a9db03205a9": [["appName"], ", Hilos"],
   "5576fbfe6ee82d77": "Cargando hilos…",
   "234faf7d865dd9e7": "No se pudo buscar en los mensajes de los hilos",
+  "0c17d706b53d9339": [
+    "Los hilos de ",
+    ["project"],
+    " aparecen debajo de los hilos que los delegaron"
+  ],
   "de4527462589ccca": ["No hay hilos en ", ["project"]],
   "660cc8dae49b790d": "No se pudo enviar el mensaje en cola",
   "5d10a3131a8d5949": "Automatización",

@@ -7957,6 +7957,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             (i) => i.type === "command_execution" && i.nativeItemRef?.nativeId === WAKE_TOOL_USE_ID,
           );
         assert.isDefined(command);
+        assert.equal(command?.type === "command_execution" ? command.shell : undefined, "posix");
         const details = { command: "python3 audit.py > audit.log 2>&1", itemId: command!.id };
         assert.deepInclude(tasks[0], details);
 

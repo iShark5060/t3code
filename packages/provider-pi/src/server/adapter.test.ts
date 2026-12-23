@@ -51,6 +51,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { turnItemOutputText } from "../../../client-runtime/src/work-log/itemDetail.ts";
 import { PI_PROVIDER } from "./adapter.ts";
+import { terminatePiProcess } from "./rpc.ts";
 import {
   FAKE_SESSION_FILE,
   type FakePi,
@@ -2782,6 +2783,10 @@ describe("PiAdapter", () => {
           exitCode,
           status: exitCode === 0 ? "completed" : "failed",
         });
+        assert.equal(
+          completed.type === "command_execution" ? completed.shell : undefined,
+          toolName === "bash" ? "posix" : undefined,
+        );
       }),
   );
 
@@ -4006,5 +4011,21 @@ describe("PiRpc teardown", () => {
         yield* Fiber.join(closing);
         assert.isTrue(closedBeforeGrace);
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("sends no SIGKILL once it has seen the process group gone", () =>
+    Effect.gen(function* () {
+      const signals: Array<NodeJS.Signals> = [];
+      let probes = 0;
+      const teardown = yield* terminatePiProcess(
+        (signal) => (signals.push(signal), true),
+        // A later lookup of the freed id finds a recycled process group.
+        () => false,
+        () => signals.includes("SIGTERM") && ++probes > 1,
+      ).pipe(Effect.forkChild);
+      yield* TestClock.adjust(Duration.millis(40));
+      yield* Fiber.join(teardown);
+      assert.deepEqual(signals, ["SIGTERM"]);
+    }),
   );
 });

@@ -41,7 +41,9 @@ export function credentialMissingError(connectionId: string): ConnectionBlockedE
  * The browser or OS lost this device's key, so the host would refuse the saved credential. It is
  * reported as that refusal, which marks the route refused and asks the user to pair again.
  */
-export function dpopKeyChangedError(): ConnectionBlockedError {
+export function dpopKeyChangedError(options?: {
+  readonly traceId?: string | undefined;
+}): ConnectionBlockedError {
   return new ConnectionBlockedError({
     reason: "authentication",
     ...translatableDetail(
@@ -49,8 +51,10 @@ export function dpopKeyChangedError(): ConnectionBlockedError {
         "This device's security key changed since it was paired, so its saved sign-in no longer works. Pair it again with a new pairing link from the environment.",
       ),
     ),
+    ...(options?.traceId === undefined ? {} : { traceId: options.traceId }),
     hop: "server",
     via: "direct",
+    failureCause: "dpop_proof_rejected",
   });
 }
 
@@ -410,7 +414,7 @@ export function mapRemoteDpopEnvironmentError(
       connectionMethod === "direct" &&
       error.dpopFailureReason === "key_mismatch"
     ) {
-      return dpopKeyChangedError();
+      return dpopKeyChangedError({ traceId: error.traceId });
     }
     return mapEnvironmentAuthInvalidError(error, connectionMethod, true);
   }

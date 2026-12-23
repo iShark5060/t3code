@@ -355,6 +355,7 @@ export function openCodeToolTurnItem(
     readonly output: string | undefined;
     readonly completedMetadata: unknown;
     readonly files?: ReadonlyArray<{ readonly uri: string; readonly mime: string }> | undefined;
+    readonly hostPlatform: NodeJS.Platform;
   },
 ): OrchestrationV2TurnItem {
   const unwrappedProxy = unwrapT3ToolCallProxy({ toolName: tool.name, args: tool.input });
@@ -369,6 +370,10 @@ export function openCodeToolTurnItem(
         ...base,
         type: "command_execution",
         input: recordString(input, "command", "cmd") ?? stableJson(input),
+        // On Windows OpenCode's bash tool falls back to cmd or PowerShell without Git Bash.
+        ...(tool.name === "bash" && tool.hostPlatform !== "win32"
+          ? { shell: "posix" as const }
+          : {}),
         ...commandDescription(input),
         ...(output === undefined ? {} : { output }),
         ...(exitCode === undefined ? {} : { exitCode }),

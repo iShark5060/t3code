@@ -236,4 +236,15 @@ describe("sortActiveThreadsByOrderKey", () => {
       ]).map((thread) => thread.id),
     ).toEqual(["b", "d", "c"]);
   });
+
+  it("keeps a group's trailing member before a neighbor whose key extends the group's key", () => {
+    const group = { id: "g", name: "G" };
+    const at = (day: number) => `2026-06-0${day}T09:00:00.000Z`;
+    const first = { id: "first", createdAt: at(1), group, activeOrderKey: "m" };
+    const second = { id: "second", createdAt: at(2), group };
+    const neighbor = { id: "neighbor", createdAt: at(3), activeOrderKey: "mg" };
+    expect(
+      sortActiveThreadsByOrderKey([neighbor, second, first]).map((thread) => thread.id),
+    ).toEqual(["first", "second", "neighbor"]);
+  });
 });

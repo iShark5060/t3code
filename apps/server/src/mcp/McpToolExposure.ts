@@ -16,6 +16,7 @@ export const READ_ONLY_T3_MCP_TOOLS: ReadonlySet<string> = new Set([
   "t3_worktree_list",
   "t3_project_list",
   "t3_project_read",
+  "t3_handoff_branch_check",
   "t3_thread_search",
   "t3_preview_list",
   "t3_environment_read",

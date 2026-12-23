@@ -52,6 +52,7 @@ describe("ssh auth", () => {
         ),
         false,
       );
+      assert.equal(isSshAuthFailure(new Error("ProxyCommand: Authentication failed.")), false);
     }),
   );
 

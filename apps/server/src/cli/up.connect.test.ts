@@ -16,6 +16,7 @@ import packageJson from "../../package.json" with { type: "json" };
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BootService from "../cloud/bootService.ts";
 import * as CliState from "../cloud/CliState.ts";
+import { CLOUD_ENDPOINT_RUNTIME_CONFIG, CLOUD_LINKED_USER_ID } from "../cloud/config.ts";
 import * as ServerConfig from "../config.ts";
 import { resolveCliAuthConfig } from "./config.ts";
 import { UpConnectHooks, upCommand } from "./up.ts";
@@ -55,6 +56,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
         ]).pipe(
           Effect.provideService(BootService.BootService, bootService),
           Effect.provideService(UpConnectHooks, {
+            ...UpConnectHooks.defaultValue(),
             hasCloudPublicConfig: true,
             linkEnvironmentForConnect: () =>
               CliState.setCliDesiredCloudLink(true, "managed").pipe(
@@ -93,6 +95,104 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
         );
         expect(persistedLink).toEqual({ desired: false, mode: "managed" });
         expect(yield* fs.readFileString(`${baseDir}/service.env`)).toBe("T3CODE_LAN=false\n");
+      }),
+    );
+
+    it.effect.each([
+      // Recovers with its relay credential, whatever account the CLI is signed in to.
+      { label: "an app-created link proceeds", cliDesired: false, conflict: false },
+      { label: "a CLI link names the account conflict", cliDesired: true, conflict: true },
+    ])("--connect with a CLI token for another account: $label", (input) =>
+      Effect.gen(function* () {
+        const events: Array<string> = [];
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-up-connect-test-" });
+        yield* fs.writeFileString(`${baseDir}/service.env`, "T3CODE_LAN=false\n");
+        const secretsDir = `${baseDir}/userdata/secrets`;
+        yield* fs.makeDirectory(secretsDir, { recursive: true });
+        if (input.cliDesired) {
+          yield* fs.writeFileString(
+            `${secretsDir}/${CliState.CLOUD_CLI_DESIRED_LINK_SECRET}.bin`,
+            "managed",
+          );
+        }
+        yield* fs.writeFileString(`${secretsDir}/${CLOUD_LINKED_USER_ID}.bin`, "user_a");
+        yield* fs.writeFileString(`${secretsDir}/${CLOUD_ENDPOINT_RUNTIME_CONFIG}.bin`, "{}");
+        yield* fs.writeFileString(
+          `${secretsDir}/cloud-cli-oauth-token.bin`,
+          JSON.stringify({
+            accessToken: "access-b",
+            refreshToken: "refresh-b",
+            expiresAtEpochMs: 4_102_444_800_000,
+          }),
+        );
+        const encodeJwtPart = (value: unknown) =>
+          Buffer.from(JSON.stringify(value)).toString("base64url");
+        const requests: Array<string> = [];
+        const fetch: typeof globalThis.fetch = Object.assign(
+          (req: Parameters<typeof globalThis.fetch>[0]) => {
+            requests.push(String(req));
+            return Promise.resolve(
+              Response.json({
+                challenge: [encodeJwtPart({}), encodeJwtPart({ sub: "user_b" }), "c2ln"].join("."),
+                expiresAt: "2099-01-01T00:00:00.000Z",
+              }),
+            );
+          },
+          { preconnect: () => {} },
+        );
+        const bootService = BootService.BootService.of({
+          status: Effect.succeed({
+            supported: true,
+            installed: true,
+            current: true,
+            unitPath: "/home/me/.config/systemd/user/t3code.service",
+            logPath: "/home/me/.t3/userdata/logs/boot-service.log",
+          }),
+          withStopped: (operation) => operation,
+          restart: Effect.sync(() => events.push("restart")).pipe(Effect.as("skipped" as const)),
+          install: () => Effect.die("an installed, current service is not reinstalled"),
+          uninstall: Effect.succeed(false),
+        });
+
+        const exit = yield* Command.runWith(upCommand, { version: packageJson.version })([
+          "--base-dir",
+          baseDir,
+          "--connect",
+        ]).pipe(
+          Effect.provideService(BootService.BootService, bootService),
+          Effect.provideService(UpConnectHooks, {
+            ...UpConnectHooks.defaultValue(),
+            hasCloudPublicConfig: true,
+            linkEnvironmentForConnect: () =>
+              Effect.sync(() => events.push("link")).pipe(
+                Effect.as({ identity: "me@example.com" } as const),
+              ),
+          }),
+          Effect.provideService(HostProcess.Environment, {}),
+          Effect.provideService(FetchHttpClient.Fetch, fetch),
+          Effect.provide(
+            Layer.mergeAll(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({ env: { T3CODE_RELAY_URL: "https://relay.example.test" } }),
+              ),
+              Layer.fresh(TestConsole.layer),
+              FetchHttpClient.layer,
+            ),
+          ),
+          Effect.exit,
+        );
+
+        if (input.conflict) {
+          expect(exit).toMatchObject({
+            _tag: "Failure",
+            cause: { reasons: [{ error: { _tag: "CloudCliAccountMismatchError" } }] },
+          });
+        } else {
+          expect(exit._tag).toBe("Success");
+          expect(requests).toEqual([]);
+        }
+        expect(events).not.toContain("link");
       }),
     );
   },

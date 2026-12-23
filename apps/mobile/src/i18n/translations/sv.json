@@ -3586,6 +3586,7 @@
   "10264c12d025db14": "Appen kan inte bekräfta att det är en av dina datorer. Parkopplingskoden du klistrar in skickas dit.",
   "3aea27773d2ebc38": "En annan adress…",
   "299defa04a3b0fa0": "Länka en dator som appen inte känner till, via dess https- eller Tailscale-adress.",
+  "590955ef9c6663c8": "Den adressen är inte en http- eller https-adress.",
   "4c2148a633c800a8": [
     "Appen har ingen adress för ",
     ["label"],
@@ -7377,6 +7378,11 @@
   "1519e7e4a83d00bb": "Det gick inte att ansluta. Återansluter...",
   "279a88b41264b2ee": "Inställningar för routning av pull requests är inte tillgängliga i den här klienten.",
   "6321741d2a855181": "Den här miljön har ingen sparad anslutningsslutpunkt.",
+  "d6aa71d561ac0bcd": [
+    "Den datorn rapporterar samma miljö-ID som ",
+    ["host"],
+    ", så den kan inte läggas till. Det händer när T3-data från en dator har kopierats till en annan."
+  ],
   "d1e6755c9ba29266": [
     "Den adressen påstår sig vara ",
     ["host"],
@@ -8354,7 +8360,7 @@
   "f1a5c9265c6696b0": "Avböjt kommando",
   "0e2fac3a29f00795": "Stoppat kommando",
   "88a050751d858e0e": "Körde kommando",
-  "0cfbaaa7b9cc0a58": "Changed files",
+  "0cfbaaa7b9cc0a58": "Ändrade filer",
   "07376fb60aafbb40": ["Nekad · ", ["path"]],
   "fab434b13ad60559": ["Stoppad · ", ["path"]],
   "ab679a5ba95bf9b2": ["Kunde inte skapa ", ["label"]],
@@ -8414,13 +8420,13 @@
     ]
   ],
   "87c10abe82b4aaef": "Sökte i filer",
-  "bb83060b761c8f25": "Always allow",
-  "53ba69bbc26f9ad6": "Allow for this thread",
-  "bf587ec07350b1ba": "Always allow this session",
-  "a33947f17a81a235": "Approve",
-  "b4707ca271ed6492": "Decline",
-  "9b21cb7d12ee73d7": "Deny",
-  "c4a614427d045f96": "Cancel",
+  "bb83060b761c8f25": "Tillåt alltid",
+  "53ba69bbc26f9ad6": "Tillåt för den här tråden",
+  "bf587ec07350b1ba": "Tillåt alltid under den här sessionen",
+  "a33947f17a81a235": "Godkänn",
+  "b4707ca271ed6492": "Avböj",
+  "9b21cb7d12ee73d7": "Neka",
+  "c4a614427d045f96": "Avbryt",
   "7701f3e9568afec7": [
     [
       "count",
@@ -10444,7 +10450,7 @@
   "b8b564f4038a8c82": [["days"], " d ", ["hours"], " h"],
   "f721d8b0131c9d36": [["label"], " · ", ["count"], " kvar · går ut om ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], " kvar"],
-  "67c807957d43f2a9": "can't be used yet",
+  "67c807957d43f2a9": "kan inte användas än",
   "f9caec72d5132aad": "Använd",
   "ba8e8fdf3b1af88d": [["label"], ": ", ["description"], " Det går inte att ångra."],
   "749971a0806cfceb": "Inga sparade återställningskrediter",
@@ -11438,6 +11444,7 @@
       ]
     }
   ],
+  "ff613ab5721106e7": ["Trådar i ", ["name"], " visas under trådarna som delegerade dem"],
   "da26d922c7e1895b": ["Tvångsstoppa ", ["name"]],
   "c4664e872a13bbbb": "Filtrera trådar efter miljö",
   "52df2c66071357de": "Filtrera trådar efter projekt",
@@ -12464,6 +12471,7 @@
   "a5df4321e1820773": "Agenter här kan sedan starta, skicka meddelanden till och vänta på trådar där. Den visas under Auktoriserade klienter i datorns Delning och åtkomst, där den kan återkallas.",
   "9cab5bd6475291cf": "Kontrollera den här adressen",
   "03ce9bea5f88ddbd": "Appen kan inte bekräfta att det är en av dina datorer. Parkopplingskoden du klistrar in skickas dit.",
+  "0476e6727f6abe67": "Den adressen är inte en http- eller https-adress.",
   "890d9af4a3637219": [
     "Den här appen har ingen adress till ",
     {
@@ -12846,6 +12854,7 @@
   "ed052a9db03205a9": [["appName"], ", trådar"],
   "5576fbfe6ee82d77": "Läser in trådar…",
   "234faf7d865dd9e7": "Kunde inte söka i trådmeddelanden",
+  "0c17d706b53d9339": ["Trådar i ", ["project"], " visas under trådarna som delegerade dem"],
   "de4527462589ccca": ["Inga trådar i ", ["project"]],
   "660cc8dae49b790d": "Kunde inte skicka köat meddelande",
   "5d10a3131a8d5949": "Automatisering",

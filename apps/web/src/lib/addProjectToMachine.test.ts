@@ -89,4 +89,84 @@ describe("addProjectToMachine", () => {
 
     await expect(added).resolves.toBe(reusedId);
   });
+
+  it("transfers raw base64 contents without running withDecodedBom when base64 is true", async () => {
+    const { executeAtomQuery, runAtomCommand } =
+      await import("@t3tools/client-runtime/state/runtime");
+    const { AsyncResult } = await import("effect/reactivity");
+    const { projectEnvironment } = await import("../state/projects");
+    const { sourceControlEnvironment } = await import("../state/sourceControl");
+    const readFileSpy = vi.fn((input: unknown) => input);
+    const writeFileSpy = vi.fn();
+    Object.assign(projectEnvironment, {
+      readFile: readFileSpy,
+      writeFile: writeFileSpy,
+    });
+    Object.assign(sourceControlEnvironment, { startProjectClone: vi.fn() });
+    const reusedId = ProjectId.make("project-base64");
+    startReply.projectId = reusedId;
+    vi.mocked(executeAtomQuery).mockResolvedValueOnce(
+      AsyncResult.success({
+        relativePath: "logo.png",
+        contents: "iVBORw0K",
+        byteLength: 20,
+        truncated: false,
+      }) as never,
+    );
+    const atom = clonesAtom.current!;
+    appAtomRegistry.set(atom, []);
+    const handled = new Promise<void>((resolve) => {
+      startHandled.resolve = resolve;
+    });
+    const added = addProjectToMachine(
+      {
+        source: { environmentId: EnvironmentId.make("source"), cwd: "/src/repo" },
+        subdirectory: "",
+        target: { environmentId: EnvironmentId.make("target"), label: "Target" },
+        projectId: reusedId,
+        title: "repo",
+        remoteUrl: "https://github.com/acme/repo.git",
+        destinationPath: "/work/repo",
+        files: ["logo.png"],
+        base64: true,
+      },
+      { waitUntilReady: true },
+    );
+    await handled;
+    appAtomRegistry.set(atom, [
+      {
+        projectId: reusedId,
+        remoteUrl: "https://github.com/acme/repo.git",
+        destinationPath: "/work/repo",
+        repository: null,
+        phase: "done",
+        stage: "checkout",
+        percent: 100,
+        detail: null,
+        error: null,
+        startedAt: "2026-12-09T10:05:00.000Z",
+        endedAt: "2026-12-09T10:05:01.000Z",
+        sequence: 1,
+      },
+    ]);
+    await added;
+    expect(readFileSpy).toHaveBeenCalledWith({
+      environmentId: EnvironmentId.make("source"),
+      input: { cwd: "/src/repo", relativePath: "logo.png", encoding: "base64" },
+    });
+    expect(runAtomCommand).toHaveBeenLastCalledWith(
+      appAtomRegistry,
+      writeFileSpy,
+      {
+        environmentId: EnvironmentId.make("target"),
+        input: {
+          cwd: "/work/repo",
+          relativePath: "logo.png",
+          contents: "iVBORw0K",
+          encoding: "base64",
+        },
+      },
+      { label: "Copy file to machine", reportFailure: false },
+    );
+  });
 });

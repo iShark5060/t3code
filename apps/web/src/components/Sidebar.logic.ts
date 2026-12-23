@@ -22,7 +22,7 @@ import {
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { threadPullRequestSearchTerms } from "@t3tools/shared/threadPullRequests";
 import * as React from "react";
-import { type M, mSource, msg } from "gt-react";
+import { type M, type Msg, mSource, msg } from "gt-react";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
 import type { MessageResolver } from "../i18n/messages";
 import {
@@ -932,8 +932,8 @@ export function buildBulkUnpinContextMenuItem(
 }
 
 export interface ThreadStatusPill {
-  /** A `msg()` string; render it through `useMessages()`. */
-  label: string;
+  /** A `msg()` string or `Msg`; render it through `useMessages()`. */
+  label: string | Msg;
   colorClass: string;
   dotClass: string;
   pulse: boolean;
@@ -1441,7 +1441,7 @@ export function resolveThreadStatusPill(input: {
   // Unawaited commands do not hold the thread, but a row with live work must not read as idle.
   if ((thread.pendingBackgroundTasks ?? []).some((task) => !isPullRequestWatchTask(task))) {
     return {
-      label: msg("Background"),
+      label: msg({ context: "thread status: work still running in the background" })`Background`,
       colorClass: "text-sidebar-muted-foreground",
       dotClass: "bg-sidebar-muted-foreground",
       pulse: false,
