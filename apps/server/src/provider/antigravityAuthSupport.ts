@@ -48,6 +48,7 @@ const ProfileSettingsFile = Schema.Struct({
       location: Schema.optional(Schema.String),
     }),
   ),
+  useG1Credits: Schema.Boolean,
 });
 const encodeProfileSettings = Schema.encodeSync(Schema.fromJsonString(ProfileSettingsFile));
 const ProfileSettingsJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown));
@@ -157,10 +158,15 @@ export function antigravityAuthConfigIssue(auth: AntigravityAuthConfig): string 
 
 /**
  * `auth.type` names the selected method so a native logout clears only that method's credentials
- * instead of every stored token. Never holds a credential. T3 owns `auth` and `gcp`; every other
- * key of an existing file (such as `permissions` rules saved by the user or Antigravity) is kept.
+ * instead of every stored token. Never holds a credential. T3 owns `auth`, `gcp`, and
+ * `useG1Credits`; every other key of an existing file (such as `permissions` rules saved by the
+ * user or Antigravity) is kept.
  */
-function antigravityProfileSettings(auth: AntigravityAuthConfig, stored?: string): string {
+function antigravityProfileSettings(
+  auth: AntigravityAuthConfig,
+  stored: string | undefined,
+  useG1Credits: boolean,
+): string {
   const gcp = {
     ...(auth.gcpProject ? { project: auth.gcpProject } : {}),
     ...(auth.gcpLocation ? { location: auth.gcpLocation } : {}),
@@ -168,10 +174,12 @@ function antigravityProfileSettings(auth: AntigravityAuthConfig, stored?: string
   const owned = encodeProfileSettings({
     auth: { type: auth.authMethod },
     ...(Object.keys(gcp).length > 0 ? { gcp } : {}),
+    useG1Credits,
   });
   const {
     auth: _auth,
     gcp: _gcp,
+    useG1Credits: _useG1Credits,
     ...kept
   } = stored === undefined ? {} : Option.getOrElse(decodeStoredProfileSettings(stored), () => ({}));
   if (Object.keys(kept).length === 0) return `${owned}\n`;
@@ -702,8 +710,10 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   readonly platform?: NodeJS.Platform;
   readonly auth?: AntigravityAuthConfig;
   readonly userHome?: string;
+  readonly useG1Credits?: boolean;
 }) {
   const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
+  const useG1Credits = input.useG1Credits ?? false;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -833,7 +843,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     .readFileString(settingsPath)
     .pipe(Effect.orElseSucceed((): string | undefined => undefined));
   yield* fs
-    .writeFileString(settingsPath, antigravityProfileSettings(auth, storedSettings))
+    .writeFileString(settingsPath, antigravityProfileSettings(auth, storedSettings, useG1Credits))
     .pipe(
       Effect.mapError(() =>
         authSupportError("The Antigravity profile settings could not be written."),

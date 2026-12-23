@@ -787,12 +787,14 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       expect(decodeJson(first)).toEqual({
         auth: { type: "agent-platform" },
         gcp: { project: "proj", location: "us-central1" },
+        useG1Credits: false,
       });
       expect(first).not.toContain("vertex-secret");
 
       yield* prepareAntigravityProfile({ profileDirectory: temporaryDirectory });
       expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
         auth: { type: "oauth-personal" },
+        useG1Credits: false,
       });
     }),
   );
@@ -807,19 +809,29 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       const permissions = { allow: ["mcp(docs/search)"], deny: ["mcp(mail/send)"] };
       yield* fs.writeFileString(
         settingsPath,
-        JSON.stringify({ auth: { type: "stale" }, gcp: { project: "old" }, permissions }),
+        JSON.stringify({
+          auth: { type: "stale" },
+          gcp: { project: "old" },
+          permissions,
+          useG1Credits: false,
+        }),
       );
 
-      yield* prepareAntigravityProfile({ profileDirectory: temporaryDirectory });
+      yield* prepareAntigravityProfile({
+        profileDirectory: temporaryDirectory,
+        useG1Credits: true,
+      });
       expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
         permissions,
         auth: { type: "oauth-personal" },
+        useG1Credits: true,
       });
 
       yield* fs.writeFileString(settingsPath, "not json");
       yield* prepareAntigravityProfile({ profileDirectory: temporaryDirectory });
       expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
         auth: { type: "oauth-personal" },
+        useG1Credits: false,
       });
     }),
   );
