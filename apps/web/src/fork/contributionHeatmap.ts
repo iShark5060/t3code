@@ -113,7 +113,7 @@ export function githubPushEventsToEntries(events: readonly unknown[]): Contribut
     const distinct = record.payload?.distinct_size;
     const commits = record.payload?.commits;
     const count =
-      typeof distinct === "number" ? distinct : Array.isArray(commits) ? commits.length : 0;
+      typeof distinct === "number" ? distinct : Array.isArray(commits) ? commits.length : 1;
     if (count <= 0) continue;
     entries.push({ timestamp: Math.floor(at / 1000), contributions: count });
   }

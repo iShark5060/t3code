@@ -36,4 +36,19 @@ describe("contribution heatmap", () => {
       { timestamp: Math.floor(Date.parse("2026-12-18T12:00:00.000Z") / 1000), contributions: 4 },
     ]);
   });
+
+  it("counts slim GitHub push payloads once and skips explicit empty pushes", () => {
+    const createdAt = "2026-12-18T12:00:00.000Z";
+    expect(
+      githubPushEventsToEntries([
+        {
+          type: "PushEvent",
+          created_at: createdAt,
+          payload: { before: "a", head: "b", push_id: 1, ref: "refs/heads/main", repository_id: 2 },
+        },
+        { type: "PushEvent", created_at: createdAt, payload: { distinct_size: 0 } },
+        { type: "PushEvent", created_at: createdAt, payload: { commits: [] } },
+      ]),
+    ).toEqual([{ timestamp: Math.floor(Date.parse(createdAt) / 1000), contributions: 1 }]);
+  });
 });

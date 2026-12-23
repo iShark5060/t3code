@@ -260,6 +260,7 @@ function SidebarUtilityItem({
     <SidebarMenuItem className="shrink-0">
       <SharedTooltipTrigger
         className={detail ? "max-w-xs" : undefined}
+        align={detail ? "start" : undefined}
         render={
           <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
             {icon}

@@ -141,7 +141,8 @@ jobs:
       - name: Checksum release files
         run: |
           set -euo pipefail
-          sha256sum release-cli/*.tar.gz release/*.exe > SHA256SUMS
+          (cd release-cli && sha256sum *.tar.gz) > SHA256SUMS
+          (cd release && sha256sum *.exe) >> SHA256SUMS
           cat SHA256SUMS
 
       - name: Publish Forgejo release

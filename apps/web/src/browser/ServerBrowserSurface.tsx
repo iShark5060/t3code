@@ -80,9 +80,20 @@ const WHEEL_LINE_PX = 16;
 // The server answers a new viewer with a still within seconds, so silence means Chromium is not painting.
 const NO_FRAME_TIMEOUT_MS = 10_000;
 
-const subscribeDocumentVisibility = (doc: Document) => (onStoreChange: () => void) => {
-  doc.addEventListener("visibilitychange", onStoreChange);
-  return () => doc.removeEventListener("visibilitychange", onStoreChange);
+const documentVisibilitySubscribers = new WeakMap<
+  Document,
+  (onStoreChange: () => void) => () => void
+>();
+const subscribeDocumentVisibility = (doc: Document) => {
+  let subscribe = documentVisibilitySubscribers.get(doc);
+  if (!subscribe) {
+    subscribe = (onStoreChange: () => void) => {
+      doc.addEventListener("visibilitychange", onStoreChange);
+      return () => doc.removeEventListener("visibilitychange", onStoreChange);
+    };
+    documentVisibilitySubscribers.set(doc, subscribe);
+  }
+  return subscribe;
 };
 const getServerDocumentHidden = () => false;
 
