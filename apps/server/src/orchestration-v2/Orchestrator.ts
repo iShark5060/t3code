@@ -5378,13 +5378,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : undefined;
     // Archive detaches the provider session, which would kill a live turn mid-flight.
     // Queued and preparing runs have no turn yet and are cancelled by the archive below.
+    // Cascading a parent's archive stops and archives its side chats.
     if (
+      origin !== "side-chat" &&
       archive &&
       archive.runs.some(
         (run) => run.status === "starting" || run.status === "running" || run.status === "waiting",
       )
     ) {
-      if (origin === "side-chat") return;
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
