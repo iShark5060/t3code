@@ -504,6 +504,12 @@ export interface AcpAdapterFlavor {
     sessionId: string,
     turnStart?: AcpPromptOutcomeCheck,
   ) => Effect.Effect<AcpPromptOutcomeCheck>;
+  /** A background reply can arrive after session/prompt settled, with no RPC to report failure. */
+  readonly deferredReplyFailure?: (
+    sessionId: string,
+    messageId: string,
+    receivedAt: DateTime.Utc,
+  ) => Effect.Effect<AcpPromptOutcomeFailure | undefined>;
   readonly requiresSignIn?: (cause: unknown) => boolean;
   /**
    * Runs before attachment paths, T3 instructions and native slash-command detection,
@@ -12101,6 +12107,24 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               return;
             }
             const status = context.promptSettledStatus ?? "completed";
+            const reply = lastAssistantReply(context);
+            if (status === "completed" && reply?.sourceMessageId && flavor.deferredReplyFailure) {
+              const outcome = yield* flavor.deferredReplyFailure(
+                context.nativeThreadId,
+                reply.sourceMessageId,
+                reply.startedAt,
+              );
+              if (!stillCurrent()) return;
+              if (outcome !== undefined) {
+                yield* requireRuntimeRestart;
+                yield* terminalizeOpenForegroundTools(context, "failed");
+                yield* finalizeTurn(context, "failed", outcome.failure, {
+                  childTurnsContinue: hasSurvivingBackgroundWork(context),
+                  threadDisposition: outcome.threadDisposition,
+                });
+                return;
+              }
+            }
             yield* finalizeTurn(context, status);
           }).pipe(Effect.forkIn(sessionScope), Effect.asVoid);
           yield* options.testHooks?.onDeferredFinalizeScheduled?.(debounce) ?? Effect.void;

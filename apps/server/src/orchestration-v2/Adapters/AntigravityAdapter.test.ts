@@ -3906,7 +3906,7 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
 
   // regression: #55866 the wake turn must not keep advertising the command that woke it
   it.effect(
-    "drops a finished detached command from pendingBackgroundTasks when its wake turn starts",
+    "drops the finished command on wake and reports a quota failure in the wake reply",
     () =>
       Effect.gen(function* () {
         const profile = yield* makeAgyProfile("t3-agy-wake-roster-");
@@ -3943,12 +3943,32 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
         );
         yield* agy.offers[0]!.dispatchIfCurrent!(Effect.void);
         const updatesBeforeWake = new Set(agy.harness.eventsOf("provider_thread.updated"));
-        yield* agy.thread.startTurn("wake", agy.continuation);
+        const wake = yield* agy.thread.startTurn("wake", agy.continuation);
         const wakeUpdate = yield* agy.harness.awaitEventOf(
           "provider_thread.updated",
           (e) => e.providerThread.status === "active" && !updatesBeforeWake.has(e),
         );
         assert.deepEqual(wakeUpdate.providerThread.pendingBackgroundTasks ?? [], []);
+
+        // agy sends a chat warning without a new session/prompt or a closing usage_update.
+        yield* profile.appendStep(101, 3, "Task finished");
+        yield* profile.appendStep(
+          17,
+          3,
+          '{"reason":"QUOTA_EXHAUSTED","metadata":{"quotaResetTimeStamp":"2026-12-22T21:28:07Z"}}',
+        );
+        yield* agy.send({
+          sessionUpdate: "agent_message_chunk",
+          messageId: "step-2",
+          content: { type: "text", text: "⚠ Individual quota reached. Resets in 3h18m17s." },
+        });
+        yield* TestClock.adjust("2 minutes");
+        const terminal = yield* wake.awaitTerminal();
+        assert.equal(terminal.status, "failed");
+        assert.deepInclude(terminal.failure, {
+          class: "usage_limit",
+          resetAt: "2026-12-22T21:28:07.000Z",
+        });
       }).pipe(Effect.provide(layerSession)),
   );
 

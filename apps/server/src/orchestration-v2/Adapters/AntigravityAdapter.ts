@@ -53,6 +53,7 @@ import {
 import { antigravitySessionBelongsToOtherWorkspace } from "../../provider/acp/AntigravitySessionFiles.ts";
 import {
   makeAntigravityReplyTracker,
+  readAntigravityWakeFailure,
   watchAntigravityPromptOutcome,
 } from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
@@ -602,6 +603,8 @@ export function makeAntigravityAcpAdapterFlavor(
               turnStart,
               replies.start(sessionId),
             ),
+          deferredReplyFailure: (sessionId, messageId, receivedAt) =>
+            readAntigravityWakeFailure(profileDirectory, sessionId, messageId, receivedAt),
           subagentsOutlivingPrompt: ({
             sessionId,
             nativeTaskIds,
