@@ -441,18 +441,20 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         "full-access",
       ];
       // regression: #58175 a resume reply without a mode list says nothing about Auto
-      yield* harness.provider.onSessionStarted(
-        { ...started, sessionSetupResult: { sessionId: started.sessionId } },
-        undefined,
-        { resumed: true },
-      );
+      const withoutModes = { ...started, sessionSetupResult: { sessionId: started.sessionId } };
+      yield* harness.provider.onSessionStarted(withoutModes, undefined, { resumed: true });
       expect(yield* supportedModes).toEqual(withAuto);
+      yield* harness.provider.onSessionStarted(withoutModes);
+      expect(yield* supportedModes).toEqual(withoutAuto);
+      yield* harness.provider.onSessionStarted(startedWithAuto);
       yield* harness.provider.onSessionStarted(started);
       expect(yield* supportedModes).toEqual(withoutAuto);
       yield* harness.provider.onSessionStarted(startedWithAuto);
       yield* harness.provider.onSignedOut;
       expect(yield* supportedModes).toEqual(withoutAuto);
       expect(yield* Ref.get(harness.savedRuntimeModes)).toEqual([
+        withAuto,
+        withoutAuto,
         withAuto,
         withoutAuto,
         withAuto,
@@ -465,6 +467,45 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       expect(yield* restarted.provider.snapshot.getSnapshot).toMatchObject({
         supportedRuntimeModes: withAuto,
       });
+    }),
+  );
+
+  it.effect("a modeless resume does not restore Auto that a newer session withdrew", () =>
+    Effect.gen(function* () {
+      const withAuto: ReadonlyArray<RuntimeMode> = [
+        "approval-required",
+        "auto-accept-edits",
+        "auto",
+        "full-access",
+      ];
+      const withoutAuto = ["approval-required", "auto-accept-edits", "full-access"];
+      const harness = yield* makeHarness({ rememberedRuntimeModes: withAuto });
+      yield* harness.initialize;
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      yield* Ref.set(
+        harness.safety,
+        Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.as(true),
+        ),
+      );
+      const resume = yield* harness.provider
+        .onSessionStarted(
+          { ...started, sessionSetupResult: { sessionId: "session-1" } },
+          undefined,
+          { resumed: true },
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
+      yield* Ref.set(harness.safety, Effect.succeed(true));
+      yield* harness.provider.onSessionStarted(started);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(resume);
+      expect(yield* harness.provider.snapshot.getSnapshot).toMatchObject({
+        supportedRuntimeModes: withoutAuto,
+      });
+      expect(yield* Ref.get(harness.savedRuntimeModes)).toEqual([withoutAuto]);
     }),
   );
 

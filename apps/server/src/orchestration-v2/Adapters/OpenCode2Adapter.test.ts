@@ -25,6 +25,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import type { OpenCode2Connection } from "@t3tools/provider-opencode/server/v2/OpenCode2Server";
 import {
   OPENCODE_2_STILL_STOPPING,
   OPENCODE_PROVIDER,
@@ -2612,6 +2613,42 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         yield* TestClock.adjust("2 seconds");
       }
       yield* Queue.take(q);
+      assert.equal((yield* turn.awaitTerminal()).status, "failed");
+    }),
+  );
+
+  // regression: #25751 a defect during reconnect left the session wedged until restart
+  const overflow = new RangeError("Maximum call stack size exceeded");
+  it.effect.each([
+    {
+      name: "fails the session when reconnecting to the event stream dies",
+      relend: (connection: OpenCode2Connection, dropped: Deferred.Deferred<void>) =>
+        Effect.succeed({
+          ...connection,
+          events: Deferred.succeed(dropped, undefined).pipe(Effect.andThen(Effect.die(overflow))),
+        }),
+    },
+    {
+      name: "fails the session when borrowing the server to reconnect dies",
+      relend: (_: OpenCode2Connection, dropped: Deferred.Deferred<void>) =>
+        Deferred.succeed(dropped, undefined).pipe(Effect.andThen(Effect.die(overflow))),
+    },
+  ])("$name", ({ relend }) =>
+    Effect.gen(function* () {
+      const dropped = yield* Deferred.make<void>();
+      const { thread } = yield* openResumed(
+        [...promptSeq(), { type: "runtime_exit", status: "success" }],
+        { relend: (connection) => relend(connection, dropped) },
+      );
+      const turn = yield* thread.startTurn("hi");
+      yield* Deferred.await(dropped);
+      const next = yield* thread.startTurn("hi").pipe(Effect.flip, Effect.forkScoped);
+      yield* TestClock.adjust("30 seconds");
+      const failure = yield* Fiber.join(next);
+      assert.deepInclude(failure, {
+        _tag: "ProviderAdapterEventStreamError",
+        cause: "The OpenCode event stream was lost and could not reconnect.",
+      });
       assert.equal((yield* turn.awaitTerminal()).status, "failed");
     }),
   );

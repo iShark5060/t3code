@@ -76,6 +76,19 @@ const MISSING_SIGNATURE_ERROR = errorPayload(
 const INVALID_SIGNATURE_ERROR = errorPayload(
   'Error 400, Message: {"type":"error","error":{"type":"invalid_request_error","message":"messages.3.content.0: Invalid `signature` in `thinking` block"}}, Status: INVALID_ARGUMENT, Details: []',
 );
+// Context summarization replays a stored failed checkpoint step on every later prompt.
+const FAILED_CHECKPOINT_ERROR = errorPayload(
+  'context summarization: checkpoint step 841 failed: error executing cascade step: CORTEX_STEP_TYPE_CHECKPOINT: doRequest: error sending request: auth: "invalid_grant" "reauth related error (invalid_rapt)"',
+);
+const FAILED_CHECKPOINT_QUOTA_ERROR = errorPayload(
+  "context summarization: checkpoint step 841 failed: Error 429, Message: Quota exhausted for test model., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo domain:googleapis.com metadata:map[quotaResetDelay:3600s] reason:QUOTA_EXHAUSTED]]",
+);
+const FAILED_CHECKPOINT_TRANSPORT_ERROR = errorPayload(
+  "context summarization: checkpoint step 841 failed: request failed: stream idle timeout (5m0s): context deadline exceeded",
+);
+const FAILED_CHECKPOINT_NOT_FOUND_ERROR = errorPayload(
+  "context summarization: checkpoint step 841 failed: Error 404, Message: Requested entity was not found., Status: NOT_FOUND, Details: []",
+);
 // Trimmed from Antigravity 1.5.31 after one turn read two videos with read_file.
 const MEDIA_BUDGET_ERROR = errorPayload(
   "generating and executing: resolving message[47] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824",
@@ -597,6 +610,40 @@ describe("watchAntigravityPromptOutcome", () => {
         ]);
         assert.equal(outcome?.failure.code, code);
         assert.equal(outcome?.threadDisposition, "broken");
+      }
+      const checkpoint = yield* turn([
+        [USER_INPUT, input],
+        [ERROR_MESSAGE, FAILED_CHECKPOINT_ERROR],
+      ]);
+      assert.equal(checkpoint?.failure.code, "CHECKPOINT_FAILED");
+      assert.equal(checkpoint?.threadDisposition, "broken");
+      // A checkpoint that failed on quota keeps the reset time usage-limit recovery waits for.
+      assert.deepEqual(
+        yield* turn([
+          [USER_INPUT, input],
+          [ERROR_MESSAGE, FAILED_CHECKPOINT_QUOTA_ERROR],
+        ]),
+        {
+          failure: {
+            class: "usage_limit",
+            message: "You have reached your Antigravity quota for this period.",
+            code: "RESOURCE_EXHAUSTED",
+            retryable: true,
+            resetAt: "1970-01-01T01:00:00.000Z",
+          },
+          threadDisposition: "broken",
+        },
+      );
+      // A failed checkpoint after the turn reached the model must still settle as broken, not auto-resume.
+      for (const error of [FAILED_CHECKPOINT_TRANSPORT_ERROR, FAILED_CHECKPOINT_NOT_FOUND_ERROR]) {
+        const outcome = yield* turn([
+          [USER_INPUT, input],
+          [PLANNER_RESPONSE, reply],
+          [ERROR_MESSAGE, error],
+        ]);
+        assert.equal(outcome?.failure.code, "CHECKPOINT_FAILED");
+        assert.equal(outcome?.threadDisposition, "broken");
+        assert.isUndefined(outcome?.resumeWith);
       }
       // A completed tool keeps its usage, and the turn still fails.
       assert.equal(
