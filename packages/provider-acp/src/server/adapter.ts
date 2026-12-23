@@ -180,6 +180,8 @@ import {
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 export const ACP_PROTOCOL = "acp.ndjson-jsonrpc" as const;
+/** A flavor refused the attachments as invalid params, so the same prompt fails every time. */
+export const ACP_ATTACHMENT_PROMPT_FAILURE_DETAIL = "Failed to build ACP attachment prompt";
 
 // Grok summaries can trail hydrated tools by over two seconds; shorter waits split the wake.
 const ACP_DEFERRED_FINALIZE_DEBOUNCE: Duration.Input = "3000 millis";
@@ -9490,6 +9492,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           ),
         );
 
+        const killTurnClientTerminals = (context: ActiveAcpTurn | null) =>
+          clientTerminals === undefined || context === null
+            ? Effect.void
+            : clientTerminals.killAndAwait(context.clientTerminalIds);
+
         const cancelPendingRuntimeRequests = Effect.fnUntraced(function* (
           options: { readonly stopMcpCalls: boolean } = { stopMcpCalls: true },
         ) {
@@ -12675,7 +12682,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     driver,
                     detail:
                       cause._tag === "AcpRequestError" && cause.code === -32602
-                        ? "Failed to build ACP attachment prompt"
+                        ? ACP_ATTACHMENT_PROMPT_FAILURE_DETAIL
                         : "Failed to read ACP prompt attachments",
                     payload: cause,
                   }),
@@ -14602,7 +14609,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                             timeoutMs: ACP_STOP_CONFIRM_TIMEOUT_MS,
                           });
                         }
-                        yield* runtimeCallbackPermit.withPermit(
+                        const stoppedContext = yield* runtimeCallbackPermit.withPermit(
                           Effect.gen(function* () {
                             // Callbacks can settle the turn while close is awaiting confirmation.
                             const context = yield* Ref.get(activeTurn);
@@ -14619,8 +14626,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                             if (context !== null) {
                               yield* finalizeTurn(context, "interrupted");
                             }
+                            return context;
                           }),
                         );
+                        yield* killTurnClientTerminals(stoppedContext);
                         return undefined;
                       }
                       const softSteerCandidate =
@@ -14824,8 +14833,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       }
                       // A settled soft interrupt keeps background subagents, and with them their MCP calls.
                       yield* cancelPendingRuntimeRequests({ stopMcpCalls: !settledSoftInterrupt });
-                      if (!settledSoftInterrupt && clientTerminals !== undefined) {
-                        yield* clientTerminals.killAndAwait(context.clientTerminalIds);
+                      if (!settledSoftInterrupt) {
+                        yield* killTurnClientTerminals(context);
                       }
                       // Finalize before killing so projection catches up and concurrent interrupts see activeTurn cleared.
                       if (

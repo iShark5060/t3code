@@ -1541,6 +1541,7 @@
     ["base"],
     ". Abra uma camada para revisá-la ou mesclar a pilha por essa camada."
   ],
+  "228e76a64dc52e75": "Não foi possível carregar alguns rótulos",
   "aab252b6f21fd9e3": "Editar",
   "a23adc330fb9a3a3": "Mostrar menos",
   "c269e209043238c5": "Mostrar mais",
@@ -3613,6 +3614,7 @@
   "10264c12d025db14": "Este app não pode confirmar que esta é uma das suas máquinas. O código de pareamento que você colar será enviado para lá.",
   "3aea27773d2ebc38": "Outro endereço…",
   "299defa04a3b0fa0": "Vincule uma máquina que este app não conhece pelo endereço https ou Tailscale dela.",
+  "590955ef9c6663c8": "Esse endereço não é um endereço http ou https.",
   "4c2148a633c800a8": [
     "Este app não tem um endereço para ",
     ["label"],
@@ -7344,6 +7346,7 @@
   "1a0b465bc6ae14a6": [["host"], " não respondeu em nenhuma rota salva."],
   "f5ab5f07f6647836": ["O perfil de conexão ", ["connectionId"], " não está disponível."],
   "1b71a62f4551088c": ["A credencial de conexão ", ["connectionId"], " não está disponível."],
+  "ef7fd711edae9753": "A chave de segurança deste dispositivo mudou desde o pareamento, então o login salvo não funciona mais. Pareie-o novamente com um novo link de pareamento do ambiente.",
   "14c3786a3f156c23": [
     "Este endereço agora executa outra instalação do T3 Code (",
     ["actual"],
@@ -7400,6 +7403,11 @@
   "1519e7e4a83d00bb": "Falha ao conectar. Reconectando...",
   "279a88b41264b2ee": "As preferências de roteamento de pull requests não estão disponíveis neste cliente.",
   "6321741d2a855181": "Este ambiente não tem um endpoint de conexão salvo.",
+  "d6aa71d561ac0bcd": [
+    "Essa máquina informa o mesmo ID de ambiente que ",
+    ["host"],
+    ", por isso não pode ser adicionada. Isso acontece quando os dados do T3 de uma máquina foram copiados para outra."
+  ],
   "d1e6755c9ba29266": [
     "Esse endereço afirma ser ",
     ["host"],
@@ -8423,7 +8431,7 @@
   "f1a5c9265c6696b0": "Comando recusado",
   "0e2fac3a29f00795": "Comando interrompido",
   "88a050751d858e0e": "Comando executado",
-  "0cfbaaa7b9cc0a58": "Changed files",
+  "0cfbaaa7b9cc0a58": "Arquivos alterados",
   "07376fb60aafbb40": ["Recusado · ", ["path"]],
   "fab434b13ad60559": ["Interrompido · ", ["path"]],
   "ab679a5ba95bf9b2": ["Falha ao criar ", ["label"]],
@@ -8483,13 +8491,13 @@
     ]
   ],
   "87c10abe82b4aaef": "Arquivos pesquisados",
-  "bb83060b761c8f25": "Always allow",
-  "53ba69bbc26f9ad6": "Allow for this thread",
-  "bf587ec07350b1ba": "Always allow this session",
-  "a33947f17a81a235": "Approve",
-  "b4707ca271ed6492": "Decline",
-  "9b21cb7d12ee73d7": "Deny",
-  "c4a614427d045f96": "Cancel",
+  "bb83060b761c8f25": "Sempre permitir",
+  "53ba69bbc26f9ad6": "Permitir nesta thread",
+  "bf587ec07350b1ba": "Sempre permitir nesta sessão",
+  "a33947f17a81a235": "Aprovar",
+  "b4707ca271ed6492": "Recusar",
+  "9b21cb7d12ee73d7": "Negar",
+  "c4a614427d045f96": "Cancelar",
   "7701f3e9568afec7": [
     [
       "count",
@@ -10517,7 +10525,7 @@
   "b8b564f4038a8c82": [["days"], "d ", ["hours"], "h"],
   "f721d8b0131c9d36": [["label"], " · ", ["count"], " restantes · expira em ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], " restantes"],
-  "67c807957d43f2a9": "can't be used yet",
+  "67c807957d43f2a9": "ainda não pode ser usado",
   "f9caec72d5132aad": "Usar",
   "ba8e8fdf3b1af88d": [["label"], ": ", ["description"], " Isso não pode ser desfeito."],
   "749971a0806cfceb": "Nenhum crédito de redefinição guardado",
@@ -11518,6 +11526,7 @@
       ]
     }
   ],
+  "ff613ab5721106e7": ["As threads em ", ["name"], " aparecem abaixo das threads que as delegaram"],
   "da26d922c7e1895b": ["Forçar parada de ", ["name"]],
   "c4664e872a13bbbb": "Filtrar threads por ambiente",
   "52df2c66071357de": "Filtrar threads por projeto",
@@ -12559,6 +12568,7 @@
   "a5df4321e1820773": "Os agentes daqui poderão então iniciar threads lá, enviar mensagens e aguardá-las. Ele aparece em Clientes autorizados em Compartilhamento e acesso daquela máquina, onde pode ser revogado.",
   "9cab5bd6475291cf": "Verifique este endereço",
   "03ce9bea5f88ddbd": "Este app não pode confirmar que esta é uma das suas máquinas. O código de pareamento que você colar será enviado para lá.",
+  "0476e6727f6abe67": "Esse endereço não é um endereço http ou https.",
   "890d9af4a3637219": [
     "Este app não tem um endereço de ",
     {
@@ -12952,6 +12962,11 @@
   "ed052a9db03205a9": [["appName"], ", Threads"],
   "5576fbfe6ee82d77": "Carregando threads…",
   "234faf7d865dd9e7": "Não foi possível pesquisar nas mensagens das threads",
+  "0c17d706b53d9339": [
+    "As threads em ",
+    ["project"],
+    " aparecem abaixo das threads que as delegaram"
+  ],
   "de4527462589ccca": ["Nenhuma thread em ", ["project"]],
   "660cc8dae49b790d": "Não foi possível enviar a mensagem na fila",
   "5d10a3131a8d5949": "Automação",

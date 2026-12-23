@@ -36,7 +36,9 @@ import { Button } from "../../components/ui/Button";
 import { useBarInset } from "../../components/ui/useBarInset";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { useProjects } from "../../state/entities";
+import { projectKey } from "@t3tools/client-runtime/state/entities";
 import {
+  environmentThreadShells,
   searchThreadShellsAtom,
   steadyNavigationThreadShellsAtom,
   useThreadListOnScreen,
@@ -176,6 +178,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const workspace = useWorkspaceTabControls();
   const listRef = useRef<LegendListRef>(null);
   const projects = useProjects();
+  const delegatedUnderParentProjectKeys = useAtomValue(
+    environmentThreadShells.delegatedUnderParentProjectKeysAtom,
+  );
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const searching = props.searchQuery.trim().length > 0;
   // The workspace keeps a hidden sidebar mounted. Search results read live rows, so the held
@@ -816,7 +821,11 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                   ? gt`Couldn't search thread messages`
                   : gt`No matching threads`
               : selectedProjectScope !== null
-                ? gt`No threads in ${{ project: selectedProjectScope.title }}`
+                ? selectedProjectScope.projectRefs.some((ref) =>
+                    delegatedUnderParentProjectKeys.has(projectKey(ref)),
+                  )
+                  ? gt`Threads in ${{ project: selectedProjectScope.title }} show under the threads that delegated them`
+                  : gt`No threads in ${{ project: selectedProjectScope.title }}`
                 : gt`No threads yet`}
       </Text>
       {showAddEnvironment ? (

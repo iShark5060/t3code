@@ -19,6 +19,7 @@ import {
 } from "./remote.ts";
 import {
   credentialMissingError,
+  dpopKeyChangedError,
   environmentMismatchError,
   mapManagedRelayError,
   mapRemoteDpopEnvironmentError,
@@ -137,7 +138,8 @@ export class RemoteEnvironmentAuthorization extends Context.Service<
   }
 >()("@t3tools/client-runtime/authorization/service/RemoteEnvironmentAuthorization") {}
 
-const CACHED_ENDPOINT_SOCKET_TIMEOUT_MS = 3_000;
+// A premature ticket timeout on T3 Connect needlessly replaces a valid cached token.
+const CACHED_ENDPOINT_SOCKET_TIMEOUT_MS = 6_000;
 const DPOP_AUTHORIZATION_TIMEOUT_MS = 30_000;
 const CHECKED_DESCRIPTOR_TTL_NANOS = 5_000_000_000n;
 // A loopback or LAN host answers well inside this, so a dead one frees its attempt sooner.
@@ -591,6 +593,12 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
           return yield* credentialMissingError(connection.connectionId);
         }
         const current = stored.value;
+        const thumbprint = yield* signer.thumbprint.pipe(
+          Effect.mapError(proofError(msg("Could not load the environment authorization key."))),
+        );
+        if (current.dpopThumbprint !== undefined && current.dpopThumbprint !== thumbprint) {
+          return yield* dpopKeyChangedError();
+        }
         const now = yield* Clock.currentTimeMillis;
         if (
           current.accessToken !== rejectedAccessToken &&
@@ -621,6 +629,7 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
         const renewed = new DpopConnectionCredential({
           accessToken: access.access_token,
           expiresAtEpochMs: (yield* Clock.currentTimeMillis) + access.expires_in * 1_000,
+          dpopThumbprint: thumbprint,
         });
         yield* credentials.put(connection.connectionId, renewed);
         return renewed;

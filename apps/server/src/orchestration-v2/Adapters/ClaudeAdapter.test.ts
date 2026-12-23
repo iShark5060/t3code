@@ -6073,6 +6073,16 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       expectedCode: "api_error_400",
     },
     {
+      name: "flagged result whose terminal reason is not a failure",
+      isError: true,
+      result: "API Error: 400 Request rejected by a safeguard.",
+      apiErrorStatus: undefined,
+      terminalReason: "completed" as const,
+      expected: "API Error: 400 Request rejected by a safeguard.",
+      expectedClass: "provider_error" as const,
+      expectedCode: "completed",
+    },
+    {
       name: "model version error rewritten by custom endpoint",
       isError: true,
       result:
@@ -6134,6 +6144,59 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       assert.equal(terminal.failure.code, row.expectedCode);
       if (row.expected !== undefined) assert.equal(terminal.failure.message, row.expected);
       else assert.isNotEmpty(terminal.failure.message);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("fails an API-error turn without also showing the error as a reply", () =>
+    Effect.gen(function* () {
+      const refusal =
+        "API Error: Opus 5.5's safeguards flagged this session (https://www.anthropic.com/legal/aup).";
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Hello.");
+      yield* h.claude.emitAll([
+        F.raw({
+          type: "assistant",
+          message: {
+            model: "<synthetic>",
+            id: "msg_synthetic_api_error",
+            type: "message",
+            role: "assistant",
+            content: [{ type: "text", text: refusal }],
+            stop_reason: "stop_sequence",
+            stop_sequence: "",
+            usage: {
+              input_tokens: 0,
+              output_tokens: 0,
+              cache_creation_input_tokens: 0,
+              cache_read_input_tokens: 0,
+            },
+          },
+          parent_tool_use_id: null,
+          error: "invalid_request",
+          isApiErrorMessage: true,
+          uuid: "00000000-0000-4000-8000-000000000671",
+          session_id: NATIVE_SESSION,
+        }),
+        F.result({
+          result: refusal,
+          isError: true,
+          terminalReason: "api_error",
+        }),
+      ]);
+      const terminal = yield* h.awaitTerminal(1);
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      assert.include(terminal.failure.message, "safeguards flagged this session");
+      assert.isFalse(
+        h.harness
+          .events()
+          .some(
+            (event) =>
+              (event.type === "message.updated" && event.message.role === "assistant") ||
+              (event.type === "turn_item.updated" && event.turnItem.type === "assistant_message"),
+          ),
+        "the API error is the turn's failure, not an assistant reply",
+      );
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -7894,6 +7957,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             (i) => i.type === "command_execution" && i.nativeItemRef?.nativeId === WAKE_TOOL_USE_ID,
           );
         assert.isDefined(command);
+        assert.equal(command?.type === "command_execution" ? command.shell : undefined, "posix");
         const details = { command: "python3 audit.py > audit.log 2>&1", itemId: command!.id };
         assert.deepInclude(tasks[0], details);
 

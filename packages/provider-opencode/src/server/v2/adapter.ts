@@ -887,6 +887,7 @@ const stepTokenUsage = (step: Tokens, maxTokens: number | undefined, updatedAt: 
 
 export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: ProviderInstanceId) {
   const server = yield* OpenCode2Server.OpenCode2Server;
+  const hostPlatform = yield* HostProcess.Platform;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const host = yield* ProviderHost.ProviderHost;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
@@ -1748,6 +1749,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             status === "completed" || result?.nativeTaskId !== undefined
               ? result?.metadata
               : undefined,
+          hostPlatform,
         },
       );
       yield* emit({ type: "turn_item.updated", driver, turnItem });

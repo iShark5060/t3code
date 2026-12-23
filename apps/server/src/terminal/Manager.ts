@@ -3615,7 +3615,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
               Effect.provideService(HostProcess.Platform, platform),
             );
             const terminalEnv = createTerminalSpawnEnv(
-              { ...sessionDisplayEnv, ...baseEnv },
+              { ...baseEnv, ...sessionDisplayEnv },
               session.runtimeEnv,
               session.runtimeUnsetEnv,
               platform,

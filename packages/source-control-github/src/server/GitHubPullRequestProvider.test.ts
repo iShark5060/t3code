@@ -440,7 +440,7 @@ const sameRepositoryChecks = [
   },
 ];
 
-it.effect("adds unstarted same-repository workflow runs as pending, not as approvals", () =>
+it.effect("shows deployment reviewer holds without adding fork workflow approvals", () =>
   Effect.gen(function* () {
     const provider = yield* make;
     const detail = yield* provider.getChangeRequest({
@@ -454,10 +454,22 @@ it.effect("adds unstarted same-repository workflow runs as pending, not as appro
     expect(detail.checks).toEqual([
       ...sameRepositoryChecks,
       {
+        name: "Release",
+        status: "action-required",
+        description: "This workflow run is waiting for its environment's reviewers.",
+        url: "https://github.com/acme/web/actions/runs/200",
+      },
+      {
         name: "CI",
         status: "pending",
         description: "This workflow run has not finished.",
         url: "https://github.com/acme/web/actions/runs/202",
+      },
+      {
+        name: "Deploy",
+        status: "action-required",
+        description: "This workflow run is waiting for its environment's reviewers.",
+        url: "https://github.com/acme/web/actions/runs/203",
       },
     ]);
   }).pipe(
@@ -466,13 +478,13 @@ it.effect("adds unstarted same-repository workflow runs as pending, not as appro
         revalidateChecks: (_input, read) => read,
         getPullRequestDetail: () =>
           Effect.succeed({ ...openDetail, isCrossRepository: false, checks: sameRepositoryChecks }),
-        // Jobs already cover the finished and running workflows. Only the queued one needs a row.
+        // Run 200 already has a finished job in sameRepositoryChecks, while its deploy job is held.
         listWorkflowRunChecks: () =>
           Effect.succeed([
             {
-              status: "success",
+              status: "action-required",
               id: 200,
-              name: "Manual",
+              name: "Release",
               url: "https://github.com/acme/web/actions/runs/200",
             },
             {
@@ -486,6 +498,12 @@ it.effect("adds unstarted same-repository workflow runs as pending, not as appro
               id: 202,
               name: "CI",
               url: "https://github.com/acme/web/actions/runs/202",
+            },
+            {
+              status: "action-required",
+              id: 203,
+              name: "Deploy",
+              url: "https://github.com/acme/web/actions/runs/203",
             },
           ]),
         listWorkflowRunsRequiringApproval: () => Effect.succeed([]),

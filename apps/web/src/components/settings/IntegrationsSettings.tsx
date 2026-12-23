@@ -36,7 +36,7 @@ import {
   type PreviewAppearancePreference,
   type PreviewViewportSetting,
 } from "@t3tools/contracts";
-import { usePrimaryManagedPolicy } from "~/state/managedPolicy";
+import { useManagedPolicy } from "~/state/managedPolicy";
 import { isValidSearchUrlTemplate } from "@t3tools/shared/preview";
 import { PREVIEW_VIEWPORT_PRESETS } from "@t3tools/shared/previewViewport";
 import { MoreVertical, Plus as PlusIcon } from "lucide-react";
@@ -1192,11 +1192,12 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
   // The default profile is a device preference, which a project cannot override.
   const defaultProfileReadOnly = scope.kind === "project" || scope.kind === "checkout";
   const { environments, isReady: environmentsReady } = useEnvironments();
-  const localEnvironment = useEnvironment(useAtomValue(localEnvironmentIdAtom));
+  const localEnvironmentId = useAtomValue(localEnvironmentIdAtom);
+  const localEnvironment = useEnvironment(localEnvironmentId);
   // Cookie import runs on this machine's service, even when the app's own environment is off.
   const messages = useMessages();
   const cookieImportDenial = managedCapabilityDenial(
-    usePrimaryManagedPolicy(),
+    useManagedPolicy(localEnvironmentId),
     "browserCookieImport",
     messages,
   );

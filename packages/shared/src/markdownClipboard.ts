@@ -529,22 +529,9 @@ function serializeChildren(node: Node, inTableCell = false, following = ""): str
   // A bare URL can absorb the next link or emphasis marker. Serialize right to left
   // so Words sees the actual Markdown that follows, without reserializing siblings.
   const parts: string[] = [];
-  const alternates: boolean[] = [];
-  let previousTag: string | undefined;
-  let alternate = false;
-  for (const child of node.childNodes) {
-    const element = child.nodeType === Node.ELEMENT_NODE ? (child as Element) : null;
-    const nextAlternate: boolean =
-      element !== null && element.tagName === previousTag && !alternate;
-    alternates.push(nextAlternate);
-    if (element !== null) {
-      previousTag = element.tagName;
-      alternate = nextAlternate;
-    }
-  }
   for (let i = node.childNodes.length - 1; i >= 0; i--) {
     const child = node.childNodes[i]!;
-    const next = serializeNode(child, inTableCell, following, alternates[i] === true);
+    const next = serializeNode(child, inTableCell, following, false);
     parts.push(next);
     if (!next) continue;
     if (startsLine(child)) following = "";
@@ -552,8 +539,23 @@ function serializeChildren(node: Node, inTableCell = false, following = ""): str
   }
 
   let out = "";
+  let previousTag: string | undefined;
+  let alternate = false;
   for (const child of node.childNodes) {
-    const next = parts.pop()!;
+    let next = parts.pop()!;
+    if (next.trim()) {
+      const element = child.nodeType === Node.ELEMENT_NODE ? (child as Element) : null;
+      const nextAlternate: boolean =
+        element !== null &&
+        (element.tagName === "UL" || element.tagName === "OL") &&
+        element.tagName === previousTag &&
+        !alternate;
+      if (nextAlternate) {
+        next = serializeNode(child, inTableCell, "", true);
+      }
+      previousTag = element?.tagName;
+      alternate = nextAlternate;
+    }
     if (next && out && !out.endsWith("\n") && startsLine(child)) out += "\n\n";
     // Text ending in an unescaped `!` would turn a following link into an image.
     if ((next.startsWith("[") || next.startsWith(`${CODE_BOUNDARY}[`)) && out.endsWith("!")) {

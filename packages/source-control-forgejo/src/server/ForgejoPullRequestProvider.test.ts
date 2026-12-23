@@ -81,6 +81,7 @@ const fastForwardOnlyProvider = (
   writes: Array<{ path: string; body: unknown; method?: string }>,
   mergeSettings: object = fastForwardOnlySettings,
   timeline: ReadonlyArray<{ type: string } | null> = [],
+  viewerDenied = false,
 ) =>
   ForgejoPullRequestProvider.make.pipe(
     Effect.provide(
@@ -99,7 +100,17 @@ const fastForwardOnlyProvider = (
           }
           switch (path) {
             case "user":
-              return reply({ login: "maria" });
+              return viewerDenied
+                ? Effect.fail(
+                    new ForgejoCli.ForgejoCliError({
+                      command: "gt",
+                      cwd: input.cwd,
+                      reason: "forbidden",
+                      httpStatus: 403,
+                      detail: "Forgejo denied access.",
+                    }),
+                  )
+                : reply({ login: "maria" });
             case "repos/maria/project":
               return reply({
                 full_name: "maria/project",
@@ -146,6 +157,15 @@ it.effect("offers a fast-forward merge on a repository that only allows fast-for
       (method) => detail.mergeCapabilities[method],
     );
     assert.deepStrictEqual(allowed, ["fast-forward"]);
+  }),
+);
+
+// A token scoped to repositories and issues reads pull requests but not `GET /user`.
+it.effect("reads pull request detail with a token that cannot read its own user", () =>
+  Effect.gen(function* () {
+    const provider = yield* fastForwardOnlyProvider([], fastForwardOnlySettings, [], true);
+    const detail = yield* provider.getChangeRequest(fastForwardOnly);
+    assert.strictEqual(detail.headSha, "head-sha");
   }),
 );
 

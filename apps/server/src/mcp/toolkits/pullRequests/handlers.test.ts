@@ -162,6 +162,7 @@ interface HarnessOptions {
   readonly project?: OrchestrationProjectShell;
   readonly reject?: (command: OrchestrationCommand) => string | null;
   readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
+  readonly generate?: PullRequestReviewGuideService.PullRequestReviewGuideService["Service"]["generate"];
   readonly pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   readonly git?: Partial<GitManager.GitManager["Service"]>;
   readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
@@ -238,15 +239,18 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
         get: () => Effect.succeed(NO_GUIDE),
         generate: (input) =>
           Ref.update(guideRequests, (recorded) => [...recorded, input]).pipe(
-            Effect.as({
-              ...NO_GUIDE,
-              run: {
-                _tag: "Running" as const,
-                headSha: "head-1",
-                startedAt: "2026-10-11T00:00:00.000Z",
-              },
-              started: true,
-            }),
+            Effect.andThen(
+              options.generate?.(input) ??
+                Effect.succeed({
+                  ...NO_GUIDE,
+                  run: {
+                    _tag: "Running" as const,
+                    headSha: "head-1",
+                    startedAt: "2026-10-11T00:00:00.000Z",
+                  },
+                  started: true,
+                }),
+            ),
           ),
       }),
     ),
@@ -765,7 +769,19 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
             }),
             id: ProjectId.make("project-fork"),
           };
-          const harness = yield* makeHarness({ projects: [makeProject(), other, fork] });
+          const harness = yield* makeHarness({
+            projects: [makeProject(), other, fork],
+            // The service accepts a repository the caller's project tracks, and refuses the rest.
+            generate: (input) =>
+              input.repository === "someone/else"
+                ? Effect.fail(
+                    new PullRequestOperationError({
+                      operation: "generateReviewGuide",
+                      detail: "this pull request is in another repository",
+                    }),
+                  )
+                : Effect.succeed({ ...NO_GUIDE, started: true }),
+          });
           const result = yield* harness.call("write_pull_request_guides", {
             pullRequests: [
               { url: "https://github.com/acme/web/pull/7" },
@@ -782,12 +798,13 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
             ["someone/else", 1, "failed"],
             ["someone/web", 3, "started"],
           ]);
-          expect(result.guides[2]?.detail).toContain("No project in this environment");
+          expect(result.guides[2]?.detail).toBe("this pull request is in another repository");
           expect(
             (yield* Ref.get(harness.guideRequests)).map((ref) => [ref.projectId, ref.number]),
           ).toEqual([
             ["project-web", 7],
             [PROJECT_ID, 12],
+            [PROJECT_ID, 1],
             ["project-fork", 3],
           ]);
         }),

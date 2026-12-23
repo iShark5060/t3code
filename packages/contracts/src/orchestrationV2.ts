@@ -882,7 +882,7 @@ export const OrchestrationV2RunStatus = Schema.Literals([
 ]);
 export type OrchestrationV2RunStatus = typeof OrchestrationV2RunStatus.Type;
 
-/** A run in any of these, held in the queue or not, makes the server refuse a user-started move. */
+/** A run in any of these, except a queued one held in the queue, makes the server refuse a user-started move. */
 export const ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES = [
   "preparing",
   "queued",
@@ -2333,6 +2333,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       monitor: Schema.optional(Schema.Boolean),
       /** The provider wakes the agent when this command finishes after its turn. */
       completionWake: Schema.optional(Schema.Literal("always")),
+      /** Set when the tool is known to run `input` in a POSIX shell; unset means unknown. */
+      shell: Schema.optional(Schema.Literal("posix")),
     }),
     Schema.Struct({
       ...base,
@@ -2801,7 +2803,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
     Schema.NullOr(Schema.Literals(["preparing", "starting", "running", "waiting"])),
   ),
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
-  /** Set only while some run blocks a user-started move, a queued one held after Stop included. */
+  /** Set only while some run blocks a user-started move; a held queued run does not. */
   handoffBlocked: Schema.optional(Schema.Literal(true)),
   status: OrchestrationV2ShellThreadStatus,
   lastError: Schema.optional(Schema.NullOr(Schema.String)),

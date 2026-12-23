@@ -17,6 +17,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import { fakePullRequestProvider } from "@t3tools/source-control-testing/fakeSourceControlDriver";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -1741,6 +1742,127 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
           after.messages.map((message) => message.id),
           deliverable ? [wakeMessageId] : [],
         );
+      }),
+  );
+
+  it.effect(
+    "reports a long rate-limit pause once, clears it on detail recovery, and skips merged PRs",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const projectId = ProjectId.make("pr-watch-pause-project");
+        yield* seedProject({
+          projectId,
+          title: "Watch pause",
+          workspaceRoot: "/workspace/watch-pause",
+          defaultModelSelection: null,
+          createdAt: "2026-10-01T00:00:00.000Z",
+        });
+        const setupThread = (id: string, number: number) =>
+          Effect.gen(function* () {
+            const threadId = ThreadId.make(id);
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`${id}-create`),
+              threadId,
+              projectId,
+              title: id,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+            });
+            yield* orchestrator.dispatch({
+              type: "thread.pull-request.watch",
+              commandId: CommandId.make(`${id}-watch`),
+              threadId,
+              host: "github.com",
+              repository: "pingdotgg/t3code",
+              number,
+              watching: true,
+              link: {
+                url: `https://github.com/pingdotgg/t3code/pull/${number}`,
+                source: "agent",
+              },
+            });
+            return threadId;
+          });
+        const activeThread = yield* setupThread("pr-watch-pause-active", 21);
+        const mergedThread = yield* setupThread("pr-watch-pause-merged", 22);
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request-link.sync",
+          commandId: CommandId.make("pr-watch-pause-merged-snapshot"),
+          threadId: mergedThread,
+          host: "github.com",
+          repository: "pingdotgg/t3code",
+          number: 22,
+          snapshot: {
+            state: "merged",
+            title: "Merged PR",
+            headBranch: "feature",
+            baseBranch: "main",
+            isDraft: false,
+            updatedAt: null,
+            syncedAt: "2026-10-02T12:00:00.000Z",
+          },
+          stack: null,
+        });
+        let rateLimited = true;
+        const rateLimitError = new PullRequestOperationError({
+          operation: "watch",
+          detail: "Rate limited",
+          cause: new PullRequestProviderError({
+            provider: SourceControlProviderKind.make("github"),
+            operation: "watch",
+            reason: "rate-limited",
+            detail: "Rate limited",
+          }),
+        });
+        const host = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          layerWatchSource({
+            watchFingerprint: () =>
+              rateLimited ? Effect.fail(rateLimitError) : Effect.succeed(null),
+            detail: ({ number }) =>
+              rateLimited
+                ? Effect.fail(rateLimitError)
+                : Effect.succeed({
+                    ...watchedPullRequestDetail({
+                      projectId,
+                      number,
+                      at: "2026-10-02T12:30:00.000Z",
+                    }),
+                  }),
+          }),
+        );
+        const summariesOf = (threadId: ThreadId) =>
+          Effect.map(orchestrator.getThreadRecords(threadId, ["messages"]), ({ messages }) =>
+            messages.flatMap((message) => message.notification?.summary ?? []),
+          );
+        const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(Effect.provide(host));
+        yield* reactor.sweep;
+        yield* worker.drain();
+        assert.deepEqual(yield* summariesOf(activeThread), []);
+        assert.deepEqual(yield* summariesOf(mergedThread), ["#22: merged, stopped watching"]);
+        yield* TestClock.adjust("20 minutes");
+        yield* reactor.sweep;
+        yield* worker.drain();
+        assert.deepEqual(yield* summariesOf(activeThread), ["#21: rate limited, still watching"]);
+        assert.deepEqual(yield* summariesOf(mergedThread), ["#22: merged, stopped watching"]);
+
+        // Recover via detail while watchFingerprint stays null; a new pause must start fresh.
+        rateLimited = false;
+        yield* reactor.sweep;
+        yield* worker.drain();
+        rateLimited = true;
+        yield* reactor.sweep;
+        yield* worker.drain();
+        assert.deepEqual(yield* summariesOf(activeThread), ["#21: rate limited, still watching"]);
       }),
   );
 });

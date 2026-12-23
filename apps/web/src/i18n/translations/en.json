@@ -2809,6 +2809,7 @@
   "1a0b465bc6ae14a6": [["host"], " did not answer on any saved route."],
   "f5ab5f07f6647836": ["Connection profile ", ["connectionId"], " is unavailable."],
   "1b71a62f4551088c": ["Connection credential ", ["connectionId"], " is unavailable."],
+  "ef7fd711edae9753": "This device's security key changed since it was paired, so its saved sign-in no longer works. Pair it again with a new pairing link from the environment.",
   "14c3786a3f156c23": [
     "This address now runs a different T3 Code install (",
     ["actual"],
@@ -2863,6 +2864,11 @@
   "1519e7e4a83d00bb": "Failed to connect. Reconnecting...",
   "279a88b41264b2ee": "Pull request routing preferences are unavailable on this client.",
   "6321741d2a855181": "This environment does not have a saved connection endpoint.",
+  "d6aa71d561ac0bcd": [
+    "That machine reports the same environment ID as ",
+    ["host"],
+    ", so it can't be added. This happens when one machine's T3 data was copied to another."
+  ],
   "d1e6755c9ba29266": [
     "That address claims to be ",
     ["host"],
@@ -7759,6 +7765,7 @@
   "290697130e4e1406": "Reconnecting",
   "63017a5a1c6eb4e8": "Offline",
   "6268469827bc3657": "Plan Ready",
+  "3a0e58d3159a0c3f": "Background",
   "1afc6188772d29dd": "Could not snooze thread",
   "feb74aaaa671c005": "That snooze time has passed. Choose another time.",
   "9fc9c45ad6a9bd17": "Thread action unavailable",
@@ -7826,6 +7833,7 @@
   "67869bdb794465ef": "Thread search results",
   "234faf7d865dd9e7": "Couldn't search thread messages",
   "783b07af89f80cc1": "No threads found",
+  "8a0f2ca4464245ca": "Threads in these projects show under the threads that delegated them",
   "0c17d706b53d9339": ["Threads in ", ["project"], " show under the threads that delegated them"],
   "ca631f58b4dc43da": "No active threads in these projects",
   "90ed733a01d81862": ["No active threads in ", ["project"]],

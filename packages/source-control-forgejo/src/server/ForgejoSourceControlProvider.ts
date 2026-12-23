@@ -138,10 +138,14 @@ export const makeDiscovery = Effect.gen(function* () {
       const credentials = yield* Effect.result(listLogins({ cwd, command: "fj", remoteUrl }));
       const logins = Result.isSuccess(credentials) ? credentials.success : [];
       const remote = ForgejoCli.parseForgejoRemote(remoteUrl);
-      let login =
-        (remote && ForgejoCli.matchForgejoLogin(logins, remote)) ||
-        logins.find((entry) => entry.default === "true") ||
-        logins[0];
+      const matched = remote ? ForgejoCli.matchForgejoLogin(logins, remote) : undefined;
+      // Without a matching remote any login can serve, so try each until one authenticates.
+      const candidates = matched
+        ? [matched]
+        : [
+            ...logins.filter((entry) => entry.default === "true"),
+            ...logins.filter((entry) => entry.default !== "true"),
+          ];
       const fjHome = yield* HostProcess.HomeDirectory;
       const probeFj = (candidate: (typeof logins)[number] | undefined) =>
         probeSourceControlProvider({
@@ -180,20 +184,19 @@ export const makeDiscovery = Effect.gen(function* () {
                       }),
           },
         });
+      let login = candidates.at(0);
       let fj = yield* probeFj(login);
-      if (fj.status === "available" && fj.auth.status !== "authenticated") {
-        for (const candidate of logins) {
-          if (candidate === login) continue;
-          const next = yield* probeFj(candidate);
-          if (
-            next.status === "available" &&
-            (next.auth.status === "authenticated" ||
-              (fj.auth.status === "unauthenticated" && next.auth.status === "unknown"))
-          ) {
-            login = candidate;
-            fj = next;
-          }
-          if (fj.auth.status === "authenticated") break;
+      for (const candidate of candidates.slice(1)) {
+        if (fj.status !== "available" || fj.auth.status === "authenticated") break;
+        const next = yield* probeFj(candidate);
+        // A login that could not be verified says more than one that was rejected.
+        if (
+          next.status === "available" &&
+          (next.auth.status === "authenticated" ||
+            (fj.auth.status === "unauthenticated" && next.auth.status === "unknown"))
+        ) {
+          login = candidate;
+          fj = next;
         }
       }
       if (fj.status === "available" && (login || Result.isFailure(credentials))) {

@@ -445,7 +445,14 @@ function shellPayloadProgram(
   posixWordRules = shell === "posix";
   payloadShell = shell;
   try {
-    return commandProgramNameInternal(script, depth + 1, "shell", segments);
+    return commandProgramNameInternal(
+      script,
+      depth + 1,
+      "shell",
+      segments,
+      false,
+      shell === "posix",
+    );
   } finally {
     ({ posixWordRules, payloadShell } = previous);
   }
@@ -1717,6 +1724,7 @@ function wrappedShellCommandProgramName(
   separator: string | null,
   segmentsRemaining: number,
   afterOrGuard: boolean,
+  posixScript: boolean,
 ): CommandProgram {
   let index = start;
   const skipRedirections = (from: number): number | null => {
@@ -1756,6 +1764,7 @@ function wrappedShellCommandProgramName(
             "shell",
             segmentsRemaining - 1,
             separator === "||",
+            posixScript,
           )
         : null;
     }
@@ -1809,6 +1818,8 @@ function wrappedShellCommandProgramName(
     depth + 1,
     wrapper === "exec" ? "exec" : "shell",
     segmentsRemaining,
+    false,
+    posixScript,
   );
   if (wrappedProgram !== null) return programForSegment(wrappedProgram, remainingCommand);
 
@@ -1827,6 +1838,7 @@ function wrappedShellCommandProgramName(
       "shell",
       segmentsRemaining - 1,
       separator === "||",
+      posixScript,
     );
   }
   return null;
@@ -1859,7 +1871,7 @@ function parseCommandProgramName(
   // so label only the negated command and never a later one.
   const negatedCommand = /^\s*!\s+(\S[\s\S]*)$/u.exec(commandSplit.firstCommand)?.[1];
   if (context === "shell" && negatedCommand) {
-    return commandProgramNameInternal(negatedCommand, depth + 1, "shell", 1);
+    return commandProgramNameInternal(negatedCommand, depth + 1, "shell", 1, false, posixScript);
   }
   if (/^@["'](?:\r?\n)/u.test(commandSplit.firstCommand.trimStart())) {
     return commandSplit.remainingCommand
@@ -1868,6 +1880,8 @@ function parseCommandProgramName(
           depth,
           "shell",
           segmentsRemaining - 1,
+          false,
+          posixScript,
         )
       : null;
   }
@@ -1904,6 +1918,8 @@ function parseCommandProgramName(
           depth,
           context,
           segmentsRemaining - 1,
+          false,
+          posixScript,
         )
       : null;
   }
@@ -1935,6 +1951,8 @@ function parseCommandProgramName(
             depth,
             executionContext,
             segmentsRemaining - 1,
+            false,
+            posixScript,
           )
         : null;
     }
@@ -1954,6 +1972,7 @@ function parseCommandProgramName(
             "shell",
             segmentsRemaining - 1,
             commandSplit.separator === "||",
+            posixScript,
           )
         : null;
     }
@@ -1974,7 +1993,14 @@ function parseCommandProgramName(
       if (wrapper === "env" && (token === "-S" || token === "--split-string")) {
         const splitCommand = tokens[index + 1];
         return splitCommand
-          ? commandProgramNameInternal(splitCommand, depth + 1, executionContext, segmentsRemaining)
+          ? commandProgramNameInternal(
+              splitCommand,
+              depth + 1,
+              executionContext,
+              segmentsRemaining,
+              false,
+              posixScript,
+            )
           : null;
       }
       if (wrapper === "env" && token.startsWith("--split-string=")) {
@@ -1983,6 +2009,8 @@ function parseCommandProgramName(
           depth + 1,
           executionContext,
           segmentsRemaining,
+          false,
+          posixScript,
         );
       }
       if (
@@ -2022,6 +2050,8 @@ function parseCommandProgramName(
                     depth + 1,
                     executionContext,
                     segmentsRemaining,
+                    false,
+                    posixScript,
                   )
                 : null;
             }
@@ -2031,6 +2061,8 @@ function parseCommandProgramName(
               depth + 1,
               executionContext,
               segmentsRemaining,
+              false,
+              posixScript,
             );
             if (payloadProgram !== null) return payloadProgram;
             break;
@@ -2107,6 +2139,8 @@ function parseCommandProgramName(
           depth + 1,
           "exec",
           segmentsRemaining,
+          false,
+          posixScript,
         );
         if (wrappedProgram !== null) {
           return programForSegment(wrappedProgram, commandSplit.remainingCommand);
@@ -2124,6 +2158,7 @@ function parseCommandProgramName(
         commandSplit.separator,
         segmentsRemaining,
         afterOrGuard,
+        posixScript,
       );
     }
     if (
@@ -2154,6 +2189,7 @@ function parseCommandProgramName(
         "shell",
         segmentsRemaining - 1,
         tokenProgram !== "false" && commandSplit.separator === "||",
+        posixScript,
       );
     }
     if (
@@ -2168,6 +2204,8 @@ function parseCommandProgramName(
         depth,
         "shell",
         segmentsRemaining - 1,
+        false,
+        posixScript,
       );
     }
     if (
@@ -2191,6 +2229,7 @@ function parseCommandProgramName(
       executionContext,
       segmentsRemaining - 1,
       executionContext === "shell" && commandSplit.separator === "||",
+      posixScript,
     );
   }
   return null;
@@ -2219,7 +2258,12 @@ function commandProgramNameInternal(
   );
 }
 
-export function commandProgramName(command: string, windowsHost = false): string | null {
+/** `shell` is the dialect the tool reported for a bare command; leave it out when unknown. */
+export function commandProgramName(
+  command: string,
+  windowsHost = false,
+  shell?: "posix",
+): string | null {
   const previous = payloadShell;
   payloadShell = windowsHost ? "windows" : null;
   try {
@@ -2229,7 +2273,7 @@ export function commandProgramName(command: string, windowsHost = false): string
       "shell",
       MAX_COMMAND_SEGMENTS,
       false,
-      !windowsHost,
+      shell === "posix",
     );
     return program === GENERIC_COMMAND ? null : program;
   } finally {

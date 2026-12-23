@@ -4028,6 +4028,38 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  // Kept as it.live for a real child process that stays alive until Stop kills it.
+  it.live("Stop ends a client terminal the agent never kills or releases", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("acp-test-stop-client-terminal");
+      const threadId = ThreadId.make("thread-acp-stop-client-terminal");
+      const acp = yield* openAcpHarness({
+        instanceId,
+        threadId,
+        flavor: { interruptPromptOnCancel: true },
+        clientTerminals: {},
+        runtime: {
+          onPrompt: () => Effect.never,
+        },
+      });
+      const t1 = yield* acp.thread.startTurn("run foreground command");
+      const { terminalId } = yield* acp.controller().createTerminal({
+        sessionId: SESSION_ID,
+        command: process.execPath,
+        args: ["-e", "setInterval(() => {}, 1000)"],
+      });
+
+      yield* t1.interrupt();
+      assert.equal((yield* t1.awaitTerminal()).status, "interrupted");
+
+      const afterStop = yield* acp.controller().terminalOutput({
+        sessionId: SESSION_ID,
+        terminalId,
+      });
+      assert.isDefined(afterStop.exitStatus);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   // Kept as it.live for loopback NodeHttp SSE server (zero agent subprocesses!).
   it.live("Stop closes an MCP-over-ACP call stalled on its SSE response", () =>
     Effect.gen(function* () {

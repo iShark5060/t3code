@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as EffectAcpErrors from "effect-acp/errors";
@@ -284,13 +285,28 @@ describe("Antigravity Auto", () => {
         autoSession,
       ),
     ).toBe("allow");
-    expect(
-      antigravityPermissionDisposition(
-        policy,
-        request("MCP Tool delegate_task", { ServerName: "t3-code", ToolName: "delegate_task" }),
-        autoSession,
-      ),
-    ).toBe("ask");
+    for (const call of [
+      request("MCP Tool tool_search", { ServerName: "t3-code", ToolName: "tool_search" }),
+      request("MCP Tool t3_submit_output", { ServerName: "t3-code", ToolName: "t3_submit_output" }),
+      request("MCP Tool tool_call", {
+        ServerName: "t3-code",
+        ToolName: "tool_call",
+        Arguments: { name: "t3_submit_output", arguments: {} },
+      }),
+      request("Run mcp_t3-code_t3_submit_output?"),
+    ]) {
+      expect(antigravityPermissionDisposition(policy, call, autoSession)).toBe("allow");
+    }
+    for (const call of [
+      request("MCP Tool delegate_task", { ServerName: "t3-code", ToolName: "delegate_task" }),
+      request("MCP Tool tool_call", {
+        ServerName: "t3-code",
+        ToolName: "tool_call",
+        Arguments: { name: "t3_thread_send", arguments: {} },
+      }),
+    ]) {
+      expect(antigravityPermissionDisposition(policy, call, autoSession)).toBe("ask");
+    }
   });
 });
 
@@ -526,6 +542,7 @@ it.layer(NodeServices.layer)("buildAntigravityPrompt", (it) => {
         attachments: [voiceAttachment],
         resolveAttachmentPath: fixture.resolve,
         promptCapabilities: { audio: true },
+        model: "gemini-4-neon",
       });
 
       expect(prompt).toHaveLength(1);
@@ -556,12 +573,31 @@ it.layer(NodeServices.layer)("buildAntigravityPrompt", (it) => {
         attachments: [sample, voiceAttachment],
         resolveAttachmentPath: fixture.resolve,
         promptCapabilities: { audio: true },
+        model: "gemini-4-neon",
       });
 
       expect(prompt).toEqual([
         { type: "audio", data: wav.toString("base64"), mimeType: "audio/wav" },
         { type: "audio", data: otherRate.toString("base64"), mimeType: "audio/wav" },
       ]);
+    }),
+  );
+
+  it.effect("keeps audio path-only when the model is unknown", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeAttachmentFixture();
+      const wav = Buffer.from(encodeSpeechWav(new Float32Array(16_000)));
+      const upload = yield* fixture.write(voiceAttachment, wav);
+      const input = `Listen to ${upload.filePath}`;
+      const prompt = yield* buildAntigravityPrompt({
+        input,
+        attachments: [voiceAttachment],
+        resolveAttachmentPath: fixture.resolve,
+        promptCapabilities: { audio: true },
+        model: undefined,
+      });
+
+      expect(prompt).toEqual([{ type: "text", text: input }]);
     }),
   );
 
@@ -707,22 +743,44 @@ it.layer(NodeServices.layer)("buildAntigravityPrompt", (it) => {
     }),
   );
 
-  it.effect("reports a missing upload instead of sending only the remaining text", () =>
-    Effect.gen(function* () {
-      const fixture = yield* makeAttachmentFixture();
-      const error = yield* buildAntigravityPrompt({
-        input: "Read this image.",
-        attachments: [imageAttachment],
-        resolveAttachmentPath: fixture.resolve,
-        promptCapabilities: { image: true, audio: true, embeddedContext: true },
-      }).pipe(Effect.flip);
+  // A missing upload is refused for good; another read failure may clear on retry.
+  it.effect.each([
+    { reason: undefined, code: -32602 },
+    { reason: "PermissionDenied", code: -32603 },
+  ] as const)(
+    "reports an unreadable upload instead of sending only the remaining text: $reason",
+    ({ reason, code }) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeAttachmentFixture();
+        const error = yield* buildAntigravityPrompt({
+          input: "Read this image.",
+          attachments: [imageAttachment],
+          resolveAttachmentPath: fixture.resolve,
+          promptCapabilities: { image: true, audio: true, embeddedContext: true },
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fixture.fs,
+            stat: (filePath) =>
+              reason === undefined
+                ? fixture.fs.stat(filePath)
+                : Effect.fail(
+                    PlatformError.systemError({
+                      _tag: reason,
+                      module: "FileSystem",
+                      method: "stat",
+                      pathOrDescriptor: filePath,
+                    }),
+                  ),
+          }),
+          Effect.flip,
+        );
 
-      expect(error).toMatchObject({
-        _tag: "AcpRequestError",
-        code: -32602,
-        errorMessage: "Could not read attachment 'screen.png'.",
-      });
-    }),
+        expect(error).toMatchObject({
+          _tag: "AcpRequestError",
+          code,
+          errorMessage: "Could not read attachment 'screen.png'.",
+        });
+      }),
   );
 });
 

@@ -2038,12 +2038,12 @@ it.effect("SQL queue readiness skips held runs without bypassing active work", (
       payload: held,
     });
     assert.isFalse(yield* store.canStartQueuedRun(threadId));
-    // The shell hides a held run, but a move would still be refused.
+    // The shell hides a held run, and a held queued run does not block moving.
     const sqlShell = (yield* store.getShellSnapshot()).threads.find((row) => row.id === threadId)!;
     const memoryShell = ProjectionStore.threadShellFromProjection(
       yield* store.getThreadProjection(threadId),
     );
-    for (const shell of [sqlShell, memoryShell]) assert.isTrue(shell.handoffBlocked);
+    for (const shell of [sqlShell, memoryShell]) assert.isUndefined(shell.handoffBlocked);
 
     const wake = { ...run, id: RunId.make("held-queue:wake"), ordinal: 2 };
     for (const status of ["running", "queued", "completed"] as const) {
@@ -2055,6 +2055,19 @@ it.effect("SQL queue readiness skips held runs without bypassing active work", (
         payload: { ...wake, status },
       });
       assert.equal(yield* store.canStartQueuedRun(threadId), status === "queued");
+      const nextSqlShell = (yield* store.getShellSnapshot()).threads.find(
+        (row) => row.id === threadId,
+      )!;
+      const nextMemoryShell = ProjectionStore.threadShellFromProjection(
+        yield* store.getThreadProjection(threadId),
+      );
+      for (const shell of [nextSqlShell, nextMemoryShell]) {
+        if (status === "completed") {
+          assert.isUndefined(shell.handoffBlocked);
+        } else {
+          assert.isTrue(shell.handoffBlocked);
+        }
+      }
     }
     assert.deepEqual((yield* store.getThreadProjection(threadId)).runs[0], held);
   }).pipe(Effect.provide(layerTest)),

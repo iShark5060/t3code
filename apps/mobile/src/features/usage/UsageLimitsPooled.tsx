@@ -5,6 +5,7 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
+  bankedResetCreditCount,
   collectHttpQuotaSources,
   collectLimitAccounts,
   collectLimitPools,
@@ -317,7 +318,7 @@ function PoolWindowRow({
         const remaining = remainingPercent(window);
         const used = usageLimitDisplayPercent(remaining, true);
         const timeLeft = paceRemainingPercent(window, now);
-        const credits = account.limits.resetCredits?.availableCount ?? 0;
+        const credits = bankedResetCreditCount(account.limits.resetCredits);
         const resetsIn = resetLabels(window, now, m)?.compact;
         return (
           <Pressable
@@ -417,7 +418,7 @@ function PoolWindowRow({
         const segmentColor = normalizeProviderAccentColor(account.accentColor) ?? color;
         const remaining = remainingPercent(window);
         const used = usageLimitDisplayPercent(remaining, true);
-        const credits = account.limits.resetCredits?.availableCount ?? 0;
+        const credits = bankedResetCreditCount(account.limits.resetCredits);
         const reset = resetLabels(window, now, m);
         const resetsIn = reset?.full;
         return (

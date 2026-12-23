@@ -289,7 +289,13 @@ export function liveWorkEntryLabel(
   if (description) return description;
   const command = entry.command?.trim();
   if (command) {
-    const program = commandProgramName(command, windowsHost);
+    const program = commandProgramName(
+      command,
+      windowsHost,
+      entry.structuredPayload?.type === "command_execution"
+        ? entry.structuredPayload.shell
+        : undefined,
+    );
     if (program == null) {
       return genericCommandStatusLabel(status, resolve);
     }

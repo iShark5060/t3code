@@ -17,6 +17,7 @@ import { render } from "../../../test/render";
 import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
 import { readBrowserClientSettings } from "../../clientPersistenceStorage";
 import { chooseRecordingMicrophone } from "../../speech/browserMicrophones";
+import { chooseAudioDestination } from "../../speech/voiceConsent";
 import {
   useEnvironmentSpeechInput,
   useVoiceTranscriptionDestination,
@@ -728,4 +729,24 @@ it("keeps device-only voice preferences read-only while a project is selected", 
     screen.getByRole("combobox", { name: "Read-aloud provider" }),
   ])
     expect(locator.element().closest("[inert]")).not.toBeNull();
+});
+
+it("does not offer silence filtering for OpenRouter, which uploads the recording as it is", async () => {
+  __setClientSettingsForTests(getClientSettings());
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => chooseAudioDestination(null));
+  chooseAudioDestination({
+    kind: "cloud",
+    environmentId: EnvironmentId.make("missing"),
+    provider: "openrouter",
+    model: "acme/transcribe-1",
+  });
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <VoiceSettingsPanel />
+    </SettingsScopeProvider>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await expect.element(screen.getByRole("switch", { name: "Silence filtering" })).toBeDisabled();
+  await expect.element(screen.getByText("Not available with OpenRouter.")).toBeVisible();
 });

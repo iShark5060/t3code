@@ -254,8 +254,14 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
           projectId: requestedId,
           title: project.title,
           remoteUrl,
+          provider: project.repositoryIdentity?.provider,
+          protocol:
+            protocol === "https" && cloneUrlProtocol(sourceUrl) !== "https" ? "https" : undefined,
           destinationPath: destinationPath.trim(),
           files: [...selectedFiles.keys()],
+          base64:
+            capabilities?.base64FileTransfer === true &&
+            targetEnvironment?.serverConfig?.environment.capabilities.base64FileTransfer === true,
         },
         request.onReady ? { waitUntilReady: true } : undefined,
       );

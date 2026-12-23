@@ -920,13 +920,13 @@ it.effect("runs any tool that takes a linked environment there", () =>
         threadId: boxThread,
       });
       expect(there.structuredContent).toMatchObject({ threadId: boxThread, runtimeMode: "auto" });
-      const archived = yield* a.call("thread:laptop-full", "t3_thread_organize", {
+      const snoozed = yield* a.call("thread:laptop-full", "t3_thread_organize", {
         environmentId: box.environmentId,
         threadId: boxThread,
-        action: "archive",
+        action: "snooze",
       });
-      expect(archived.isError).toBe(false);
-      expect((yield* Ref.get(seen)).stops).toEqual([`thread.archive ${boxThread}`]);
+      expect(snoozed.isError).toBe(false);
+      expect((yield* Ref.get(seen)).stops).toEqual([`thread.snooze ${boxThread}`]);
       // A cursorless read from here gets the newest page there, as it does locally.
       const read = yield* a.call("thread:laptop-full", "t3_thread_read", {
         environmentId: box.environmentId,

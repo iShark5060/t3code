@@ -111,7 +111,6 @@ import {
   threadTraversalDirectionFromCommand,
 } from "../keybindings";
 import { isModelPickerOpen } from "../modelPickerVisibility";
-import { isMacPlatform } from "~/lib/utils";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
@@ -236,6 +235,7 @@ import {
   useThreadJumpHintsVisible,
   type SidebarListItem,
   type SidebarSection,
+  isPlatformModKey,
 } from "./Sidebar.logic";
 import {
   createSidebarCollisionDetection,
@@ -1836,14 +1836,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const readOpensPullRequestsInRightPanel = useStableCallback(() => routeThreadRef !== null);
   const handleThreadClick = (event: ReactMouseEvent, threadRef: ScopedThreadRef) => {
     if (isSidebarNestedLinkClick(event.target)) return;
-    const isMac = isMacPlatform(navigator.platform);
-    const isModClick = isMac ? event.metaKey : event.ctrlKey;
     const threadKey = scopedThreadKey(threadRef);
     const openThreadKey =
       routeRowThreadKey !== null && orderedThreadKeysRef.current.includes(routeRowThreadKey)
         ? routeRowThreadKey
         : null;
-    if (isModClick) {
+    if (isPlatformModKey(event)) {
       event.preventDefault();
       toggleThreadSelection(threadKey, openThreadKey);
       return;
@@ -3432,6 +3430,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
         const wasPoppedOut = isThreadPoppedOut(threadRef);
+        const canContinueElsewhere =
+          threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId);
+        const handoffTargets = canContinueElsewhere
+          ? readHandoffTargets(threadRef.environmentId)
+          : null;
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildSidebarThreadMenuItems(
@@ -3456,14 +3459,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   canShareWithGuestAtom(threadRef.environmentId),
                 ),
                 canMoveWorkspace: canMoveThreadWorkspace(thread),
-                canContinueElsewhere:
-                  threadCanStartHandoff(thread.handoff) &&
-                  readCanMoveThreads(threadRef.environmentId),
-                handoffTargets:
-                  threadCanStartHandoff(thread.handoff) &&
-                  readCanMoveThreads(threadRef.environmentId)
-                    ? readHandoffTargets(threadRef.environmentId)
-                    : null,
+                canContinueElsewhere,
+                handoffTargets,
                 canTurnIntoProject: canTurnThreadIntoProject(threadRef),
                 canRename: !fromSearch,
                 // With Labs off, an open window still offers its way back.
@@ -3494,7 +3491,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           !checkThreadOperations([thread], isThreadTriageAction(clicked.value), messages)
         )
           return;
-        const handoffTarget = readHandoffTargets(threadRef.environmentId)?.find(
+        const handoffTarget = handoffTargets?.find(
           (target) => clicked.value === `continue-on:${target.environmentId}`,
         );
         if (handoffTarget) {
@@ -4054,7 +4051,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     scopedProjectRefs.some((ref) =>
                       delegatedUnderParentProjectKeys.has(projectKey(ref)),
                     )
-                      ? gt`Threads in ${{ project: scopedProjectGroups[0]!.displayName }} show under the threads that delegated them`
+                      ? scopedProjectGroups.length > 1
+                        ? gt`Threads in these projects show under the threads that delegated them`
+                        : gt`Threads in ${{ project: scopedProjectGroups[0]!.displayName }} show under the threads that delegated them`
                       : settledCount > 0
                         ? scopedProjectGroups.length > 1
                           ? gt`No active threads in these projects`

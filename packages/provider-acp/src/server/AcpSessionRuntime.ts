@@ -2337,7 +2337,10 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         ? acpServers
         : mcpCapabilities?.http === true && httpServers.length > 0
           ? httpServers
-          : (activationOptions?.mcpServers ?? options.mcpServers ?? []);
+          : // v1 replies omit `stdio` because v1 agents must support it; v2 normalizes it to a boolean.
+            mcpCapabilities?.stdio === false
+            ? []
+            : (activationOptions?.mcpServers ?? options.mcpServers ?? []);
     // Stdio is the only transport every agent must accept; an agent that
     // does not advertise http rejects the whole session over one entry.
     return acceptsHttpMcpServers(initializeResult, options.acceptsUnadvertisedHttpMcp)

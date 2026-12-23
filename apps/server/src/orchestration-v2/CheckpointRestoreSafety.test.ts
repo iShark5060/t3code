@@ -398,21 +398,18 @@ it.effect.each([
         : owner === "nested"
           ? nested
           : sibling;
+    const restoreFiles = owner !== "conversation";
+    const rejected = !["sibling", "shared-provider", "conversation"].includes(owner);
     const layerTest = makeRealGitRollbackLayer({
       worktreesDir,
       instanceId,
-      // Provider rollback must run before filesystem restore removes the uncommitted marker.
+      // Filesystem restore runs before provider rollback when restoreFiles is true.
       onRollbackThread: () =>
         Effect.gen(function* () {
           providerRollbackCalls += 1;
-          assert.equal(
-            yield* fs.readFileString(otherFile).pipe(Effect.orDie),
-            "other thread's uncommitted work",
-          );
+          assert.equal(yield* fs.exists(otherFile).pipe(Effect.orDie), !restoreFiles);
         }),
     });
-    const restoreFiles = owner !== "conversation";
-    const rejected = !["sibling", "shared-provider", "conversation"].includes(owner);
 
     yield* Effect.gen(function* () {
       const git = yield* initGitRepo(repoDir, { "README.md": "start\n" });

@@ -64,6 +64,7 @@ import {
 import type { PullRequestActionSummary } from "./pullRequestMutations.graphql.ts";
 import type {
   CheckContext,
+  DeploymentReviewers,
   LabelCandidates,
   PullRequestActivity,
   PullRequestCommitStats,
@@ -82,6 +83,7 @@ import type {
   ReferenceCandidate,
   ReviewerCandidates,
   ViewerPermissions,
+  WaitingWorkflowRuns,
 } from "./pullRequestReads.graphql.ts";
 import type {
   ConversationComment,
@@ -161,6 +163,7 @@ interface CheckFields {
   readonly description?: string | null | undefined;
   readonly detailsUrl?: string | null | undefined;
   readonly targetUrl?: string | null | undefined;
+  readonly pendingDeploymentRequest?: DeploymentReviewers | null | undefined;
   /** Empty for app-owned runs; absent for commit statuses. */
   readonly workflowName?: string | null | undefined;
   /** Absent for commit statuses and app-owned runs. */
@@ -241,6 +244,7 @@ const RawWorkflowRunsSchema = Schema.Struct({
   workflow_runs: Schema.Array(
     Schema.Struct({
       id: Schema.Int,
+      node_id: Schema.optional(Schema.String),
       pull_requests: Schema.optional(Schema.Array(Schema.Struct({ number: Schema.Int }))),
       name: Schema.optional(Schema.NullOr(Schema.String)),
       html_url: Schema.optional(Schema.NullOr(Schema.String)),
@@ -648,8 +652,12 @@ function hasTeamReviewRequest(raw: ReadonlyArray<ReviewRequestFields> | undefine
   );
 }
 
+const hasDeploymentReviewers = (check: Pick<CheckFields, "pendingDeploymentRequest">) =>
+  (check.pendingDeploymentRequest?.reviewers.totalCount ?? 0) > 0;
+
 function toCheckStatus(raw: CheckFields): PullRequestCheckStatus {
   const status = raw.status?.trim().toUpperCase();
+  if (status === "WAITING" && hasDeploymentReviewers(raw)) return "action-required";
   if (status !== undefined && status !== "COMPLETED" && status !== "") {
     return "pending";
   }
@@ -679,6 +687,8 @@ function toCheckStatus(raw: CheckFields): PullRequestCheckStatus {
 const UNSET_TIMESTAMP = "0001-01-01T00:00:00Z";
 
 const STILL_RUNNING = "9999-12-31T23:59:59Z";
+// A reviewer hold outranks finished runs but yields to a same-named job still running.
+const STILL_HELD = "9999-12-31T23:59:58Z";
 
 function realTimestamp(value: string | null | undefined): string | null {
   const at = trimmed(value);
@@ -740,7 +750,9 @@ function toCheckEntries(raw: ReadonlyArray<CheckFields> | null | undefined): Rea
         at:
           status === "pending"
             ? STILL_RUNNING
-            : (realTimestamp(check.completedAt) ?? realTimestamp(check.startedAt)),
+            : check.status?.trim().toUpperCase() === "WAITING"
+              ? STILL_HELD
+              : (realTimestamp(check.completedAt) ?? realTimestamp(check.startedAt)),
       },
     ];
   });
@@ -1197,13 +1209,13 @@ export function toRepositoryMergeCapabilities(
 function appliedLabels<A extends { readonly name: string }>(
   connection:
     | {
-        readonly pageInfo?: { readonly hasNextPage: boolean };
+        readonly pageInfo: { readonly hasNextPage: boolean };
         readonly nodes: ReadonlyArray<A | null> | null;
       }
     | null
     | undefined,
 ): ReadonlyArray<A> | null {
-  if (connection?.nodes == null || connection.pageInfo?.hasNextPage === true) return null;
+  if (connection?.nodes == null || connection.pageInfo.hasNextPage) return null;
   const labels = connection.nodes.flatMap((label) =>
     label === null || trimmed(label.name) === null ? [] : [label],
   );
@@ -1340,7 +1352,10 @@ export interface GitHubWorkflowRunCheck {
 export function decodeWorkflowRunChecksJson(
   raw: string,
   localHeadBranch: string | null,
-): Result.Result<ReadonlyArray<GitHubWorkflowRunCheck>, DecodeFailure> {
+): Result.Result<
+  ReadonlyArray<GitHubWorkflowRunCheck & { readonly waitingNodeId: string | null }>,
+  DecodeFailure
+> {
   const decoded = decodeWorkflowRuns(raw);
   if (!Result.isSuccess(decoded)) return Result.fail(decoded.failure);
   return Result.succeed(
@@ -1355,8 +1370,26 @@ export function decodeWorkflowRunChecksJson(
           name: trimmed(run.name) ?? `Workflow run ${run.id}`,
           url: trimmed(run.html_url),
           status: toCheckStatus(run),
+          waitingNodeId: run.status === "waiting" ? trimmed(run.node_id) : null,
         },
       ];
+    }),
+  );
+}
+
+export function toWorkflowRunsAwaitingReview(
+  result: WaitingWorkflowRuns.Result,
+): ReadonlySet<string> {
+  return new Set(
+    nodesOf(result).flatMap((run) => {
+      if (run.__typename !== "WorkflowRun") return [];
+      const waiting = run.checkSuite.checkRuns;
+      const jobs = nodesOf(waiting);
+      return jobs.length > 0 &&
+        jobs.length === waiting?.totalCount &&
+        jobs.every(hasDeploymentReviewers)
+        ? [run.id]
+        : [];
     }),
   );
 }
@@ -1861,15 +1894,20 @@ export function buildReviewerRequest(
   };
 }
 
-/** Keep applied labels removable even when absent from the repository page. */
+/**
+ * Keep applied labels removable even when absent from the repository page. Fails when the applied
+ * set is not established: every candidate's `isApplied` depends on it.
+ */
 export function toLabelCandidates(
   result: LabelCandidates.Result,
-): PullRequestLabelCandidateList | null {
+): Result.Result<PullRequestLabelCandidateList | null, Error> {
   const repository = result.repository;
-  if (repository == null) return null;
-  const applied = new Set(
-    nodesOf(repository.pullRequest?.labels).flatMap((label) => trimmed(label.name) ?? []),
-  );
+  if (repository?.pullRequest == null) return Result.succeed(null);
+  const labels = appliedLabels(repository.pullRequest.labels);
+  if (labels === null) {
+    return Result.fail(new Error("GitHub did not return every label on the pull request."));
+  }
+  const applied = new Set(labels.map((label) => label.name.trim()));
   const candidates = new Map<string, PullRequestLabelCandidate>();
   for (const node of nodesOf(repository.labels)) {
     const name = trimmed(node.name);
@@ -1882,13 +1920,13 @@ export function toLabelCandidates(
     });
   }
   const missing = [...applied].filter((name) => !candidates.has(name));
-  return {
+  return Result.succeed({
     candidates: [
       ...missing.map((name) => ({ name, color: null, description: null, isApplied: true })),
       ...candidates.values(),
     ],
     truncated: repository.labels?.pageInfo.hasNextPage === true,
-  };
+  });
 }
 
 export function toRepositoryLabels(

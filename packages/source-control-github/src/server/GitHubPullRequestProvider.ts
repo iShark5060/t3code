@@ -224,11 +224,21 @@ function withWorkflowRunChecks(
   return [
     ...checks,
     ...runs
-      .filter((run) => !(run.status === "pending" ? running : represented).has(run.id))
+      .filter(
+        (run) =>
+          !(
+            run.status === "pending" || run.status === "action-required" ? running : represented
+          ).has(run.id),
+      )
       .map((run): PullRequestCheck => ({
         name: run.name,
         status: run.status,
-        description: run.status === "pending" ? "This workflow run has not finished." : null,
+        description:
+          run.status === "action-required"
+            ? "This workflow run is waiting for its environment's reviewers."
+            : run.status === "pending"
+              ? "This workflow run has not finished."
+              : null,
         url: run.url,
       })),
   ];

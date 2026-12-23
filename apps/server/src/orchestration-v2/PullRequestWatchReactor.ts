@@ -722,7 +722,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
             : providerFailureReason(cause) === "rate-limited"
-              ? reportPause(group).pipe(Effect.as("paused" as const))
+              ? Effect.succeed("paused" as const)
               : Effect.logDebug("pull request watch fingerprint failed", {
                   pullRequest: group.key,
                   cause,
@@ -793,6 +793,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       return yield* Effect.failCause(detailRead.cause);
     }
     readFailures.delete(group.key);
+    pauses.delete(group.key);
     const detail = detailRead.value;
     for (const target of group.targets) {
       const life = lifeOf(target);
@@ -1043,7 +1044,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     }));
     if (trigger === "sweep") {
       currentGroups = groups;
-      for (const cache of [readFailures, lastReads, threadTails]) {
+      for (const cache of [readFailures, pauses, lastReads, threadTails]) {
         for (const key of cache.keys()) if (!byPullRequest.has(key)) cache.delete(key);
       }
     }
@@ -1100,7 +1101,11 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           }),
           Effect.flatMap((fingerprint) =>
             fingerprint === "paused"
-              ? endMergedSnapshots(group).pipe(Effect.asVoid)
+              ? endMergedSnapshots(group).pipe(
+                  Effect.flatMap((unended) =>
+                    unended.targets.length === 0 ? Effect.void : reportPause(unended),
+                  ),
+                )
               : reads.withPermit(
                   readGroup(group, fingerprint).pipe(
                     Effect.catchCause(

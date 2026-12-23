@@ -80,7 +80,7 @@ import {
 } from "@t3tools/source-control-core/shared/definition";
 
 import * as GitHubClient from "../shared/definition.ts";
-import { makeGhProcess } from "./gitHubCliProcess.ts";
+import { makeKeyringCliProcess } from "@t3tools/source-control-core/server/keyringCliProcess";
 import {
   PullRequestByNumber,
   PullRequestNode,
@@ -228,7 +228,7 @@ function environmentTokenVariable(environment: NodeJS.ProcessEnv): string | null
 export const makeDiscovery = Effect.gen(function* () {
   const api = yield* GitHubRest.GitHubRest;
   const sourceControlHost = yield* SourceControlHost.SourceControlHost;
-  const process = yield* makeGhProcess;
+  const process = yield* makeKeyringCliProcess;
   const environment = yield* HostProcess.Environment;
   const appSignIn = yield* GitHubAppSignIn.GitHubAppSignIn;
   const offerAppSignIn = <A extends SourceControlProviderDiscoveryItem>(item: A): A =>
@@ -1264,6 +1264,14 @@ export const make = Effect.gen(function* () {
               failure("The pull request description could not be read.", cause),
             ),
           );
+        // An `owner:branch` head names no repository when the fork shares the base's owner.
+        const [headOwner, headName] = input.headRepository?.split("/") ?? [];
+        const headRepository =
+          headOwner?.toLowerCase() === locator.owner.toLowerCase() &&
+          headName !== undefined &&
+          headName.toLowerCase() !== locator.name.toLowerCase()
+            ? input.headRepository
+            : undefined;
         yield* asAccountOf(
           locator,
           rest(
@@ -1277,9 +1285,7 @@ export const make = Effect.gen(function* () {
               body: {
                 base: input.baseRefName,
                 head: input.headSelector,
-                ...(input.source?.repository === undefined
-                  ? {}
-                  : { head_repo: input.source.repository }),
+                ...(headRepository === undefined ? {} : { head_repo: headRepository }),
                 title: input.title,
                 body,
                 maintainer_can_modify: true,

@@ -487,6 +487,26 @@ it.effect("honors exact aliases and phrase boundaries in batch and streamed text
   }).pipe(Effect.scoped, Effect.provide(layer));
 });
 
+it.effect("leaves ordinary words that only sound like dictionary terms as spoken", () => {
+  const { native, layer } = makeHarness();
+  return Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    const spoken =
+      "I want to code this. Go to code review (built with care). " +
+      "It was harder than expected, then pick up the kids and the pizza. The KB has a page.";
+    native.transcribe.mockResolvedValueOnce({ text: spoken });
+    expect(
+      yield* speech.transcribe(pcm(), {
+        ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+        speechCustomWords: ["T3 Code", "Bluetooth", "pika", "herdr", "kb"].map((term) => ({
+          term,
+          aliases: [],
+        })),
+      }),
+    ).toBe(spoken);
+  }).pipe(Effect.scoped, Effect.provide(layer));
+});
+
 it.effect("decodes negotiated PCM16 and leaves out partial text the client declined", () => {
   const { native, layer } = makeHarness();
   return Effect.gen(function* () {

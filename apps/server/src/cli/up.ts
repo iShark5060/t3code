@@ -26,6 +26,7 @@ import {
   headlessFlag,
   linkEnvironmentForConnect,
   requireConnectAllowed,
+  requireExistingCliAccountMatchesLink,
   runCloudCommand,
   waitForReachability,
 } from "./connect.ts";
@@ -42,11 +43,13 @@ export const UpConnectHooks = Context.Reference<{
   readonly hasCloudPublicConfig: boolean;
   readonly linkEnvironmentForConnect: typeof linkEnvironmentForConnect;
   readonly disconnectCloud: typeof disconnectCloud;
+  readonly requireExistingCliAccountMatchesLink: typeof requireExistingCliAccountMatchesLink;
 }>("@t3tools/server/cli/up/UpConnectHooks", {
   defaultValue: () => ({
     hasCloudPublicConfig,
     linkEnvironmentForConnect,
     disconnectCloud,
+    requireExistingCliAccountMatchesLink,
   }),
 });
 
@@ -301,6 +304,10 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
     });
   }
   if (routes.connect && !current.connect) yield* requireConnectAllowed;
+  // Already wanted, so nothing below signs in: a CLI on another account would fail every restart.
+  if (routes.connect && current.connect) {
+    yield* connectHooks.requireExistingCliAccountMatchesLink(flags.baseDir);
+  }
   if (routes.lan && !current.lan) {
     const policy = yield* ManagedPolicy.ManagedPolicy;
     if (!ManagedLimits.allowsRemoteClients(policy)) {
@@ -350,6 +357,7 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
     const linked = yield* connectHooks.linkEnvironmentForConnect({
       headless: flags.headless,
       installRelayClient: true,
+      baseDir: flags.baseDir,
     });
     if (linked === null) return;
     yield* Console.log(

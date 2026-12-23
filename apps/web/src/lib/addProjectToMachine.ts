@@ -10,6 +10,7 @@ import type {
   ProjectCloneSnapshot,
   ProjectId,
   ScopedProjectRef,
+  SourceControlProviderKind,
 } from "@t3tools/contracts";
 import { type M, getMessages, msg, plural, part, type Msg } from "gt-react";
 import { create } from "zustand";
@@ -54,8 +55,14 @@ export interface AddProjectToMachineInput {
   readonly projectId: ProjectId;
   readonly title: string;
   readonly remoteUrl: string;
+  /** The forge the remote is on. The target asks its own login there for the real clone URLs. */
+  readonly provider?: SourceControlProviderKind | undefined;
+  /** Set when `remoteUrl` was rewritten to HTTPS, so the target's forge may replace the guess. */
+  readonly protocol?: "https" | undefined;
   readonly destinationPath: string;
   readonly files: ReadonlyArray<string>;
+  /** Both servers carry exact bytes, so binary files copy too. */
+  readonly base64?: boolean;
 }
 
 function failureMessage(result: Parameters<typeof squashAtomCommandFailure>[0], m: M): string {
@@ -146,7 +153,11 @@ export async function addProjectToMachine(
         appAtomRegistry,
         projectEnvironment.readFile({
           environmentId: input.source.environmentId,
-          input: { cwd: input.source.cwd, relativePath },
+          input: {
+            cwd: input.source.cwd,
+            relativePath,
+            ...(input.base64 ? { encoding: "base64" as const } : {}),
+          },
         }),
         { label: "Read file to copy", reportFailure: false, refresh: true },
       );
@@ -154,7 +165,10 @@ export async function addProjectToMachine(
         return { relativePath, error: failureMessage(result, await getMessages()) };
       if (result.value.truncated)
         return { relativePath, error: (await getMessages())(msg("Too large to copy.")) };
-      return { relativePath, contents: withDecodedBom(result.value) };
+      return {
+        relativePath,
+        contents: input.base64 ? result.value.contents : withDecodedBom(result.value),
+      };
     }),
   );
 
@@ -175,6 +189,8 @@ export async function addProjectToMachine(
         title: input.title,
         createdAt: new Date().toISOString(),
         remoteUrl: input.remoteUrl,
+        ...(input.provider ? { provider: input.provider } : {}),
+        ...(input.protocol ? { protocol: input.protocol } : {}),
         destinationPath: input.destinationPath,
         ...(input.subdirectory ? { subdirectory: input.subdirectory } : {}),
       },
@@ -229,6 +245,7 @@ export async function addProjectToMachine(
               ? `${input.subdirectory}/${read.relativePath}`
               : read.relativePath,
             contents: read.contents,
+            ...(input.base64 ? { encoding: "base64" as const } : {}),
           },
         },
         { label: "Copy file to machine", reportFailure: false },

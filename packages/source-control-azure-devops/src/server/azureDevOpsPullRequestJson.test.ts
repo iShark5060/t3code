@@ -441,4 +441,18 @@ describe("decodePolicyChecksJson", () => {
       rawCount: 1,
     });
   });
+
+  it("reports a rejected blocking non-people policy as a failed required check", () => {
+    const row = evaluation(
+      "rejected",
+      null,
+      {},
+      { type: { id: "fa4e907d-c16b-4a4c-9dfa-4916e5d171ab", displayName: "Merge strategy" } },
+    );
+    expect(expectSuccess(decodePolicyChecksJson(asJson([row]), { isDraft: false }))).toMatchObject({
+      checks: [{ status: "failure", required: true }],
+      metPolicies: [],
+      rawCount: 1,
+    });
+  });
 });

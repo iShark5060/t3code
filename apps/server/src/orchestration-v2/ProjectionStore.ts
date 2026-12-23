@@ -2475,9 +2475,11 @@ export function threadShellFromProjection(
     latestRunQuiet: latestRun != null && isQuietRunForShell(latestRun, projection),
     activeRunId: activeRun?.id ?? null,
     blockedOnThreadWait: deriveBlockedOnThreadWait({ activeRun, turnItems: projection.turnItems }),
-    // Every run, silent and held ones too, as ThreadHandoff.start checks them.
-    ...(projection.runs.some((run) =>
-      ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES.some((status) => status === run.status),
+    // Every non-held blocking run, matching ThreadHandoff.start.
+    ...(projection.runs.some(
+      (run) =>
+        !(run.status === "queued" && run.queueHeld === true) &&
+        ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES.some((status) => status === run.status),
     )
       ? { handoffBlocked: true as const }
       : {}),
@@ -3177,6 +3179,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     )
                 `);
               }
+              const ownsProviderLink = event.type === "thread.created" ? 1 : 0;
               writes.push(sql`
               INSERT INTO orchestration_v2_projection_threads (
                 thread_id,
@@ -3216,12 +3219,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 provider_instance_id = excluded.provider_instance_id,
                 runtime_mode = excluded.runtime_mode,
                 interaction_mode = excluded.interaction_mode,
-                active_provider_thread_id = excluded.active_provider_thread_id,
+                active_provider_thread_id = CASE WHEN ${ownsProviderLink}
+                  THEN excluded.active_provider_thread_id
+                  ELSE orchestration_v2_projection_threads.active_provider_thread_id END,
                 created_at = excluded.created_at,
                 updated_at = excluded.updated_at,
                 archived_at = excluded.archived_at,
                 deleted_at = excluded.deleted_at,
-                payload_json = excluded.payload_json
+                payload_json = CASE WHEN ${ownsProviderLink}
+                  THEN excluded.payload_json
+                  ELSE json_set(
+                    excluded.payload_json,
+                    '$.activeProviderThreadId',
+                    orchestration_v2_projection_threads.active_provider_thread_id
+                  ) END
             `);
               // EventSink applies committed events serially; retries retain the original membership.
               if (event.type === "thread.created" && event.payload.forkedFrom?.type === "run") {
@@ -11919,12 +11930,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ${quietShellRunTools("presented")} AS latest_run_quiet_tools_json,
               active.run_id AS active_run_id,
               active.status AS active_run_status,
-              -- Mirrors ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES over every run, held ones too.
+              -- Mirrors ThreadHandoff.start: ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES excluding held queued runs.
               EXISTS (
                 SELECT 1 FROM orchestration_v2_projection_runs r
                   INDEXED BY orchestration_v2_projection_runs_thread_status_idx
                 WHERE r.thread_id = t.thread_id
                   AND r.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
+                  AND NOT (r.status = 'queued' AND COALESCE(json_extract(r.payload_json, '$.queueHeld'), 0) = 1)
               ) AS handoff_blocked,
               activity.status AS activity_run_status,
               -- Mirrors orchestrationV2RunWorkStartedAt.

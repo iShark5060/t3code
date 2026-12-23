@@ -3284,7 +3284,12 @@ function liveToolActivitySummary(
   if (description) return compactWorkEntryText(description);
   const command = activity.workEntry.command?.trim();
   if (command) {
-    const program = commandProgramName(command, windowsHost);
+    const item = activity.workEntry.structuredPayload;
+    const program = commandProgramName(
+      command,
+      windowsHost,
+      item?.type === "command_execution" ? item.shell : undefined,
+    );
     if (program === null || program === undefined) {
       return status === "inProgress"
         ? resolve(msg("Running command"))

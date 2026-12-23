@@ -337,7 +337,8 @@ export function showContextMenuFallback<T extends string>(
       ownerDocument.removeEventListener("contextmenu", onContextMenu, true);
       ownerDocument.removeEventListener("pointermove", onPointerMove, true);
       ownerDocument.removeEventListener("focusin", onFocusIn);
-      view.removeEventListener("blur", onWindowBlur);
+      view.removeEventListener("blur", onWindowLeave);
+      view.removeEventListener("pagehide", onWindowLeave);
       menuButton?.setAttribute("aria-expanded", "false");
       const shouldRestoreFocus =
         restoreFocus && isNodeWithinMenuStack(ownerDocument.activeElement, menuStack);
@@ -422,14 +423,15 @@ export function showContextMenuFallback<T extends string>(
     const onFocusIn = (event: FocusEvent) => {
       if (!isNodeWithinMenuStack(event.target, menuStack)) cleanup(null, false);
     };
-    const onWindowBlur = () => cleanup(null, false);
+    // Closing a pop-out can send pagehide without blur.
+    const onWindowLeave = () => cleanup(null, false);
 
-    const onPointerMove = () => {
-      if (!isPointerParked) return;
+    const onPointerMove = (event: PointerEvent) => {
+      if (!isPointerParked || (event.movementX === 0 && event.movementY === 0)) return;
       isPointerParked = false;
       const hover = parkedHover;
       parkedHover = null;
-      hover?.enter();
+      if (hover?.button.isConnected) hover.enter();
     };
 
     const onPointerDown = (event: PointerEvent) => {
@@ -470,12 +472,13 @@ export function showContextMenuFallback<T extends string>(
       parentTrigger?: HTMLButtonElement,
     ) => {
       closeMenusFromLevel(level);
+      isPointerParked = true;
 
       const menu = document.createElement("div");
       menu.className =
         "dropdown-glass fixed z-[10000] min-w-32 max-w-sm overflow-hidden rounded-lg bg-clip-padding text-popover-foreground outline-none [-webkit-app-region:no-drag]";
       menu.style.cssText =
-        "position:fixed;z-index:10000;min-width:8rem;max-width:min(24rem, calc(100vw - 0.5rem));overflow:hidden;border-radius:var(--radius-lg);background-clip:padding-box;color:var(--contrast-popover-foreground);outline:none;pointer-events:auto;";
+        "position:fixed;z-index:10000;min-width:8rem;max-width:min(24rem, calc(100vw - 0.5rem));overflow:hidden;border-radius:var(--radius-lg);background-clip:padding-box;color:var(--contrast-popover-foreground);outline:none;pointer-events:auto;-webkit-app-region:no-drag;";
       if (level === 0 && minWidth !== undefined) {
         menu.style.minWidth = `min(${minWidth}px, calc(100vw - 0.5rem))`;
       }
@@ -782,7 +785,7 @@ export function showContextMenuFallback<T extends string>(
       menuStack[level] = menu;
       submenuTriggerStack[level] = parentTrigger;
 
-      requestAnimationFrame(() => {
+      view.requestAnimationFrame(() => {
         if (!parentTrigger) {
           clampMenuPosition(menu, preferredLeft, preferredTop, view);
           return;
@@ -816,9 +819,10 @@ export function showContextMenuFallback<T extends string>(
       : null;
     (firstAction ?? menuStack[0])?.focus({ preventScroll: true });
     ownerDocument.addEventListener("focusin", onFocusIn);
-    view.addEventListener("blur", onWindowBlur);
+    view.addEventListener("blur", onWindowLeave);
+    view.addEventListener("pagehide", onWindowLeave);
 
-    requestAnimationFrame(() => {
+    view.requestAnimationFrame(() => {
       canDismissFromPointer = true;
     });
   });

@@ -41,6 +41,14 @@ const requestJson = (request: HttpClientRequest.HttpClientRequest): unknown => {
 };
 const encodeJsonEffect = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
+// Without a web remote, an fj login's URL scheme is read from gt's accounts for that server.
+const listsGtAccounts = (input: {
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+}) =>
+  input.command === "gt" &&
+  input.args.join(" ") === `auth status --json ${ForgejoCli.GT_ACCOUNT_FIELDS}`;
+
 it.effect("publishes to the signed-in user's account whatever case its owner is typed in", () => {
   const requests: string[] = [];
   const client = HttpClient.make((request) => {
@@ -88,6 +96,7 @@ it.effect("publishes to the signed-in user's account whatever case its owner is 
       TestSourceControlHost.layer({
         process: {
           run: (input) => {
+            if (listsGtAccounts(input)) return Effect.succeed(processOutput("[]"));
             assert.strictEqual(input.command, "fj");
             assert.deepStrictEqual(input.args, ["--host", "https://forgejo.test", "whoami"]);
             return Effect.succeed(processOutput(""));
@@ -980,6 +989,14 @@ it.effect("reads the HTTP status of a request gt fails", () =>
         result.failure.detail,
         "Forgejo repository or pull request was not found.",
       );
+    const denied = yield* cli
+      .api({ cwd: "/repo", repository: "http://forgejo.local:3000/maria/project", path: "user" })
+      .pipe(Effect.result);
+    assert.strictEqual(denied._tag, "Failure");
+    if (denied._tag === "Failure") {
+      assert.strictEqual(denied.failure.reason, "forbidden");
+      assert.include(denied.failure.detail, "required=[read:user]");
+    }
   }).pipe(
     Effect.provideService(
       FileSystem.FileSystem,
@@ -998,7 +1015,13 @@ it.effect("reads the HTTP status of a request gt fails", () =>
         process: {
           run: (input) => {
             if (input.args[0] === "api") {
-              assert.strictEqual(input.stdin, '{"state":"closed"}');
+              if (!input.args.at(-1)?.endsWith("/api/v1/user")) {
+                assert.strictEqual(input.stdin, '{"state":"closed"}');
+                assert.include(
+                  input.args,
+                  "http://forgejo.local:3000/api/v1/repos/maria/project/pulls/42",
+                );
+              }
               assert.deepStrictEqual(input.args.slice(0, 6), [
                 "api",
                 "--include",
@@ -1008,10 +1031,6 @@ it.effect("reads the HTTP status of a request gt fails", () =>
                 "maria",
               ]);
               assert.strictEqual(input.allowNonZeroExit, true);
-              assert.include(
-                input.args,
-                "http://forgejo.local:3000/api/v1/repos/maria/project/pulls/42",
-              );
             }
             return Effect.succeed(
               input.args[0] === "auth"
@@ -1020,11 +1039,19 @@ it.effect("reads the HTTP status of a request gt fails", () =>
                       { host: "http://forgejo.local:3000", user: "maria", active: true },
                     ]),
                   )
-                : processOutput('{"message":"not found"}', {
-                    stderr:
-                      "HTTP/1.1 404 Not Found\n\nError: not found (HTTP 404 PATCH /api/v1/repos/maria/project/pulls/42)\n",
-                    exitCode: ChildProcessSpawner.ExitCode(1),
-                  }),
+                : input.args.at(-1)?.endsWith("/api/v1/user")
+                  ? processOutput(
+                      '{"message":"token does not have at least one of required scope(s), required=[read:user]"}',
+                      {
+                        stderr: "HTTP/1.1 403 Forbidden\n",
+                        exitCode: ChildProcessSpawner.ExitCode(1),
+                      },
+                    )
+                  : processOutput('{"message":"not found"}', {
+                      stderr:
+                        "HTTP/1.1 404 Not Found\n\nError: not found (HTTP 404 PATCH /api/v1/repos/maria/project/pulls/42)\n",
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                    }),
             );
           },
         },
@@ -1465,6 +1492,7 @@ it.effect("prefers fj for HTTP and ported SSH aliases on root servers", () => {
                     ),
               );
             }
+            if (listsGtAccounts(input)) return Effect.succeed(processOutput("[]"));
             assert.strictEqual(input.command, "fj");
             assert.deepStrictEqual(input.args, [
               "--host",
@@ -1541,6 +1569,7 @@ it.effect("handles fj mutation statuses without retrying failures or reading abs
           TestSourceControlHost.layer({
             process: {
               run: (input) => {
+                if (listsGtAccounts(input)) return Effect.succeed(processOutput("[]"));
                 assert.strictEqual(
                   input.command,
                   "fj",
@@ -1737,6 +1766,7 @@ it.effect(
           TestSourceControlHost.layer({
             process: {
               run: (input) => {
+                if (listsGtAccounts(input)) return Effect.succeed(processOutput("[]"));
                 assert.strictEqual(input.command, "fj");
                 return Effect.succeed(processOutput(""));
               },
@@ -1796,6 +1826,299 @@ it.effect(
       assert.strictEqual(timedOut.detail, "Forgejo API request timed out.");
     });
   },
+);
+
+// `fj whoami` reads `GET /user`, which a token without `read:user` cannot.
+it.effect("reads through fj with a token that cannot run whoami", () =>
+  Effect.gen(function* () {
+    const cli = yield* ForgejoCli.make;
+    const result = yield* cli.api({
+      cwd: "/repo",
+      repository: "https://forgejo.local/maria/project",
+      path: "repos/maria/project/pulls/42",
+    });
+    assert.strictEqual(result.stdout, '{"number":42}');
+  }).pipe(
+    Effect.provideService(
+      FileSystem.FileSystem,
+      FileSystem.makeNoop({
+        exists: () => Effect.succeed(true),
+        readFileString: () =>
+          Effect.succeed(
+            encodeJson({
+              hosts: { "forgejo.local": { type: "Application", token: "test-token" } },
+            }),
+          ),
+      }),
+    ),
+    Effect.provideService(
+      HttpClient.HttpClient,
+      HttpClient.make((request) => {
+        assert.strictEqual(request.headers.authorization, "token test-token");
+        return Effect.succeed(HttpClientResponse.fromWeb(request, new Response('{"number":42}')));
+      }),
+    ),
+    Effect.provide(
+      TestSourceControlHost.layer({
+        process: {
+          run: (input) => {
+            if (listsGtAccounts(input)) return Effect.succeed(processOutput("[]"));
+            return Effect.fail(
+              VcsProcessExitError.fromProcessExit(
+                { operation: input.operation, command: input.command, cwd: input.cwd },
+                {
+                  exitCode: 1,
+                  stderr: "Error: 403 Forbidden: required=[read:user]",
+                  stderrTruncated: false,
+                },
+                "command-failed",
+              ),
+            );
+          },
+        },
+      }),
+    ),
+  ),
+);
+
+it.effect("reaches an fj login over the scheme gt's account for that server states", () => {
+  let gtServers = ["http://forgejo.local:3000"];
+  let missingGt = false;
+  const whoami: string[] = [];
+  const recognized = {
+    provider: {
+      kind: SourceControlProviderKind.make("forgejo"),
+      name: "Forgejo",
+      // The base assumed for a recognized hostname, which an SSH remote cannot confirm.
+      baseUrl: "https://forgejo.local",
+    },
+    remoteName: "origin",
+    remoteUrl: "ssh://git@forgejo.local:2222/maria/project.git",
+  };
+  return Effect.gen(function* () {
+    const cli = yield* ForgejoCli.make;
+    const issues = { cwd: "/repo", host: "forgejo.local:3000", repository: "maria/project" };
+    for (const input of [issues, { cwd: "/repo", context: recognized }]) {
+      const repository = yield* cli.resolveRepository(input);
+      assert.deepStrictEqual(repository, {
+        command: "fj",
+        login: "forgejo.local:3000",
+        repository: "maria/project",
+        baseUrl: "http://forgejo.local:3000",
+      });
+    }
+    assert.deepStrictEqual(whoami, ["http://forgejo.local:3000"]);
+
+    // Accounts that disagree state nothing, and neither does a gt that is not installed.
+    for (const servers of [["http://forgejo.local:3000", "https://forgejo.local:3000"], null]) {
+      gtServers = servers ?? [];
+      missingGt = servers === null;
+      assert.strictEqual(
+        (yield* cli.resolveRepository(issues)).baseUrl,
+        "https://forgejo.local:3000",
+      );
+    }
+  }).pipe(
+    Effect.provideService(
+      FileSystem.FileSystem,
+      FileSystem.makeNoop({
+        exists: () => Effect.succeed(true),
+        readFileString: () =>
+          Effect.succeed(
+            encodeJson({
+              hosts: { "forgejo.local:3000": { type: "Application", token: "test-token" } },
+            }),
+          ),
+      }),
+    ),
+    Effect.provideService(
+      HttpClient.HttpClient,
+      HttpClient.make(() => Effect.die("unexpected request")),
+    ),
+    Effect.provide(
+      TestSourceControlHost.layer({
+        process: {
+          run: (input) => {
+            if (input.command === "git") {
+              return Effect.succeed(
+                processOutput("origin\tssh://git@forgejo.local:2222/maria/project.git (fetch)"),
+              );
+            }
+            if (listsGtAccounts(input)) {
+              return missingGt
+                ? Effect.fail(
+                    new VcsProcessSpawnError({
+                      operation: input.operation,
+                      command: input.command,
+                      cwd: input.cwd,
+                      cause: new Error("gt not found"),
+                    }),
+                  )
+                : Effect.succeed(
+                    processOutput(
+                      encodeJson(gtServers.map((host) => ({ host, user: "maria", active: true }))),
+                    ),
+                  );
+            }
+            assert.strictEqual(input.command, "fj");
+            assert.deepStrictEqual(input.args.slice(0, 1).concat(input.args.slice(2)), [
+              "--host",
+              "whoami",
+            ]);
+            whoami.push(input.args[1] ?? "");
+            return Effect.succeed(processOutput(""));
+          },
+        },
+      }),
+    ),
+  );
+});
+
+it.effect("keeps gt's HTTP account for an SSH remote on a recognized hostname", () => {
+  const commands: string[] = [];
+  return Effect.gen(function* () {
+    const cli = yield* ForgejoCli.make;
+    const repository = yield* cli.resolveRepository({
+      cwd: "/repo",
+      context: {
+        provider: {
+          kind: SourceControlProviderKind.make("forgejo"),
+          name: "Forgejo",
+          baseUrl: "https://forgejo.example.org",
+        },
+        remoteName: "origin",
+        remoteUrl: "git@forgejo.example.org:acme/project.git",
+      },
+    });
+    assert.deepStrictEqual(repository, {
+      command: "gt",
+      login: "maria",
+      repository: "acme/project",
+      baseUrl: "http://forgejo.example.org",
+    });
+    assert.deepStrictEqual(commands, ["gt auth status --json host,user,active"]);
+  }).pipe(
+    Effect.provideService(
+      FileSystem.FileSystem,
+      FileSystem.makeNoop({ exists: () => Effect.succeed(false) }),
+    ),
+    Effect.provideService(
+      HttpClient.HttpClient,
+      HttpClient.make(() => Effect.die("unexpected request")),
+    ),
+    Effect.provide(
+      TestSourceControlHost.layer({
+        process: {
+          run: (input) => {
+            commands.push([input.command, ...input.args].join(" "));
+            assert.isTrue(listsGtAccounts(input));
+            return Effect.succeed(
+              processOutput(
+                encodeJson([{ host: "http://forgejo.example.org", user: "maria", active: true }]),
+              ),
+            );
+          },
+        },
+      }),
+    ),
+  );
+});
+
+const fjLogin = (host: string) => ({
+  name: host,
+  url: `https://${host}`,
+  user: "",
+  default: "false",
+});
+
+it.effect.each([
+  { hosts: ["codeberg.org", "forgejo.work"], status: "authenticated", host: "forgejo.work" },
+  { hosts: ["codeberg.org", "forgejo.local:3000"], status: "unknown", host: "forgejo.local:3000" },
+] as const)("tries the next fj login when the first one is rejected ($status)", (expected) =>
+  Effect.gen(function* () {
+    const spec = yield* ForgejoSourceControlProvider.makeDiscovery;
+    assert.strictEqual(spec.type, "managed-cli");
+    if (spec.type !== "managed-cli") return;
+    const result = yield* spec.probe("/repo");
+    assert.strictEqual(result.executable, "fj");
+    assert.strictEqual(result.auth.status, expected.status);
+    assert.deepStrictEqual(result.auth.host, Option.some(expected.host));
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.mock(ForgejoCli.ForgejoCli)({
+          listLogins: () => Effect.succeed(expected.hosts.map(fjLogin)),
+          getAccount: () => Effect.succeed("maria"),
+        }),
+        TestSourceControlHost.layer({
+          process: {
+            run: (input) => {
+              // Settings has no project in scope, so there is no origin remote.
+              if (input.command === "git")
+                return Effect.succeed(
+                  processOutput("", { exitCode: ChildProcessSpawner.ExitCode(2) }),
+                );
+              if (input.args[0] === "version") return Effect.succeed(processOutput("fj v0.7.0"));
+              const host = input.args[input.args.indexOf("--host") + 1] ?? "";
+              if (host === "https://forgejo.work")
+                return Effect.succeed(processOutput("currently signed into maria@forgejo.work"));
+              return Effect.succeed(
+                processOutput("", {
+                  exitCode: ChildProcessSpawner.ExitCode(1),
+                  stderr:
+                    host === "https://codeberg.org"
+                      ? "Error: unauthorized: access token does not exist"
+                      : `Error: error sending request for url (${host}/api/v1/user?)`,
+                }),
+              );
+            },
+          },
+        }),
+      ),
+    ),
+    Effect.provideService(HostProcess.HomeDirectory, "/home/maria"),
+    Effect.provideService(SpawnExecutableResolution, onPath),
+  ),
+);
+
+it.effect("does not fall through to another fj login when a remote matches one", () =>
+  Effect.gen(function* () {
+    const spec = yield* ForgejoSourceControlProvider.makeDiscovery;
+    assert.strictEqual(spec.type, "managed-cli");
+    if (spec.type !== "managed-cli") return;
+    const result = yield* spec.probe("/repo");
+    assert.strictEqual(result.executable, "fj");
+    assert.strictEqual(result.auth.status, "unauthenticated");
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.mock(ForgejoCli.ForgejoCli)({
+          listLogins: () => Effect.succeed([fjLogin("codeberg.org"), fjLogin("forgejo.work")]),
+          getAccount: () => Effect.succeed("maria"),
+        }),
+        TestSourceControlHost.layer({
+          process: {
+            run: (input) => {
+              if (input.command === "git")
+                return Effect.succeed(processOutput("git@codeberg.org:maria/project.git\n"));
+              if (input.args[0] === "version") return Effect.succeed(processOutput("fj v0.7.0"));
+              const host = input.args[input.args.indexOf("--host") + 1] ?? "";
+              if (host === "https://forgejo.work")
+                return Effect.succeed(processOutput("currently signed into maria@forgejo.work"));
+              return Effect.succeed(
+                processOutput("", {
+                  exitCode: ChildProcessSpawner.ExitCode(1),
+                  stderr: "Error: unauthorized: access token does not exist",
+                }),
+              );
+            },
+          },
+        }),
+      ),
+    ),
+    Effect.provideService(HostProcess.HomeDirectory, "/home/maria"),
+    Effect.provideService(SpawnExecutableResolution, onPath),
+  ),
 );
 
 it("matches an SSH remote to a gt login whose ssh_host names the default port", () => {

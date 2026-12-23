@@ -124,4 +124,29 @@ describe("mapRemoteEnvironmentError / mapRemoteDpopEnvironmentError", () => {
       failureCause: "dpop_proof_rejected",
     });
   });
+
+  it("maps direct DPoP key mismatch to a re-pair refusal while keeping relay generic", () => {
+    const mismatch = new EnvironmentAuthInvalidError({
+      code: "auth_invalid",
+      reason: "invalid_credential",
+      dpopFailureReason: "key_mismatch",
+      traceId: "trace-key-mismatch",
+    });
+
+    const direct = mapRemoteDpopEnvironmentError(mismatch, "direct");
+    expect(direct).toMatchObject({
+      _tag: "ConnectionBlockedError",
+      reason: "authentication",
+      hop: "server",
+      via: "direct",
+    });
+    expect(isHostCredentialRefusal(direct)).toBe(true);
+    expect(direct.detail).toContain("Pair it again");
+
+    expect(mapRemoteDpopEnvironmentError(mismatch, "relay")).toMatchObject({
+      _tag: "ConnectionBlockedError",
+      reason: "authentication",
+      failureCause: "dpop_proof_rejected",
+    });
+  });
 });

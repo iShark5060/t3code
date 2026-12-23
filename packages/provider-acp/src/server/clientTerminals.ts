@@ -398,14 +398,13 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
 
   const killAndAwait: AcpClientTerminals["killAndAwait"] = (terminalIds) =>
     Effect.forEach(
-      terminalIds,
+      Array.from(terminalIds),
       (terminalId) => {
         const terminal = terminals.get(terminalId);
-        return terminal === undefined
-          ? Effect.void
-          : terminal.kill.pipe(Effect.andThen(Deferred.await(terminal.exit)), Effect.ignore);
+        if (terminal === undefined || terminal.released) return Effect.void;
+        return terminal.kill.pipe(Effect.andThen(Deferred.await(terminal.exit)));
       },
-      { discard: true },
+      { concurrency: "unbounded", discard: true },
     );
 
   const release: AcpClientTerminals["release"] = (request) =>

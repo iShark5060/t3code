@@ -13,6 +13,7 @@ import { ChildProcessSpawner } from "effect/process";
 import {
   GitCommandError,
   SourceControlProviderError,
+  type SourceControlCloneProtocol,
   type SourceControlCloneRepositoryInput,
 } from "@t3tools/contracts";
 
@@ -267,7 +268,8 @@ function rejectingSsh(urls: Array<string>) {
       Effect.gen(function* () {
         const url = input.args.at(-2)!;
         urls.push(url);
-        if (url.startsWith("https://")) return processOutput();
+        const overHttp = /^https?:\/\//.test(url);
+        if (overHttp) return processOutput();
         yield* (
           input.progress?.onStderrLine?.("git@github.com: Permission denied (publickey).") ??
           Effect.void
@@ -286,6 +288,7 @@ function rejectingSsh(urls: Array<string>) {
 const cloneInTemporaryDirectory = (
   git: Partial<GitVcsDriver.GitVcsDriver["Service"]>,
   input: Omit<SourceControlCloneRepositoryInput, "destinationPath">,
+  provider?: SourceControlProvider.SourceControlProvider["Service"],
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -299,8 +302,85 @@ const cloneInTemporaryDirectory = (
         ...input,
         destinationPath: path.join(parent, "t3code"),
       });
-    }).pipe(Effect.provide(layer({ git }).pipe(Layer.orDie)));
+    }).pipe(Effect.provide(layer({ git, ...(provider ? { provider } : {}) }).pipe(Layer.orDie)));
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+const GITLAB = SourceControlProviderKind.make("gitlab");
+const GITLAB_SSH_URL = "git@gitlab.internal:group/project.git";
+const GITLAB_GUESSED_URL = "https://gitlab.internal/group/project.git";
+const GITLAB_HTTP_URL = "http://gitlab.internal:9999/group/project.git";
+
+function gitLabForge(known: boolean | "elsewhere", lookups: Array<string>) {
+  return makeProvider({
+    kind: GITLAB,
+    getRepositoryCloneUrls: (input) => {
+      lookups.push(input.repository);
+      return known
+        ? Effect.succeed({
+            nameWithOwner: "group/project",
+            url: known === true ? GITLAB_HTTP_URL : "https://gitlab.com/group/project.git",
+            sshUrl:
+              known === true
+                ? "ssh://git@gitlab.internal:2222/group/project.git"
+                : "git@gitlab.com:group/project.git",
+          })
+        : Effect.fail(
+            new SourceControlProviderError({
+              provider: GITLAB,
+              operation: "getRepositoryCloneUrls",
+              cwd: input.cwd,
+              detail: "glab is not signed in.",
+            }),
+          );
+    },
+  });
+}
+
+it.effect.each([
+  ["HTTPS from this host's forge", "https", true, GITLAB_HTTP_URL],
+  ["HTTPS as given without a forge login", "https", false, GITLAB_GUESSED_URL],
+  [
+    "HTTPS as given when the forge answers for another host",
+    "https",
+    "elsewhere",
+    GITLAB_GUESSED_URL,
+  ],
+  ["refused SSH from this host's forge", undefined, true, GITLAB_HTTP_URL],
+  ["refused SSH by rewriting without a forge login", undefined, false, GITLAB_GUESSED_URL],
+] as const)("clones another machine's remote over %s", ([, protocol, known, clonedFrom]) =>
+  Effect.gen(function* () {
+    const urls: Array<string> = [];
+    const lookups: Array<string> = [];
+    const result = yield* cloneInTemporaryDirectory(
+      rejectingSsh(urls),
+      protocol === "https"
+        ? { provider: GITLAB, remoteUrl: GITLAB_GUESSED_URL, protocol }
+        : { provider: GITLAB, remoteUrl: GITLAB_SSH_URL },
+      gitLabForge(known, lookups),
+    );
+
+    assert.deepStrictEqual(
+      urls,
+      protocol === "https" ? [clonedFrom] : [GITLAB_SSH_URL, clonedFrom],
+    );
+    assert.strictEqual(result.remoteUrl, clonedFrom);
+    assert.deepStrictEqual(lookups, [GITLAB_GUESSED_URL]);
+    assert.strictEqual(result.repository, null);
+  }),
+);
+
+it.effect("does not ask the forge about a clone that SSH accepts", () =>
+  Effect.gen(function* () {
+    const lookups: Array<string> = [];
+    yield* cloneInTemporaryDirectory(
+      {},
+      { provider: GITLAB, remoteUrl: GITLAB_SSH_URL },
+      gitLabForge(true, lookups),
+    );
+
+    assert.deepStrictEqual(lookups, []);
+  }),
+);
 
 it.effect("retries a clone over HTTPS when the SSH login is refused", () =>
   Effect.gen(function* () {
@@ -661,50 +741,115 @@ it.effect("switches an auto-selected remote to HTTPS when the SSH push is refuse
   );
 });
 
-it.effect("a retried publish pushes over the protocol the retry chose", () => {
-  let remoteUrl = CLONE_URLS.sshUrl;
-  const pushedUrls: Array<string> = [];
-  return Effect.gen(function* () {
-    const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
-    yield* service.publishRepository({
-      cwd: "/workspace",
-      provider: SourceControlProviderKind.make("github"),
-      repository: "octocat/t3code",
-      visibility: "private",
-      protocol: "https",
-    });
-    assert.deepStrictEqual(pushedUrls, [CLONE_URLS.url]);
-    assert.strictEqual(remoteUrl, CLONE_URLS.url);
-  }).pipe(
-    Effect.provide(
-      layer({
-        git: {
-          ensureRemote: () => Effect.succeed("origin"),
-          execute: (input) =>
-            Effect.sync(() => {
-              if (input.args[0] === "remote" && input.args[1] === "get-url") {
-                return { ...processOutput(), stdout: `${remoteUrl}\n` };
-              }
-              if (input.args[0] === "remote" && input.args[1] === "set-url") {
-                remoteUrl = input.args.at(-1)!;
-              }
-              return processOutput();
-            }),
-          pushCurrentBranch: () =>
-            Effect.sync(() => {
-              pushedUrls.push(remoteUrl);
-              return {
+// regression: #37540 retrying Publish after a failed first push failed on "name already exists"
+function retriedPublishLayer(pushedUrls: Array<string>) {
+  let created = false;
+  let remoteUrl: string | null = null;
+  return layer({
+    provider: makeProvider({
+      createRepository: (input) => {
+        if (!created) {
+          created = true;
+          return Effect.succeed(CLONE_URLS);
+        }
+        return Effect.fail(
+          new SourceControlProviderError({
+            provider: SourceControlProviderKind.make("github"),
+            operation: "createRepository",
+            cwd: input.cwd,
+            repository: input.repository,
+            detail:
+              "GitHub API request failed (422): Repository creation failed.; name already exists on this account",
+          }),
+        );
+      },
+    }),
+    git: {
+      ensureRemote: (input) =>
+        Effect.sync(() => {
+          remoteUrl ??= input.url;
+          return "origin";
+        }),
+      execute: (input) =>
+        Effect.sync(() => {
+          if (input.args[0] !== "remote") return processOutput();
+          if (input.args[1] === "set-url") remoteUrl = input.args.at(-1)!;
+          return { ...processOutput(), stdout: `${remoteUrl}\n` };
+        }),
+      pushCurrentBranch: (cwd) =>
+        Effect.suspend(() => {
+          pushedUrls.push(remoteUrl!);
+          return pushedUrls.length === 1
+            ? Effect.fail(
+                new GitCommandError({
+                  operation: "pushCurrentBranch",
+                  command: "git push",
+                  cwd,
+                  detail: "push failed",
+                }),
+              )
+            : Effect.succeed({
                 status: "pushed" as const,
                 branch: "main",
                 upstreamBranch: "origin/main",
                 setUpstream: true,
-              };
-            }),
-        },
-      }),
-    ),
-  );
+              });
+        }),
+    },
+  });
+}
+
+const publishAs = (
+  visibility: "private" | "public",
+  protocol: SourceControlCloneProtocol = "auto",
+) =>
+  Effect.gen(function* () {
+    const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+    return yield* service.publishRepository({
+      cwd: "/workspace",
+      provider: SourceControlProviderKind.make("github"),
+      repository: "octocat/t3code",
+      visibility,
+      remoteName: "origin",
+      protocol,
+    });
+  });
+
+it.effect("finishes a retried publish when the repository already exists as the remote", () => {
+  const pushedUrls: Array<string> = [];
+  return Effect.gen(function* () {
+    yield* Effect.flip(publishAs("private"));
+    const result = yield* publishAs("private");
+
+    assert.strictEqual(result.status, "pushed");
+    assert.strictEqual(result.remoteName, "origin");
+    assert.strictEqual(pushedUrls.length, 2);
+  }).pipe(Effect.provide(retriedPublishLayer(pushedUrls)));
 });
+
+it.effect("a retried publish pushes over the protocol the retry chose", () => {
+  const pushedUrls: Array<string> = [];
+  return Effect.gen(function* () {
+    yield* Effect.flip(publishAs("private", "ssh"));
+    yield* publishAs("private", "https");
+
+    assert.deepStrictEqual(pushedUrls, [CLONE_URLS.sshUrl, CLONE_URLS.url]);
+  }).pipe(Effect.provide(retriedPublishLayer(pushedUrls)));
+});
+
+it.effect(
+  "does not resume a retried publish into a repository created with another visibility",
+  () => {
+    const pushedUrls: Array<string> = [];
+    return Effect.gen(function* () {
+      yield* Effect.flip(publishAs("public"));
+      const error = yield* Effect.flip(publishAs("private"));
+
+      assert.strictEqual(error.operation, "publishRepository");
+      assert.strictEqual(pushedUrls.length, 1);
+    }).pipe(Effect.provide(retriedPublishLayer(pushedUrls)));
+  },
+);
 
 it.effect("publish succeeds with status remote_added when the local repo has no commits", () => {
   let pushCalls = 0;

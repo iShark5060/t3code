@@ -29,23 +29,35 @@ const POLISH_PAUSE = new RegExp(
   "giu",
 );
 
-function removePolishHesitations(text: string) {
+function removePolishHesitations(text: string, cuePattern: string | undefined) {
+  const pattern = new RegExp(
+    cuePattern
+      ? `(?<!${WORD_CHARACTER})(${cuePattern})(?!${WORD_CHARACTER})|${POLISH_PAUSE.source}`
+      : POLISH_PAUSE.source,
+    "giu",
+  );
   const ending = /[^\S\r\n]*([.?!…;:]+|$)/uy;
   let result = "";
   let cursor = 0;
-  let next = POLISH_PAUSE.exec(text);
+  let cueEnd = 0;
+  let next = pattern.exec(text);
   while (next) {
     const match = next;
-    next = POLISH_PAUSE.exec(text);
+    next = pattern.exec(text);
     result += text.slice(cursor, match.index);
     cursor = match.index + match[0].length;
+    if (cuePattern && match[1]) {
+      result += match[1];
+      cueEnd = result.length;
+      continue;
+    }
     ending.lastIndex = cursor;
     const suffix = ending.exec(text);
     if (!suffix || (next && next.index < ending.lastIndex)) continue;
 
     let end = result.length;
-    while (end > 0 && /[^\S\r\n]/u.test(result.charAt(end - 1))) end--;
-    if (end > 0 && result[end - 1] === ",") end--;
+    while (end > cueEnd && /[^\S\r\n]/u.test(result.charAt(end - 1))) end--;
+    if (end > cueEnd && result[end - 1] === ",") end--;
     result = result.slice(0, end);
     const punctuation = suffix[1]!;
     const afterAbbreviation = /[\p{L}\p{N}]\.$/u.test(result) && /^[?!…;:]/u.test(punctuation);
@@ -117,7 +129,8 @@ export function removeSpeechFillerWords(
     }
   }
   withoutFillers += before + text.slice(cursor);
-  const filtered = baseLanguage === "pl" ? removePolishHesitations(withoutFillers) : withoutFillers;
+  const filtered =
+    baseLanguage === "pl" ? removePolishHesitations(withoutFillers, cuePattern) : withoutFillers;
   return filtered
     .replace(/[^\S\r\n]{2,}/g, " ")
     .replace(/[^\S\r\n]*([\r\n])[^\S\r\n]*/g, "$1")

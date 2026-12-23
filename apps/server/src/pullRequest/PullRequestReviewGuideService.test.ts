@@ -28,6 +28,7 @@ import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as PullRequestReviewGuides from "../persistence/PullRequestReviewGuides.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -185,6 +186,8 @@ const makeService = (input: {
   readonly stored: Deferred.Deferred<void>;
   readonly identity?: RepositoryIdentity;
   readonly locator?: RepositoryIdentity["locator"];
+  readonly trackedFolders?: ReadonlyArray<{ readonly path: string; readonly name: string }>;
+  readonly folderIdentities?: ReadonlyMap<string, RepositoryIdentity>;
   readonly worktreesDirectory?: string;
   readonly gitDriver?: GitVcsDriver.GitVcsDriver["Service"];
 }) =>
@@ -201,10 +204,12 @@ const makeService = (input: {
             ...(input.identity ?? ACME_APP),
             locator: input.locator ?? { ...ACME_APP.locator, remoteUrl: input.remote },
           },
+          trackedFolders: input.trackedFolders ?? [],
           createdAt: "2026-07-01T00:00:00.000Z",
           updatedAt: "2026-07-01T00:00:00.000Z",
         },
       ],
+      resolveRepositoryIdentity: (cwd) => Effect.succeed(input.folderIdentities?.get(cwd) ?? null),
       providers: [
         fakePullRequestProvider(SourceControlProviderKind.make("github"), {
           getChangeRequest: () => Effect.succeed(changeRequestDetail(input.headSha)),
@@ -242,6 +247,11 @@ const makeService = (input: {
       ),
       Layer.provide(prHarness.layer),
       Layer.provide(Layer.succeed(ProjectService.ProjectService, prHarness.projectService)),
+      Layer.provide(
+        Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
+          resolve: (cwd) => Effect.succeed(input.folderIdentities?.get(cwd) ?? null),
+        }),
+      ),
       Layer.provide(ProviderRegistry.layerEmpty),
       Layer.provide(Layer.succeed(TextGeneration.TextGeneration, textGeneration)),
       Layer.provide(
@@ -492,6 +502,44 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
           origin: { canonicalKey: "github.com/acme/app", remoteUrl: repositories.remote },
         },
         locator: { source: "git-remote", remoteName: "upstream", remoteUrl: parent },
+        generate: () => Effect.succeed({ stops: [] }),
+      });
+      const runs = yield* watchRuns;
+      yield* runs.generate(service, reference);
+      const result = yield* runs.settled(service, reference);
+      assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
+      assert.strictEqual(result.guide?.headSha, repositories.headSha);
+    }),
+  );
+
+  it.effect("writes a guide for a pull request in one of the project's tracked repositories", () =>
+    Effect.gen(function* () {
+      const repositories = yield* makeRepositories;
+      // The project root is a checkout of another repository, which has none of the PR's commits.
+      const projectRoot = `${repositories.root}/project-root`;
+      yield* git(repositories.root, ["init", "--quiet", "--initial-branch=main", projectRoot]);
+      const stored = yield* Deferred.make<void>();
+      const service = yield* makeService({
+        ...repositories,
+        workspace: projectRoot,
+        stored,
+        identity: {
+          ...ACME_APP,
+          canonicalKey: "github.com/acme/other",
+          displayName: "acme/other",
+          name: "other",
+        },
+        trackedFolders: [{ path: repositories.workspace, name: "app" }],
+        folderIdentities: new Map<string, RepositoryIdentity>([
+          [
+            repositories.workspace,
+            {
+              ...ACME_APP,
+              provider: SourceControlProviderKind.make("github"),
+              locator: { ...ACME_APP.locator, remoteUrl: repositories.remote },
+            },
+          ],
+        ]),
         generate: () => Effect.succeed({ stops: [] }),
       });
       const runs = yield* watchRuns;

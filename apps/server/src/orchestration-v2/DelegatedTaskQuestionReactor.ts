@@ -192,6 +192,14 @@ const make = Effect.gen(function* () {
       if (event.type !== "runtime-request.updated" || !notifiesParent(event.payload.kind)) {
         return;
       }
+      // Only a live approval can still be approved, so only it is worth a notice.
+      if (
+        isApprovalKind(event.payload.kind) &&
+        event.payload.status === "pending" &&
+        event.payload.responseCapability.type !== "live"
+      ) {
+        return;
+      }
       const child = yield* projections.getThread(event.threadId);
       const parentThreadId = child.lineage.parentThreadId;
       if (parentThreadId === null) return;

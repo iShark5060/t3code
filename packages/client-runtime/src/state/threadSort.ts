@@ -366,6 +366,8 @@ function groupMemberKeys<T extends GroupedOrderRow>(
   ownKey: (thread: T, formedAt?: number) => string | null,
   firstKey: (thread: T, formedAt: number) => string | null = ownKey,
   ownKeyAt: (thread: T) => number = () => -Infinity,
+  /** Keys of the listed threads outside any group. */
+  others: readonly string[] = [],
 ): Map<T, string | null> {
   const keys = new Map<T, string | null>();
   if (!threads.some((thread) => thread.group)) return keys;
@@ -387,7 +389,16 @@ function groupMemberKeys<T extends GroupedOrderRow>(
   }
   const listed = new Set(threads);
   const createdAtMs = new Map<T, number>();
-  for (const members of groups.values()) {
+  const placed: Array<{
+    readonly groupId: string;
+    readonly members: T[];
+    readonly first: T;
+    readonly own: Array<{ readonly thread: T; readonly key: string; readonly at: number }>;
+    readonly memberOwnKeys: Array<string | null>;
+    readonly firstHasOwn: boolean;
+    readonly firstPlace: string | null;
+  }> = [];
+  for (const [groupId, members] of groups) {
     let hasListed = false;
     for (const member of members) {
       if (listed.has(member)) {
@@ -423,6 +434,24 @@ function groupMemberKeys<T extends GroupedOrderRow>(
       }
     }
     const firstPlace = firstHasOwn ? memberOwnKeys[0]! : firstKey(first, formedAt);
+    placed.push({ groupId, members, first, own, memberOwnKeys, firstHasOwn, firstPlace });
+  }
+  // Every place outside a group, so a member listed after `base` cannot pass a key that starts
+  // with `base` (a drop's midpoint can be a prefix of a neighbor's key).
+  const outside = [
+    ...others.map((key) => ({ key, groupId: null })),
+    ...placed.flatMap(({ groupId, own, firstPlace }) =>
+      [firstPlace, ...own.map((row) => row.key)].flatMap((key) =>
+        key === null ? [] : [{ key, groupId }],
+      ),
+    ),
+  ].sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
+  const keyAfter = (base: string, groupId: string) => {
+    const next = `${base}n`;
+    const bound = outside.find((row) => row.key > base && row.groupId !== groupId)?.key;
+    return bound === undefined || next < bound ? next : (pinOrderKeyBetween(base, bound) ?? next);
+  };
+  for (const { groupId, members, own, memberOwnKeys, firstHasOwn, firstPlace } of placed) {
     let floor = firstPlace;
     if (firstHasOwn && floor !== null) {
       for (const row of own) {
@@ -442,7 +471,7 @@ function groupMemberKeys<T extends GroupedOrderRow>(
           }
         }
         // "n" sorts the key just after `base`, with room on both sides for a later drop.
-        key = floor = base === null ? null : `${base}n`;
+        key = floor = base === null ? null : keyAfter(base, groupId);
       }
       if (listed.has(thread)) keys.set(thread, key);
     }
@@ -540,6 +569,7 @@ export function activeSortKeys<T extends ActiveOrderRow>(
       arranged(thread, formedAt) ?? activeOrderKeyAt(placedAt(thread, formedAt)),
     // A key saved without a time came from before stamps; treat it as older than every member.
     (thread) => toSortableTimestamp(thread.activeOrderAt ?? undefined) ?? -Infinity,
+    threads.flatMap((thread) => (thread.group ? [] : [order.key(thread)])),
   );
   const result = new Map<T, string>();
   for (const thread of threads) {

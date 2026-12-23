@@ -301,6 +301,9 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
       instanceId: ProviderInstanceId,
       model: Schema.String,
       options: Schema.optional(Schema.Array(ProviderOptionSelection)),
+    }).annotate({
+      description:
+        "The child thread's current selection, when it differs from the run's above. Its next turn uses it.",
     }),
   ),
   summary: Schema.NullOr(Schema.String),

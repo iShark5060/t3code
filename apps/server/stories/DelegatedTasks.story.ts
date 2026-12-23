@@ -551,4 +551,37 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
       );
     },
   );
+
+  it.effect("names the followed task in a follow-up completion wake", () => {
+    const parent = Thread.ref("followup-named-parent");
+    const child = Thread.ref("followup-named-child");
+    let originalTaskId = "";
+    const followupStory = Story.make({ name: "delegated-followup-named" });
+    return followupStory(
+      Story.runningTurn(parent, "delegate a check"),
+      Story.when(Thread.delegate(parent, "run check", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /run check/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.emit(Provider.assistantMessage(child, "FIRST_RESULT")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.projection(parent, (p) => {
+        originalTaskId = p.subagents[0]!.id;
+      }),
+      Story.turnStarts(parent, /FIRST_RESULT/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.when(Thread.send(child, "check again")),
+      Story.turnStarts(child, "check again"),
+      Story.emit(Provider.assistantMessage(child, "SECOND_RESULT")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent, /SECOND_RESULT/),
+      Story.projection(parent, (p) => {
+        const wakeText = p.messages.at(-1)?.text ?? "";
+        assert.include(wakeText, "SECOND_RESULT");
+        assert.include(
+          wakeText,
+          `, a follow-up of task ${originalTaskId} after the child ran again`,
+        );
+      }),
+    );
+  });
 });

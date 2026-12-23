@@ -191,6 +191,28 @@ const seedLiveThread = (name: string, delegatedFrom?: OrchestrationV2DelegatedFr
     return { threadId, runId, rootNodeId };
   });
 
+const completeSeededRun = (threadId: ThreadId, runId: RunId) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const run = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+      (candidate) => candidate.id === runId,
+    )!;
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make(`event:complete:${runId}`),
+          type: "run.updated",
+          threadId,
+          runId,
+          occurredAt: now,
+          payload: { ...run, status: "completed", completedAt: now },
+        },
+      ],
+    });
+  });
+
 const remoteChild = {
   environmentId: EnvironmentId.make("environment:box"),
   threadId: ThreadId.make("thread:on-the-box"),
@@ -231,7 +253,8 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
       const index = yield* (yield* ProjectionStore.ProjectionStoreV2).listActiveShellIndex();
       assert.isTrue(index.find((entry) => entry.id === parent.threadId)?.hasRemoteTasks);
       assert.isFalse(index.find((entry) => entry.id === other.threadId)?.hasRemoteTasks);
-      // Nothing here can cancel the task there, so it must not block archiving.
+      // Nothing here can cancel the task there, so it must not block archiving once the parent turn ends.
+      yield* completeSeededRun(parent.threadId, parent.runId);
       yield* orchestrator.dispatch({
         type: "thread.archive",
         commandId: CommandId.make("command:archive:records"),
@@ -310,6 +333,7 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
       assert.equal(offered[0]?.threadId, parent.threadId);
 
       // The task has finished, but the parent has not acknowledged its result yet.
+      yield* completeSeededRun(parent.threadId, parent.runId);
       yield* orchestrator.dispatch({
         type: "thread.archive",
         commandId: CommandId.make("command:archive:completes"),

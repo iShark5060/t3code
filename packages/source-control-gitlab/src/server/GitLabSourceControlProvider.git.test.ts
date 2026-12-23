@@ -12,6 +12,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
+import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 
 import * as GitLabCli from "./GitLabCli.ts";
@@ -68,6 +69,7 @@ it.effect("names a fork merge request's source project from real glab list outpu
             ),
             Layer.provide(FileSystem.layerNoop({})),
           ),
+          SourceControlRateLimit.layer,
           NodeServices.layer,
         ),
       ),
@@ -141,6 +143,7 @@ it.effect("reports that a fork as origin does not receive the merge requests gla
             ),
             Layer.provide(FileSystem.layerNoop({})),
           ),
+          SourceControlRateLimit.layer,
           NodeServices.layer,
         ),
       ),
@@ -196,7 +199,13 @@ const withRepository = <A, E>(
     yield* git("add", "README.md");
     yield* git("commit", "-m", "Initial commit");
     const provider = yield* GitLabSourceControlProvider.make.pipe(
-      Effect.provide(Layer.mergeAll(Layer.mock(GitLabCli.GitLabCli)({}), NodeServices.layer)),
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.mock(GitLabCli.GitLabCli)({}),
+          SourceControlRateLimit.layer,
+          NodeServices.layer,
+        ),
+      ),
     );
     return yield* test({
       git,

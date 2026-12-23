@@ -6,7 +6,11 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import { ChildProcessSpawner } from "effect/process";
 
-import { VcsProcessExitError } from "@t3tools/contracts";
+import {
+  VcsProcessExitError,
+  VcsProcessOutputLimitError,
+  VcsProcessTimeoutError,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
@@ -463,4 +467,94 @@ layer("GitLabCli.layer", (it) => {
         assert.deepStrictEqual(environments, [withheld]);
       }),
   );
+
+  it.effect("does not label a failed merge request list as a missing merge request", () =>
+    Effect.gen(function* () {
+      mockedRun.mockImplementationOnce((input) =>
+        Effect.fail(
+          new VcsProcessExitError({
+            operation: "GitLabCli.execute",
+            command: "glab",
+            cwd: "/repo",
+            exitCode: 1,
+            detail: input.notFoundDetail ?? "VCS resource not found.",
+            failureKind: "not-found",
+          }),
+        ),
+      );
+
+      const glab = yield* GitLabCli.GitLabCli;
+      const error = yield* glab
+        .listMergeRequests({ cwd: "/repo", headSelector: "feature", state: "open" })
+        .pipe(Effect.flip);
+
+      expect(mockedRun.mock.calls[0]?.[0].notFoundDetail).not.toBe("Merge request not found.");
+      expect(error.detail).toMatch(/^GitLab returned 404 Not Found\./);
+    }),
+  );
+
+  it.effect("names timeouts and output limits in command error details", () =>
+    Effect.gen(function* () {
+      const glab = yield* GitLabCli.GitLabCli;
+      mockedRun.mockImplementationOnce(() =>
+        Effect.fail(
+          new VcsProcessTimeoutError({
+            operation: "GitLabCli.execute",
+            command: "glab",
+            cwd: "/repo",
+            timeoutMs: 30_000,
+          }),
+        ),
+      );
+      const timedOut = yield* glab
+        .listMergeRequests({ cwd: "/repo", headSelector: "feature", state: "open" })
+        .pipe(Effect.flip);
+      expect(timedOut.detail).toBe("GitLab CLI timed out after 30000ms.");
+
+      mockedRun.mockImplementationOnce(() =>
+        Effect.fail(
+          new VcsProcessOutputLimitError({
+            operation: "GitLabCli.execute",
+            command: "glab",
+            cwd: "/repo",
+            stream: "stdout",
+            maxBytes: 8_000_000,
+            observedBytes: 8_000_001,
+          }),
+        ),
+      );
+      const limited = yield* glab
+        .listMergeRequests({ cwd: "/repo", headSelector: "feature", state: "open" })
+        .pipe(Effect.flip);
+      expect(limited.detail).toBe("GitLab CLI stdout exceeded 8000000 bytes.");
+    }),
+  );
 });
+
+// glab reads its keyring through godbus like gh, so with no session bus to find it autolaunches
+// a `dbus-daemon` pair that outlives it.
+it.effect("turns the D-Bus session bus off for glab when godbus would autolaunch one", () =>
+  Effect.gen(function* () {
+    const envs: Array<NodeJS.ProcessEnv | undefined> = [];
+    const run: SourceControlHost.SourceControlHost["Service"]["process"]["run"] = (spawn) =>
+      Effect.sync(() => {
+        envs.push(spawn.env);
+        return processOutput("");
+      });
+    yield* Effect.gen(function* () {
+      const glab = yield* GitLabCli.GitLabCli;
+      yield* glab.execute({ cwd: "/repo", args: ["auth", "status", "--all"] });
+    }).pipe(
+      Effect.provide(
+        GitLabCli.layer.pipe(
+          Layer.provide(TestSourceControlHost.layer({ process: { run } })),
+          Layer.provide(FileSystem.layerNoop({ exists: () => Effect.succeed(false) })),
+        ),
+      ),
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(HostProcess.UserId, 1000),
+      Effect.provideService(HostProcess.Environment, {}),
+    );
+    expect(envs.at(-1)?.DBUS_SESSION_BUS_ADDRESS).toBe("disabled:");
+  }),
+);

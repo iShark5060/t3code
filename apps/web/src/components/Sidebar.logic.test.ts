@@ -5,6 +5,7 @@ import {
   sortInboxThreadsByReturn,
 } from "@t3tools/client-runtime/state/thread-inbox";
 import * as DateTime from "effect/DateTime";
+import { mSource } from "gt-react";
 import { describe, expect, it } from "vite-plus/test";
 import { AsyncResult } from "effect/reactivity";
 import {
@@ -203,7 +204,7 @@ describe("resolveThreadStatusPill", () => {
       thread: { ...idle, pendingBackgroundTasks: [command] },
     });
     expect(pill?.pulse).toBe(false);
-    expect(pill?.label).toBe("Background");
+    expect(mSource(pill!.label)).toBe("Background");
     expect(
       resolveThreadStatusPill({
         thread: {

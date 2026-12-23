@@ -861,4 +861,91 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       );
     }),
   );
+
+  it.effect.each([
+    { host: "a batched", batchesReads: true, sweepLookups: [2, 3, 4, 5, 6] },
+    // Each unbatched lookup is a CLI process (`az` on Azure DevOps).
+    { host: "an unbatched", batchesReads: false, sweepLookups: [1, 1, 1, 1, 2] },
+  ])(
+    "a saved merged branch PR on $host host rereads no git state on each sweep",
+    ({ batchesReads, sweepLookups }) =>
+      Effect.gen(function* () {
+        const savedReference = {
+          projectId: ProjectId.make("project-1"),
+          repository: "acme/project",
+          number: 42,
+          url: "https://github.com/acme/project/pull/42",
+        };
+        const thread = makeThread("merged-branch-thread", {
+          branch: "feature/merged",
+          branchPullRequest: savedReference,
+        });
+        const project = defaultProject({ id: thread.projectId });
+        const activation = yield* Deferred.make<void>();
+        const sweeps = yield* Queue.unbounded<void>();
+        const commands: Array<OrchestrationV2ServerCommand> = [];
+        const lookups: Array<Parameters<GitManager.GitManager["Service"]["branchPullRequest"]>[1]> =
+          [];
+        const dependencies = makeHarnessLayer({
+          projects: [project],
+          threads: [thread],
+          onPullRequestSnapshot: () => Queue.offer(sweeps, undefined).pipe(Effect.asVoid),
+          onDispatch: (command) => {
+            commands.push(command);
+          },
+          gitManager: {
+            branchPullRequest: (_input, options) =>
+              Effect.sync(() => {
+                lookups.push(options);
+                return {
+                  number: 42,
+                  title: "Merged work",
+                  url: savedReference.url,
+                  baseRef: "main",
+                  headRef: thread.branch!,
+                  state: "merged" as const,
+                  repositoryKey: "github.com/acme/project",
+                  updatedAt: "2026-09-19T00:00:00.000Z",
+                  closedAt: null,
+                  mergedAt: "2026-09-19T00:00:00.000Z",
+                };
+              }),
+          },
+          pullRequestService: {
+            notifyLinkedThreadsChanged: Effect.void,
+            batchesReads: () => Effect.succeed(batchesReads),
+          },
+          resolveRepositoryIdentity: () => Effect.succeed(acmeIdentity),
+          // A connected client keeps the periodic sweep running.
+          backgroundPolicy: {
+            shouldRunOpportunisticWork: Effect.succeed(true),
+          },
+          activation: Deferred.await(activation),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadPullRequestService.make;
+          yield* service.start();
+          yield* Deferred.succeed(activation, undefined);
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(lookups).toHaveLength(1);
+          for (const expected of sweepLookups) {
+            yield* TestClock.adjust("1 minute");
+            yield* Queue.take(sweeps);
+            yield* service.drain;
+            expect(lookups).toHaveLength(expected);
+          }
+        }).pipe(Effect.provide(dependencies));
+
+        expect(commands).toEqual([]);
+        expect(
+          lookups.filter(
+            (options) =>
+              options?.refresh === true ||
+              options?.freshGitState === true ||
+              options?.confirmTerminal !== false,
+          ),
+        ).toEqual([]);
+      }),
+  );
 });

@@ -1547,6 +1547,7 @@
     ["base"],
     ". Öffne eine Ebene, um sie zu reviewen oder den Stack über diese Ebene zu mergen."
   ],
+  "228e76a64dc52e75": "Einige Labels konnten nicht geladen werden",
   "aab252b6f21fd9e3": "Bearbeiten",
   "a23adc330fb9a3a3": "Weniger anzeigen",
   "c269e209043238c5": "Mehr anzeigen",
@@ -3590,6 +3591,7 @@
   "10264c12d025db14": "Diese App kann nicht bestätigen, dass es einer deiner Rechner ist. Der eingefügte Kopplungscode wird dorthin gesendet.",
   "3aea27773d2ebc38": "Andere Adresse…",
   "299defa04a3b0fa0": "Verknüpfe einen Rechner, den diese App nicht kennt, über seine https- oder Tailscale-Adresse.",
+  "590955ef9c6663c8": "Diese Adresse ist keine http- oder https-Adresse.",
   "4c2148a633c800a8": [
     "Diese App hat keine Adresse für ",
     ["label"],
@@ -7352,6 +7354,7 @@
   "1a0b465bc6ae14a6": [["host"], " hat auf keiner gespeicherten Route geantwortet."],
   "f5ab5f07f6647836": ["Verbindungsprofil ", ["connectionId"], " ist nicht verfügbar."],
   "1b71a62f4551088c": ["Zugangsdaten der Verbindung ", ["connectionId"], " sind nicht verfügbar."],
+  "ef7fd711edae9753": "Der Sicherheitsschlüssel dieses Geräts hat sich seit dem Koppeln geändert, daher funktioniert die gespeicherte Anmeldung nicht mehr. Kopple es erneut mit einem neuen Kopplungslink aus der Umgebung.",
   "14c3786a3f156c23": [
     "Unter dieser Adresse läuft jetzt eine andere T3 Code-Installation (",
     ["actual"],
@@ -7411,6 +7414,11 @@
   "1519e7e4a83d00bb": "Verbindung fehlgeschlagen. Verbinde neu...",
   "279a88b41264b2ee": "Einstellungen für das Pull-Request-Routing sind auf diesem Client nicht verfügbar.",
   "6321741d2a855181": "Diese Umgebung hat keinen gespeicherten Verbindungsendpunkt.",
+  "d6aa71d561ac0bcd": [
+    "Dieser Rechner meldet dieselbe Umgebungs-ID wie ",
+    ["host"],
+    " und kann daher nicht hinzugefügt werden. Das passiert, wenn die T3-Daten eines Rechners auf einen anderen kopiert wurden."
+  ],
   "d1e6755c9ba29266": [
     "Diese Adresse gibt sich als ",
     ["host"],
@@ -8437,7 +8445,7 @@
   "f1a5c9265c6696b0": "Befehl abgelehnt",
   "0e2fac3a29f00795": "Befehl gestoppt",
   "88a050751d858e0e": "Befehl ausgeführt",
-  "0cfbaaa7b9cc0a58": "Changed files",
+  "0cfbaaa7b9cc0a58": "Dateien geändert",
   "07376fb60aafbb40": ["Abgelehnt · ", ["path"]],
   "fab434b13ad60559": ["Gestoppt · ", ["path"]],
   "ab679a5ba95bf9b2": [["label"], " konnte nicht erstellt werden"],
@@ -8497,13 +8505,13 @@
     ]
   ],
   "87c10abe82b4aaef": "Dateien durchsucht",
-  "bb83060b761c8f25": "Always allow",
-  "53ba69bbc26f9ad6": "Allow for this thread",
-  "bf587ec07350b1ba": "Always allow this session",
-  "a33947f17a81a235": "Approve",
-  "b4707ca271ed6492": "Decline",
-  "9b21cb7d12ee73d7": "Deny",
-  "c4a614427d045f96": "Cancel",
+  "bb83060b761c8f25": "Immer erlauben",
+  "53ba69bbc26f9ad6": "Für diesen Thread erlauben",
+  "bf587ec07350b1ba": "In dieser Sitzung immer erlauben",
+  "a33947f17a81a235": "Genehmigen",
+  "b4707ca271ed6492": "Ablehnen",
+  "9b21cb7d12ee73d7": "Ablehnen",
+  "c4a614427d045f96": "Abbrechen",
   "7701f3e9568afec7": [
     [
       "count",
@@ -10555,7 +10563,7 @@
   "b8b564f4038a8c82": [["days"], " T. ", ["hours"], " Std."],
   "f721d8b0131c9d36": [["label"], " · noch ", ["count"], " · läuft ab in ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · noch ", ["count"]],
-  "67c807957d43f2a9": "can't be used yet",
+  "67c807957d43f2a9": "noch nicht nutzbar",
   "f9caec72d5132aad": "Einlösen",
   "ba8e8fdf3b1af88d": [
     ["label"],
@@ -11559,6 +11567,11 @@
         }
       ]
     }
+  ],
+  "ff613ab5721106e7": [
+    "Threads in ",
+    ["name"],
+    " werden unter den Threads angezeigt, die sie delegiert haben"
   ],
   "da26d922c7e1895b": ["Stopp für ", ["name"], " erzwingen"],
   "c4664e872a13bbbb": "Threads nach Umgebung filtern",
@@ -12600,6 +12613,7 @@
   "a5df4321e1820773": "Agenten hier können dort dann Threads starten, ihnen Nachrichten senden und auf sie warten. Sie erscheint unter „Autorisierte Clients“ in „Freigabe & Zugriff“ dieses Rechners und kann dort widerrufen werden.",
   "9cab5bd6475291cf": "Diese Adresse prüfen",
   "03ce9bea5f88ddbd": "Diese App kann nicht bestätigen, dass es einer deiner Rechner ist. Der eingefügte Kopplungscode wird dorthin gesendet.",
+  "0476e6727f6abe67": "Diese Adresse ist keine http- oder https-Adresse.",
   "890d9af4a3637219": [
     "Diese App hat keine Adresse für ",
     {
@@ -13001,6 +13015,11 @@
   "ed052a9db03205a9": [["appName"], ", Threads"],
   "5576fbfe6ee82d77": "Threads werden geladen…",
   "234faf7d865dd9e7": "Thread-Nachrichten konnten nicht durchsucht werden",
+  "0c17d706b53d9339": [
+    "Threads in ",
+    ["project"],
+    " werden unter den Threads angezeigt, die sie delegiert haben"
+  ],
   "de4527462589ccca": ["Keine Threads in ", ["project"]],
   "660cc8dae49b790d": "Eingereihte Nachricht konnte nicht gesendet werden",
   "5d10a3131a8d5949": "Automatisierung",

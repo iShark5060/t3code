@@ -13,14 +13,18 @@ import * as GitLabChangeRequestTemplate from "./gitLabChangeRequestTemplate.ts";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import { makeKeyringCliProcess } from "@t3tools/source-control-core/server/keyringCliProcess";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
+import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import {
   combinedAuthOutput,
   firstSafeAuthLine,
   matchFirst,
   parseCliHost,
+  probeSourceControlProvider,
   providerAuth,
+  refineWithSpec,
   type SourceControlAuthProbeInput,
   type SourceControlCliDiscoverySpec,
+  type SourceControlManagedCliDiscoverySpec,
   type SourceControlUnknownRemoteRefinementInput,
 } from "@t3tools/source-control-core/server/discovery";
 import {
@@ -195,10 +199,48 @@ export const discovery = {
     "Install the GitLab command-line tool (`glab`) from https://gitlab.com/gitlab-org/cli or your package manager (for example `brew install glab`).",
 } satisfies SourceControlCliDiscoverySpec;
 
+/** The auth probes read glab's keyring, so they spawn with the same D-Bus guard as `GitLabCli`. */
+export const makeDiscovery = Effect.gen(function* () {
+  const process = yield* makeKeyringCliProcess;
+  return {
+    type: "managed-cli",
+    kind: discovery.kind,
+    label: discovery.label,
+    installHint: discovery.installHint,
+    probe: (cwd) => probeSourceControlProvider({ spec: discovery, process, cwd }),
+    refineUnknownRemote: ({ cwd, context }) =>
+      refineWithSpec({ spec: discovery, process, cwd, context }),
+  } satisfies SourceControlManagedCliDiscoverySpec;
+});
+
 export const make = Effect.gen(function* () {
   const gitlab = yield* GitLabCli.GitLabCli;
   const { git } = yield* SourceControlHost.SourceControlHost;
   const process = yield* makeKeyringCliProcess;
+  const limits = yield* SourceControlRateLimit.SourceControlRateLimit;
+
+  /**
+   * Shares the pause PullRequestService keys by the project's host, so background branch lookups
+   * do not keep spending a throttled quota. Interactive reads still go out.
+   */
+  const throttled = Effect.fn("GitLabSourceControlProvider.throttled")(function* <A>(
+    context: SourceControlProvider.SourceControlProviderContext | undefined,
+    effect: Effect.Effect<A, GitLabCli.GitLabCliError>,
+  ) {
+    const host = context === undefined ? undefined : URL.parse(context.provider.baseUrl)?.hostname;
+    if (!host) return yield* effect;
+    const key = { provider: SourceControlProviderKind.make("gitlab"), host };
+    const interactive = yield* SourceControlRateLimit.Interactive;
+    const lease = yield* limits.check(key, interactive ? { allowPaused: true } : undefined);
+    return yield* effect.pipe(
+      Effect.tap(() => limits.recordSuccess({ ...key, lease })),
+      Effect.tapError((error) =>
+        error._tag === "GitLabCliRateLimitError"
+          ? limits.recordRateLimit({ ...key, lease })
+          : Effect.void,
+      ),
+    );
+  });
 
   const publishHost = Effect.fn("GitLabSourceControlProvider.publishHost")(
     function* ({ cwd }: { readonly cwd: string }) {
@@ -315,32 +357,35 @@ export const make = Effect.gen(function* () {
     listChangeRequests: Effect.fn("GitLabSourceControlProvider.listChangeRequests")(
       function (input) {
         const source = SourceControlProvider.sourceControlRefFromInput(input);
-        return gitlab
-          .listMergeRequests({
+        return throttled(
+          input.context,
+          gitlab.listMergeRequests({
             cwd: input.cwd,
             headSelector: input.headSelector,
             ...(source ? { source } : {}),
             state: input.state,
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
             ...(input.repository !== undefined ? { repository: input.repository } : {}),
-          })
-          .pipe(
-            Effect.map((items) => items.map(toChangeRequest)),
-            Effect.mapError(
-              (error) =>
-                new SourceControlProviderError({
-                  provider: SourceControlProviderKind.make("gitlab"),
-                  operation: "listChangeRequests",
-                  command: error.command,
-                  cwd: input.cwd,
-                  reference: SourceControlProvider.transportSafeSourceControlErrorValue(
-                    input.headSelector,
-                  ),
-                  detail: error.detail,
-                  cause: error,
-                }),
-            ),
-          );
+          }),
+        ).pipe(
+          Effect.map((items) => items.map(toChangeRequest)),
+          Effect.mapError(
+            (error) =>
+              new SourceControlProviderError({
+                provider: SourceControlProviderKind.make("gitlab"),
+                operation: "listChangeRequests",
+                ...(error._tag === "SourceControlRateLimitPausedError"
+                  ? {}
+                  : { command: error.command }),
+                cwd: input.cwd,
+                reference: SourceControlProvider.transportSafeSourceControlErrorValue(
+                  input.headSelector,
+                ),
+                detail: error.detail,
+                cause: error,
+              }),
+          ),
+        );
       },
     ),
     getChangeRequest: Effect.fn("GitLabSourceControlProvider.getChangeRequest")(function (input) {

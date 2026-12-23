@@ -26,10 +26,12 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
@@ -146,6 +148,9 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     readonly usageVersion?: string;
     /** stdout for `agy usage --json`; omitted, the stub rejects the subcommand. */
     readonly usageStdout?: string;
+    readonly beforeAcquire?: Effect.Effect<void>;
+    /** Leaves a Google sign-in agy saved in the profile before the driver starts. */
+    readonly savedSignIn?: boolean;
   } = {},
 ) {
   const { usageStdout } = options;
@@ -222,9 +227,11 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   const controls: {
     selected: AntigravityInstallation.AntigravityExecutable;
     failResolution: boolean;
+    beforeAcquire: Effect.Effect<void>;
   } = {
     selected: first,
     failResolution: false,
+    beforeAcquire: options.beforeAcquire ?? Effect.void,
   };
   if (options.usageVersion !== undefined) {
     controls.selected = { ...controls.selected, version: options.usageVersion };
@@ -277,6 +284,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       }),
     acquire: (binaryPath, environment) =>
       Effect.gen(function* () {
+        yield* controls.beforeAcquire;
         acquisitions.push({ binaryPath, path: environment?.PATH });
         if (controls.failResolution) {
           return yield* new AntigravityInstallation.AntigravityInstallationError({
@@ -331,6 +339,11 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
         id_token_email: "person@example.com",
       }),
     );
+  }
+  if (options.savedSignIn) {
+    const acpDirectory = path.join(profileDirectory, "antigravity-acp");
+    yield* fs.makeDirectory(acpDirectory, { recursive: true });
+    yield* fs.writeFileString(path.join(acpDirectory, "acp_token.json"), "{}");
   }
   const instance = yield* AntigravityDriver.create({
     instanceId,
@@ -938,6 +951,51 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(snapshot.versionAdvisory?.currentVersion ?? snapshot.version).toBe(snapshot.version);
         yield* h.assertClosed;
       }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "loads models at start for a configured Gemini API key or a saved Google sign-in",
+    () =>
+      Effect.gen(function* () {
+        for (const start of [
+          { config: { authMethod: "gemini-api-key", apiKey: "fixture-gemini-key" } } as const,
+          { savedSignIn: true },
+        ]) {
+          const release = yield* Deferred.make<void>();
+          const h = yield* makeHarness({ ...start, beforeAcquire: Deferred.await(release) });
+          const changes = yield* Stream.toPull(h.instance.snapshot.streamChanges);
+          yield* Deferred.succeed(release, undefined);
+          let snapshot = yield* h.instance.snapshot.getSnapshot;
+          while (snapshot.models.length === 0) snapshot = (yield* changes).at(-1)!;
+          expect(snapshot.auth.status).toBe("authenticated");
+          expect(snapshot.models.map((model) => model.slug)).toEqual([
+            "gemini-test-low",
+            "gemini-test-high",
+          ]);
+          expect(h.launches.at(-1)?.environment.GEMINI_API_KEY).toBe(
+            "config" in start ? "fixture-gemini-key" : undefined,
+          );
+          expect(h.launches.filter((launch) => launch.agent)).toHaveLength(1);
+        }
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)("health checks re-read the model list once it is stale", () =>
+    Effect.gen(function* () {
+      const acquired = yield* Queue.unbounded<void>();
+      const h = yield* makeHarness({
+        config: { authMethod: "gemini-api-key", apiKey: "fixture-gemini-key" },
+        beforeAcquire: Queue.offer(acquired, undefined).pipe(Effect.asVoid),
+      });
+      yield* h.instance.snapshot.refresh;
+      yield* Queue.take(acquired);
+      yield* TestClock.adjust("5 hours");
+      yield* h.instance.snapshot.refresh;
+      yield* TestClock.adjust("1 hour");
+      yield* h.instance.snapshot.refresh;
+      yield* Queue.take(acquired);
+      expect(h.acquisitions).toHaveLength(2);
+    }),
   );
 
   it.effect.skipIf(windowsHost)(
