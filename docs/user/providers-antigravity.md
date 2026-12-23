@@ -29,6 +29,8 @@ Choose **Sign-in method** in the Antigravity instance settings:
 
 API keys are stored outside `settings.json`, and ambient `GEMINI_API_KEY` / Google env vars do not override the instance's configured method.
 
+**Use AI credits** is off by default for a Google account. T3 Code writes `useG1Credits` into this instance's Antigravity `settings.json` on every launch, so a later rewrite cannot drop it. Turn the switch on to spend personal credits after the plan quota for a window is gone.
+
 ## Models, planning, and goals
 
 - Models (including Claude and GPT when included in your plan) and thinking levels come from your Antigravity account.

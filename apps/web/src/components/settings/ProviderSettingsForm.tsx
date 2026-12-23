@@ -115,6 +115,7 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
   ["API key", msg("API key")],
   ["GCP project", msg("GCP project")],
   ["GCP location", msg("GCP location")],
+  ["Use AI credits", msg("Use AI credits")],
   ["ACP source", msg("ACP source")],
   ["Registry agent ID", msg("Registry agent ID")],
   ["Executable override", msg("Executable override")],
@@ -183,6 +184,12 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
   [
     "Custom ACP executable. Leave empty to select automatically.",
     msg("Custom ACP executable. Leave empty to select automatically."),
+  ],
+  [
+    "Spend personal AI credits after the plan quota for a window is gone. Written into this instance's Antigravity settings on every launch.",
+    msg(
+      "Spend personal AI credits after the plan quota for a window is gone. Written into this instance's Antigravity settings on every launch.",
+    ),
   ],
   [
     "Agent identifier from the official ACP Registry, for example 'devin'.",

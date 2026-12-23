@@ -20037,7 +20037,6 @@
   "712489f7d888b1d7": "截图音效",
   "6cd876a197a18762": "截图闪光",
   "5984818f07f6decd": "截图动画",
-  "7d8c4fc69eb08bd8": "智能体 cli codex claude cursor grok fx kiro opencode antigravity google 登录 退出登录 安装 订阅 实例 身份验证 api 密钥 模型 配置 可执行文件 路径 配置目录 codex_home 影子主目录 端点 参数 环境变量 显示名称 强调色 自定义 收藏 隐藏 自动压缩 原生 运行实例 导入 恢复",
   "c7d523a8080278d1": "用量数据提供方",
   "5adabd515ad931c3": "用量来源 CLIProxyAPI CLI 代理 hub 配额 订阅 限制 管理 密钥 添加 移除",
   "9064800223f7e641": "文本生成器",
@@ -22296,5 +22295,8 @@
   "4b0d04596075e4c8": "所有仓库都使用默认账户。添加覆盖即可为某个所有者或仓库使用其他登录账户。",
   "1c62629150f90c20": "此所有者的所有仓库",
   "d474542c17ada902": "添加覆盖",
-  "8077d6efcae6cf94": "正在加载 issues"
+  "8077d6efcae6cf94": "正在加载 issues",
+  "609bf3293169a7df": "Spend personal AI credits after the plan quota for a window is gone. Written into this instance's Antigravity settings on every launch.",
+  "7c4034ac19872b7f": "Use AI credits",
+  "cc0b761a8ada8433": "agents cli codex claude cursor grok fx kiro opencode antigravity google sign in sign out install subscription instances authentication api key models configuration binary path config directory codex_home shadow home endpoint arguments environment variables display name accent color custom favorite hidden auto compact native sessions import resume ai credits"
 }

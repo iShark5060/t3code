@@ -995,6 +995,18 @@ export const AntigravitySettings = makeProviderSettingsSchema(
         },
       }),
     ),
+    useG1Credits: Schema.Boolean.pipe(
+      Schema.withDecodingDefault(Effect.succeed(false)),
+      Schema.annotateKey({
+        title: "Use AI credits",
+        description:
+          "Spend personal AI credits after the plan quota for a window is gone. Written into this instance's Antigravity settings on every launch.",
+        providerSettingsForm: {
+          control: "switch",
+          visibleWhen: { field: "authMethod", values: ["oauth-personal"] },
+        },
+      }),
+    ),
     binaryPath: TrimmedString.pipe(
       Schema.withDecodingDefault(Effect.succeed("")),
       Schema.annotateKey({
@@ -1008,7 +1020,7 @@ export const AntigravitySettings = makeProviderSettingsSchema(
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
   },
-  { order: ["authMethod", "apiKey", "gcpProject", "gcpLocation", "binaryPath"] },
+  { order: ["authMethod", "apiKey", "gcpProject", "gcpLocation", "useG1Credits", "binaryPath"] },
 );
 export type AntigravitySettings = typeof AntigravitySettings.Type;
 

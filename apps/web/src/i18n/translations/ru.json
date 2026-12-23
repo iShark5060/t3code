@@ -22797,7 +22797,6 @@
   "712489f7d888b1d7": "Звук захвата",
   "6cd876a197a18762": "Вспышка при захвате",
   "5984818f07f6decd": "Анимации захвата",
-  "7d8c4fc69eb08bd8": "агенты cli codex claude cursor grok fx kiro opencode antigravity google войти выйти установить подписка экземпляры аутентификация api-ключ модели конфигурация исполняемый файл путь каталог конфигурации codex_home теневой домашний каталог конечная точка аргументы переменные окружения отображаемое имя акцентный цвет свой избранное скрытые автосжатие нативные сеансы импорт возобновить",
   "c7d523a8080278d1": "Провайдеры использования",
   "5adabd515ad931c3": "источники использования CLIProxyAPI CLI прокси хаб квота подписка лимиты ключ управления добавить удалить",
   "9064800223f7e641": "Генераторы текста",
@@ -25442,5 +25441,8 @@
   "4b0d04596075e4c8": "Все репозитории используют аккаунт по умолчанию. Добавьте переопределение, чтобы использовать другой вход для владельца или репозитория.",
   "1c62629150f90c20": "Все репозитории этого владельца",
   "d474542c17ada902": "Добавить переопределение",
-  "8077d6efcae6cf94": "Загрузка issues"
+  "8077d6efcae6cf94": "Загрузка issues",
+  "609bf3293169a7df": "Spend personal AI credits after the plan quota for a window is gone. Written into this instance's Antigravity settings on every launch.",
+  "7c4034ac19872b7f": "Use AI credits",
+  "cc0b761a8ada8433": "agents cli codex claude cursor grok fx kiro opencode antigravity google sign in sign out install subscription instances authentication api key models configuration binary path config directory codex_home shadow home endpoint arguments environment variables display name accent color custom favorite hidden auto compact native sessions import resume ai credits"
 }
