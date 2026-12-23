@@ -1,5 +1,6 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { Atom, AtomRegistry } from "effect/reactivity";
@@ -445,6 +446,45 @@ it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
       flag === "hasPendingApprovals" ? "Approval needed" : "Input needed",
       "Thread completed",
     ]);
+  },
+);
+
+it.each(["local", "server"])(
+  "skips a completion read during the grace period via a %s visit",
+  async (source) => {
+    await using app = setup();
+    using _timers = fakeTimers();
+    state.mode = "notifications-and-sound";
+    app.start();
+    const completedAt = "2026-09-13T07:05:00.000Z";
+    const done = { latestTurn: { turnId: "turn", state: "completed", completedAt } };
+    const completed = (lastVisitedAt: DateTime.Utc | null | undefined) => ({
+      status: "live",
+      snapshot: Option.some({
+        threads: [{ ...toV2ThreadShell({ ...thread, ...done }), lastVisitedAt }],
+      }),
+    });
+    // Only legacy servers omit the visit timestamp and use the local watermark.
+    state.shells.set("one", completed(source === "local" ? undefined : null));
+    const key = scopedThreadKey({
+      environmentId: EnvironmentId.make("one"),
+      threadId: ThreadId.make("thread"),
+    });
+    const previous = useUiStateStore.getState().threadLastVisitedAtById;
+    try {
+      if (source === "local") {
+        useUiStateStore.setState({ threadLastVisitedAtById: { ...previous, [key]: completedAt } });
+      } else {
+        state.shells.set("one", completed(DateTime.makeUnsafe(completedAt)));
+      }
+      vi.advanceTimersByTime(WORKING_EXIT_GRACE_MS);
+      state.shells.set("two", completed(undefined));
+      vi.advanceTimersByTime(WORKING_EXIT_GRACE_MS);
+      await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+      expect(state.sound).toHaveBeenCalledTimes(1);
+    } finally {
+      useUiStateStore.setState({ threadLastVisitedAtById: previous });
+    }
   },
 );
 

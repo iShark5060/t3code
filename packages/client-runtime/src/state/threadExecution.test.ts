@@ -451,6 +451,31 @@ describe("formatSubagentEffort", () => {
       }),
     ).toBe("High");
   });
+
+  it.each([
+    ["claude-opus-4-6", "claude-opus-4-6-20260301", "High"],
+    ["uncataloged", "uncataloged", "high"],
+    ["uncataloged", "other", null],
+  ])("matches reported effort for %s against %s", (modelSlug, reportedModel, expected) => {
+    const instanceId = ProviderInstanceId.make("claudeAgent");
+    const input = {
+      provider: claudeProvider,
+      modelSlug,
+      modelSelection: { instanceId, model: modelSlug },
+    };
+    const reportedSelection = {
+      instanceId,
+      model: reportedModel,
+      options: [{ id: "effort", value: "high" }],
+    };
+    expect(formatSubagentEffort({ ...input, reportedSelection })).toBe(expected);
+    expect(
+      formatSubagentEffort({
+        ...input,
+        reportedSelection: { ...reportedSelection, instanceId: ProviderInstanceId.make("other") },
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("formatSelectedEffort", () => {

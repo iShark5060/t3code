@@ -613,6 +613,19 @@ it("reuses the parse of a remounted message that has stable extensions", async (
 });
 
 describe("Markdown fence previews", () => {
+  it.each([
+    ["```sh\n      echo hi\n      ```", "echo hi"],
+    ["<pre><code>echo hi\n</code></pre>", "echo hi\n"],
+  ])("copies only authored newlines in a recovered list block: %s", async (block, expected) => {
+    setup();
+    await using screen = await render(
+      <ChatMarkdown cwd="/tmp/project" text={`-      text\n\n      ${block}`} />,
+    );
+    using write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    await screen.getByRole("button", { name: "Copy code" }).click();
+    expect(write).toHaveBeenCalledWith(expected);
+  });
+
   it.each(["markdown"])(
     "switches a %s fence between source and rendered Markdown",
     async (language) => {

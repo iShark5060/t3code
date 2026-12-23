@@ -98,6 +98,46 @@ describe("pending context handoff", () => {
     );
   });
 
+  it("distinguishes a held fresh run from one that will run before the next send", () => {
+    const source = projection.runs[0]!;
+    const fresh = {
+      ...source,
+      ...run("fresh", 2, to, "fresh"),
+      freshContext: true,
+      status: "queued" as const,
+      startedAt: null,
+    };
+    const selection = { instanceId: to, model: "next" };
+    const preview = (...runs: typeof projection.runs) =>
+      resolvePendingHandoff({ ...projection, runs }, selection, []);
+    expect(preview(source, fresh)?.from).toEqual([source.modelSelection]);
+    expect(preview({ ...source, status: "running" }, fresh)).toBeNull();
+    expect(
+      preview(
+        source,
+        { ...fresh, status: "starting" },
+        {
+          ...fresh,
+          ...run("followup", 3, from, "source"),
+          freshContext: false,
+        },
+      ),
+    ).toBeNull();
+    const interrupted = { ...fresh, status: "interrupted" as const };
+    expect(preview(source, interrupted)).toBeNull();
+    expect(
+      resolvePendingHandoff(
+        {
+          ...projection,
+          runs: [source, interrupted],
+          messages: [{ runId: fresh.id, scheduledTaskId: "task" } as never],
+        },
+        selection,
+        [],
+      )?.from,
+    ).toEqual([source.modelSelection]);
+  });
+
   it("compares with the latest started run when an older run's update arrives last", () => {
     // A windowed snapshot can omit an older run; a later update for it (a delegated task
     // finishing) is appended after the run that already took the handoff.

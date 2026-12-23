@@ -13,11 +13,8 @@ import {
 import { readHostedPairingRequest } from "../../hostedPairing";
 import type { MessageResolver } from "../../i18n/messages";
 import { formatDateTimeTimestamp } from "../../timestampFormat";
-import {
-  isLoopbackHostname,
-  type ServerClientSessionRecord,
-  type ServerPairingLinkRecord,
-} from "~/environments/primary";
+import { isLocalLoopbackHost, isWildcardHost } from "@t3tools/shared/hostClassification";
+import type { ServerClientSessionRecord, ServerPairingLinkRecord } from "~/environments/primary";
 import {
   type AdvertisedEndpoint,
   type AuthClientMetadata,
@@ -523,18 +520,24 @@ export function resolveAdvertisedEndpointPairingUrl(
   return resolveDesktopPairingUrl(endpoint.httpBaseUrl, credential);
 }
 
+export function isShareableOrigin(currentHref: string = window.location.href): boolean {
+  const { protocol, hostname } = new URL(currentHref);
+  return (
+    (protocol === "http:" || protocol === "https:") &&
+    !isLocalLoopbackHost(hostname) &&
+    !isWildcardHost(hostname) &&
+    !/(?:^|\.)localhost\.?$/u.test(hostname) &&
+    // URL serializes IPv4-mapped loopback and wildcard addresses in hex.
+    !/^\[::ffff:(?:7f[\da-f]{2}:|0:0\]$)/u.test(hostname)
+  );
+}
+
 export function resolveCurrentOriginPairingUrl(
   credential: string,
   currentHref: string = window.location.href,
 ): string | null {
-  const url = new URL("/pair", currentHref);
-  // The packaged desktop window loads from t3code://app, which no other device can open.
-  if ((url.protocol !== "http:" && url.protocol !== "https:") || isLoopbackHostname(url.hostname)) {
-    return null;
-  }
-  // Every `.localhost` name resolves to loopback (RFC 6761), so it names the scanning device.
-  if (/(?:^|\.)localhost\.?$/u.test(url.hostname)) return null;
-  return setPairingTokenOnUrl(url, credential).toString();
+  if (!isShareableOrigin(currentHref)) return null;
+  return setPairingTokenOnUrl(new URL("/pair", currentHref), credential).toString();
 }
 
 export function isHostedAppPairingUrl(value: string): boolean {

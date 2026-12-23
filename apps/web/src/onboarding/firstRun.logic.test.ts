@@ -135,7 +135,7 @@ describe("isFreshFirstRunWorkspace", () => {
     ).toBe(true);
   });
 
-  it("accepts the startup project reused by a restart before any thread exists", () => {
+  it("rejects a reused project even before any thread exists", () => {
     expect(
       isFreshFirstRunWorkspace({
         primaryEnvironmentId,
@@ -145,24 +145,29 @@ describe("isFreshFirstRunWorkspace", () => {
         projects: [bootstrapProject],
         threads: [],
       }),
-    ).toBe(true);
+    ).toBe(false);
   });
 
-  it.each([
-    { name: "made by a server start", bootstrapThreadCreated: true, fresh: true },
-    { name: "not made at startup", bootstrapThreadCreated: false, fresh: false },
-  ])("reuses the cwd project with an unused thread $name", ({ bootstrapThreadCreated, fresh }) => {
-    expect(
-      isFreshFirstRunWorkspace({
+  it.each(["bootstrapProjectCreated", "bootstrapThreadCreated"] as const)(
+    "rejects a reused target before and after shell hydration when %s is not true",
+    (key) => {
+      const welcome = {
         primaryEnvironmentId,
         serverCwd: "/projects/current",
         bootstrapProjectId: bootstrapProject.id,
         bootstrapThreadId: bootstrapThread.id,
-        bootstrapProjectCreated: false,
-        bootstrapThreadCreated,
-        projects: [bootstrapProject],
-        threads: [bootstrapThread],
-      }),
-    ).toBe(fresh);
-  });
+        bootstrapProjectCreated: true,
+        bootstrapThreadCreated: true,
+        [key]: false,
+      };
+      expect(isFreshFirstRunWorkspace({ ...welcome, projects: [], threads: [] })).toBe(false);
+      expect(
+        isFreshFirstRunWorkspace({
+          ...welcome,
+          projects: [bootstrapProject],
+          threads: [bootstrapThread],
+        }),
+      ).toBe(false);
+    },
+  );
 });

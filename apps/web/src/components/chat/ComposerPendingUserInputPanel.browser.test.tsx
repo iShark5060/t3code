@@ -69,7 +69,12 @@ it("keeps a held question collapsed and its shortcuts inactive until opened", as
           }}
         />
         {draft &&
-          panel(toggle, guard.heldRequestIds.has(prompt.requestId) ? guard.onReveal : undefined)}
+          panel(
+            toggle,
+            guard.heldRequestIds.has(prompt.requestId)
+              ? () => guard.onReveal(questions)
+              : undefined,
+          )}
       </>
     );
   }

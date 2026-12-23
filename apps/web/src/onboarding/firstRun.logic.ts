@@ -75,13 +75,18 @@ export function isFreshFirstRunWorkspace(input: FirstRunWorkspaceInput): boolean
     return false;
   }
 
+  // Welcome can identify a reused target before the shell lists it.
+  if (
+    (input.bootstrapProjectId !== undefined && input.bootstrapProjectCreated !== true) ||
+    (input.bootstrapThreadId !== undefined && input.bootstrapThreadCreated !== true)
+  ) {
+    return false;
+  }
+
   const bootstrapProject = input.projects[0];
   const bootstrapThread = input.threads[0];
-  // A restart reuses the startup project, so a thread made at startup proves it as well.
-  const threadFromStartup = bootstrapThread === undefined || input.bootstrapThreadCreated === true;
   if (bootstrapProject !== undefined) {
     if (
-      (input.bootstrapProjectCreated !== true && !threadFromStartup) ||
       input.bootstrapProjectId !== bootstrapProject.id ||
       input.serverCwd === null ||
       bootstrapProject.environmentId !== input.primaryEnvironmentId ||
@@ -98,7 +103,6 @@ export function isFreshFirstRunWorkspace(input: FirstRunWorkspaceInput): boolean
 
   return (
     bootstrapProject !== undefined &&
-    input.bootstrapThreadCreated === true &&
     input.bootstrapThreadId === bootstrapThread.id &&
     bootstrapThread.environmentId === input.primaryEnvironmentId &&
     bootstrapThread.projectId === bootstrapProject.id &&

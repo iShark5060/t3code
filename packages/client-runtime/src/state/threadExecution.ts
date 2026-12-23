@@ -391,14 +391,20 @@ export function formatSubagentEffort(input: {
     resolveSelectableModel(provider.driver, selection.model, provider.models) ??
     selection.model.trim();
   if (selectionSlug !== modelSlug) return null;
+  const reported =
+    reportedSelection?.instanceId === selection.instanceId &&
+    (resolveSelectableModel(provider.driver, reportedSelection.model, provider.models) ??
+      reportedSelection.model.trim()) === modelSlug
+      ? { ...reportedSelection, model: modelSlug }
+      : undefined;
   if (provider.models.some((model) => model.slug === modelSlug)) {
     return formatModelSelectionEffort(
       { ...selection, model: modelSlug },
       provider.models,
-      reportedSelection,
+      reported,
     );
   }
-  return formatSelectedEffort(selection);
+  return formatSelectedEffort(selection) ?? formatSelectedEffort(reported);
 }
 
 /** Show only an explicit effort. Keep its saved value when the catalog has no label for it. */
