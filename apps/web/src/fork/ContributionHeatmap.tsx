@@ -198,11 +198,8 @@ export function ContributionHeatmap() {
           <p className="mb-1.5 truncate text-2xs text-sidebar-muted-foreground tabular-nums">
             {summary}
           </p>
-          <button
-            type="button"
-            aria-label={gt`Configure activity`}
-            className="grid w-full cursor-pointer gap-0.75"
-            onClick={openConfig}
+          <div
+            className="grid w-full gap-0.75"
             style={{
               gridTemplateColumns: `repeat(${CONTRIBUTION_WEEKS}, minmax(0, 1fr))`,
               gridTemplateRows: "repeat(7, 1fr)",
@@ -222,7 +219,7 @@ export function ContributionHeatmap() {
                   />
                 ))
               : null}
-          </button>
+          </div>
         </>
       )}
     </section>
