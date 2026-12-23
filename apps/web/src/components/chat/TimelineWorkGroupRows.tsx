@@ -412,9 +412,13 @@ export function WorkDisclosure({
 }
 
 export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
-  const { onToggleWorkGroup } = use(TimelineRowCtx);
+  const { activityDockedInComposer, onToggleWorkGroup } = use(TimelineRowCtx);
   const { isCompacting, isPreparingWorktree, backgroundWorktreeSetup } =
     use(TimelineRowActivityCtx);
+  const agents = row.agents;
+  if (activityDockedInComposer && !agents && !backgroundWorktreeSetup) {
+    return null;
+  }
   const compacting = row.compacting === true || isCompacting;
   const shimmer = isPreparingWorktree || compacting;
   const label = isPreparingWorktree ? (
@@ -428,7 +432,6 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
   ) : (
     <T>Working...</T>
   );
-  const agents = row.agents;
   return (
     <div className="border-b border-border/60 pb-2 pt-1">
       <div
@@ -707,7 +710,11 @@ export function LiveWorkEntryTimelineRow({
   const item = row.entry.projectedItem?.item;
   const pendingApproval =
     item?.type === "approval_request" ? ctx.pendingApprovals.get(item.requestId) : undefined;
-  if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;
+  if (pendingApproval) {
+    return ctx.activityDockedInComposer ? null : (
+      <TimelinePendingApprovalRow approval={pendingApproval} />
+    );
+  }
 
   const failed = workEntryDisplayIndicatesToolFailure(row.entry);
   const thoughtLine = row.thought && !row.expanded ? liveThoughtLine(row.thought.detail ?? "") : "";

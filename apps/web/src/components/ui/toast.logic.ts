@@ -13,6 +13,26 @@ export function hasVisibleToastAction(actionProps: unknown): boolean {
   return children != null && children !== false && children !== "";
 }
 
+export function isCompactConfirmationToast(toast: {
+  readonly description?: unknown;
+  readonly actionProps?: unknown;
+  readonly data?:
+    | {
+        readonly expandableContent?: unknown;
+        readonly additionalActions?: readonly unknown[];
+        readonly secondaryActionProps?: unknown;
+      }
+    | undefined;
+}): boolean {
+  return (
+    (toast.description == null || toast.description === "" || toast.description === false) &&
+    !toast.data?.expandableContent &&
+    !hasVisibleToastAction(toast.actionProps) &&
+    (toast.data?.additionalActions?.length ?? 0) === 0 &&
+    toast.data?.secondaryActionProps === undefined
+  );
+}
+
 const LONG_ERROR_TOAST_DESCRIPTION_MIN_CHARS = 180;
 
 export function isLongErrorToastDescription(type: unknown, description: unknown): boolean {

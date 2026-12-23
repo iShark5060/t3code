@@ -9,7 +9,7 @@ import type { ProviderOptionDescriptor, RuntimeMode } from "@t3tools/contracts";
 import type { EffortDisplay } from "@t3tools/contracts/settings";
 import { getProviderOptionCurrentLabel } from "@t3tools/shared/model";
 import { mSource, msg, T, useGT, useMessages } from "gt-react";
-import { CheckIcon, ChevronRightIcon, ChevronUpIcon, WorkflowIcon } from "lucide-react";
+import { CheckIcon, ChevronRightIcon, ChevronUpIcon, GaugeIcon, WorkflowIcon } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, use, useRef, useState } from "react";
 
 import type { MessageResolver } from "~/i18n/messages";
@@ -22,8 +22,9 @@ import {
   MenuRadioItemIndicator,
   MenuTrigger,
 } from "../ui/menu";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Switch } from "../ui/switch";
-import type { ComposerControlSize } from "./ComposerControl";
+import { ComposerControl, type ComposerControlSize } from "./ComposerControl";
 import { ComposerPermissionsSection, type RuntimeModeOption } from "./ComposerFooterControls";
 import { composerFloatingLayerProps, focusCheckedPermission } from "./composerEventScope";
 import { EffortGlyph, FastBolt, resolveEffortGlyph } from "./EffortGlyph";
@@ -749,6 +750,133 @@ function PermissionsMenu(props: {
         />
       </MenuPopup>
     </Menu>
+  );
+}
+
+export function ComposerEffortControl(props: {
+  traits: TraitsSelectionInput | null;
+  effortDisplay: EffortDisplay;
+  size: ComposerControlSize;
+  hidden?: boolean;
+  popupAlign?: "start" | "end";
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  if (props.hidden && open) {
+    setOpen(false);
+  }
+  if (!props.traits) return null;
+  const visibility = getTraitsSectionVisibility({ ...props.traits, resolve: messages });
+  if (!visibility.hasAnyControls) return null;
+  const modelSelection =
+    props.traits.instanceId && props.traits.model
+      ? {
+          instanceId: props.traits.instanceId,
+          model: props.traits.model,
+          options: props.traits.modelOptions ?? [],
+        }
+      : null;
+  const primary = visibility.primarySelectDescriptor;
+  const display = buildTraitsTriggerDisplay(
+    {
+      descriptors: visibility.descriptors,
+      primarySelectDescriptorId: primary?.id ?? null,
+      ultrathinkPromptControlled: visibility.ultrathinkPromptControlled,
+      modelSelection,
+      reportedModelSelection: props.traits.reportedModelSelection,
+    },
+    messages,
+  );
+  const reasoning =
+    columnControls(visibility.selectDescriptors, visibility.booleanDescriptors).effort
+      ?.descriptor ?? null;
+  const ultrathink = visibility.ultrathinkPromptControlled && reasoning === primary;
+  const glyph =
+    reasoning?.type === "select"
+      ? resolveEffortGlyph(
+          reasoning,
+          ultrathink
+            ? "ultrathink"
+            : getDescriptorStringValue(
+                reasoning,
+                modelSelection,
+                props.traits.reportedModelSelection,
+              ),
+        )
+      : null;
+  const word = glyph
+    ? (glyph.special ?? (props.effortDisplay === "label" ? glyph.label : null))
+    : !reasoning
+      ? null
+      : reasoning.type === "boolean"
+        ? reasoning.currentValue === true
+          ? messages(msg`${{ option: reasoning.label }} On`)
+          : messages(msg`${{ option: reasoning.label }} Off`)
+        : ultrathink
+          ? "Ultrathink"
+          : (getProviderOptionCurrentLabel(
+              reasoning,
+              modelSelection,
+              props.traits.reportedModelSelection,
+            ) ?? (reasoning.id === "thinking" ? reasoning.label : null));
+  const { speedSelect, fastToggle, ultracodeToggle } = splitSpeed(
+    visibility.selectDescriptors,
+    visibility.booleanDescriptors,
+  );
+  const hasFooterExtras = Boolean(speedSelect || fastToggle || ultracodeToggle);
+  const ariaLabel = display.label ? gt`Effort: ${{ level: display.label }}` : gt`Effort`;
+
+  return (
+    <Popover open={open && !props.hidden} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <ComposerControl
+            ref={triggerRef}
+            size={props.size}
+            data-composer-shortcut="composer.effort"
+            aria-label={ariaLabel}
+            className="text-muted-foreground hover:text-foreground data-popup-open:bg-accent data-popup-open:text-accent-foreground"
+          />
+        }
+      >
+        {glyph && props.effortDisplay !== "label" && !glyph.special ? (
+          <EffortGlyph count={glyph.count} filled={glyph.filled} size={props.size} />
+        ) : (
+          <GaugeIcon aria-hidden="true" data-composer-control-icon className="size-3.5 shrink-0" />
+        )}
+        {word ? (
+          <span data-composer-control-label className="max-w-24 truncate">
+            {word}
+          </span>
+        ) : null}
+        {display.speedIcon ? <FastBolt ultra={display.speedIcon === "ultrafast"} /> : null}
+        {display.ultracode ? (
+          <WorkflowIcon aria-hidden="true" data-composer-control-icon className="size-3" />
+        ) : null}
+      </PopoverTrigger>
+      <PopoverPopup
+        side="top"
+        align={props.popupAlign ?? "end"}
+        padding="none"
+        className="w-56 overflow-hidden"
+        {...composerFloatingLayerProps}
+      >
+        <div
+          className="flex max-h-72 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5"
+          onKeyDownCapture={moveBetweenRows}
+        >
+          <EffortLevels traits={props.traits} />
+        </div>
+        {hasFooterExtras ? (
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-border/70 bg-muted/40 px-2 py-1.5">
+            <SpeedControl traits={props.traits} />
+            <UltracodeControl traits={props.traits} />
+          </div>
+        ) : null}
+      </PopoverPopup>
+    </Popover>
   );
 }
 

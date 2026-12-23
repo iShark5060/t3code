@@ -2973,3 +2973,18 @@ code {
 .messages-timeline-scroll:focus-visible {
   outline: none;
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-activity="frame"][data-expanded="true"]
+    :is([data-activity="question"], [data-activity="details"]) {
+    animation: composer-pill-reveal 105ms 125ms ease-out backwards;
+  }
+  @keyframes composer-pill-reveal {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+}

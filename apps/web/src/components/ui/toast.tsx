@@ -30,6 +30,7 @@ import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import {
   buildVisibleToastLayout,
   hasVisibleToastAction,
+  isCompactConfirmationToast,
   isLongErrorToastDescription,
   shouldHideCollapsedToastContent,
   shouldRenderThreadScopedToast,
@@ -131,11 +132,10 @@ function errorDescriptionClampClass(
     : undefined;
 }
 
-const toastCornerDismissClass = "absolute z-20 -top-1.5 -right-1.5";
-const toastCornerOrbClass = cn(
-  "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border/60 bg-popover/92 text-muted-foreground shadow-sm outline-none backdrop-blur-sm",
-  "transition-[color,background-color,box-shadow] hover:bg-popover hover:text-foreground",
-  "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
+const toastDismissButtonClass = cn(
+  "inline-flex size-[22px] shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-muted-foreground shadow-none outline-none",
+  "transition-colors hover:bg-accent hover:text-foreground",
+  "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
 );
 
 function handleToastDismissClick(
@@ -403,6 +403,7 @@ interface ToastBodyContentProps extends ToastBodyDescriptor {
   readonly toastData: ThreadToastData | undefined;
   readonly toastDescription: unknown;
   readonly toastType: unknown;
+  readonly compact?: boolean;
 }
 
 function ToastBodyContent({
@@ -416,6 +417,7 @@ function ToastBodyContent({
   toastData,
   toastDescription,
   toastType,
+  compact = false,
 }: ToastBodyContentProps) {
   const additionalActions = toastData?.additionalActions ?? [];
   const secondaryActionProps = toastData?.secondaryActionProps;
@@ -433,8 +435,8 @@ function ToastBodyContent({
       >
         <div
           className={cn(
-            "flex min-w-0 gap-2",
-            !stackedActionLayout && !hasTrailingControls && "pr-6",
+            "flex min-w-0 items-center gap-2",
+            !compact && !stackedActionLayout && !hasTrailingControls && "pr-6",
           )}
         >
           {leadingIcon ? (
@@ -446,13 +448,19 @@ function ToastBodyContent({
             </div>
           ) : Icon ? (
             <div
-              className="[&>svg]:h-lh [&>svg]:w-4 [&_svg]:pointer-events-none [&_svg]:shrink-0"
+              className={cn(
+                "[&_svg]:pointer-events-none [&_svg]:shrink-0",
+                compact ? "[&>svg]:size-3.5" : "[&>svg]:h-lh [&>svg]:w-4",
+              )}
               data-slot="toast-icon"
             >
               <Icon className="in-data-[type=error]:text-destructive in-data-[type=info]:text-info in-data-[type=success]:text-success in-data-[type=warning]:text-warning in-data-[type=loading]:opacity-80" />
             </div>
           ) : null}
-          <Toast.Title className="min-w-0 wrap-break-word font-medium" data-slot="toast-title" />
+          <Toast.Title
+            className={cn("min-w-0 wrap-break-word", compact ? "font-[450]" : "font-medium")}
+            data-slot="toast-title"
+          />
         </div>
         <ToastDescriptionAndExpandable
           toastData={toastData}
@@ -626,7 +634,7 @@ const consumeToastEscape: NonNullable<Toast.Root.Props["onKeyDown"]> = (event) =
   event.nativeEvent.stopPropagation();
 };
 
-function ToastProvider({ children, position = "top-right", ...props }: ToastProviderProps) {
+function ToastProvider({ children, position = "top-center", ...props }: ToastProviderProps) {
   return (
     <Toast.Provider toastManager={toastManager} {...props}>
       {children}
@@ -674,7 +682,7 @@ function Toasts({ position }: { position: ToastPosition }) {
       <Toast.Viewport
         aria-label={gt({ context: "screen reader name of the toast area" })`Notifications`}
         className={cn(
-          "fixed z-100 mx-auto flex w-[calc(100%-var(--toast-inset)*2)] max-w-90 [--toast-header-offset:var(--workspace-topbar-height)] [--toast-inset:--spacing(4)] sm:[--toast-inset:--spacing(8)]",
+          "fixed z-100 mx-auto flex w-[calc(100%-var(--toast-inset)*2)] max-w-96 [--toast-header-offset:var(--workspace-topbar-height)] [--toast-inset:--spacing(2.5)] sm:[--toast-inset:--spacing(3)]",
           "data-[position*=top]:top-[calc(var(--toast-inset)+var(--toast-header-offset))]",
           "data-[position*=bottom]:bottom-(--toast-inset)",
           "data-[position*=left]:left-(--toast-inset)",
@@ -696,11 +704,14 @@ function Toasts({ position }: { position: ToastPosition }) {
           );
           const bodyDescriptor = deriveToastBodyDescriptor(toast);
           const { stackedActionLayout, inlineContentEndPad } = bodyDescriptor;
+          const isCompact = position.includes("center") && isCompactConfirmationToast(toast);
 
           return (
             <Toast.Root
               className={cn(
-                "dropdown-glass absolute z-[calc(9999-var(--toast-index))] w-full overflow-visible select-none rounded-lg text-popover-foreground shadow-xl shadow-black/25 [transition:transform_.5s_cubic-bezier(.22,1,.36,1),opacity_.5s,height_.15s] motion-reduce:transition-none",
+                "dropdown-glass absolute z-[calc(9999-var(--toast-index))] w-full overflow-visible select-none rounded-xl text-popover-foreground shadow-xl shadow-black/25 [transition:transform_.5s_cubic-bezier(.22,1,.36,1),opacity_.5s,height_.15s] motion-reduce:transition-none",
+                isCompact &&
+                  "mx-auto w-max max-w-full shadow-[0_3px_14px_rgb(0_0_0/12%)] ring-1 ring-inset ring-foreground/[0.07]",
                 "data-[position*=right]:right-0 data-[position*=right]:left-auto",
                 "data-[position*=left]:right-auto data-[position*=left]:left-0",
                 "data-[position*=center]:right-0 data-[position*=center]:left-0",
@@ -727,7 +738,8 @@ function Toasts({ position }: { position: ToastPosition }) {
                 "data-[position*=bottom]:data-starting-style:transform-[translateY(calc(100%+var(--toast-inset)))]",
                 "data-[position*=top]:data-[position*=right]:data-starting-style:transform-[translateX(calc(100%+var(--toast-inset)))_translateY(var(--toast-calc-offset-y))]",
                 "data-ending-style:opacity-0",
-                "data-ending-style:not-data-limited:not-data-swipe-direction:transform-[translateY(calc(100%+var(--toast-inset)))]",
+                "data-[position*=top]:data-ending-style:not-data-limited:not-data-swipe-direction:transform-[translateY(calc(-100%-var(--toast-inset)))]",
+                "data-[position*=bottom]:data-ending-style:not-data-limited:not-data-swipe-direction:transform-[translateY(calc(100%+var(--toast-inset)))]",
                 "data-[position*=top]:data-[position*=right]:data-ending-style:not-data-limited:not-data-swipe-direction:transform-[translateX(calc(100%+var(--toast-inset)))_translateY(var(--toast-calc-offset-y))]",
                 "data-ending-style:data-[swipe-direction=left]:transform-[translateX(calc(var(--toast-swipe-movement-x)-100%-var(--toast-inset)))_translateY(var(--toast-calc-offset-y))]",
                 "data-ending-style:data-[swipe-direction=right]:transform-[translateX(calc(var(--toast-swipe-movement-x)+100%+var(--toast-inset)))_translateY(var(--toast-calc-offset-y))]",
@@ -738,6 +750,7 @@ function Toasts({ position }: { position: ToastPosition }) {
                 "data-expanded:data-ending-style:data-[swipe-direction=up]:transform-[translateY(calc(var(--toast-swipe-movement-y)-100%-var(--toast-inset)))]",
                 "data-expanded:data-ending-style:data-[swipe-direction=down]:transform-[translateY(calc(var(--toast-swipe-movement-y)+100%+var(--toast-inset)))]",
               )}
+              data-compact-confirmation={isCompact ? "" : undefined}
               data-position={position}
               key={toast.id}
               onKeyDown={toast.transitionStatus === "ending" ? undefined : consumeToastEscape}
@@ -760,10 +773,15 @@ function Toasts({ position }: { position: ToastPosition }) {
                 dismissAfterVisibleMs={toast.data?.dismissAfterVisibleMs}
                 toastId={toast.id}
               />
-              <div className={toastCornerDismissClass}>
+              <div
+                className={cn(
+                  "absolute z-20 flex",
+                  isCompact ? "top-1/2 right-1.5 -translate-y-1/2" : "top-2 right-2",
+                )}
+              >
                 <button
                   aria-label={gt`Dismiss notification`}
-                  className={toastCornerOrbClass}
+                  className={toastDismissButtonClass}
                   data-slot="toast-close"
                   onClick={() =>
                     handleToastDismissClick(toastManager, toast.id, toast.data?.onClose)
@@ -777,10 +795,19 @@ function Toasts({ position }: { position: ToastPosition }) {
                 className={cn(
                   // overflow-x:clip preserves visible vertical overflow; hidden would force overflow-y:auto
                   // and clip detail panels.
-                  "pointer-events-auto min-h-0 overflow-y-visible pl-3.5 text-sm transition-opacity duration-250 [overflow-x:clip] data-expanded:opacity-100",
-                  stackedActionLayout
-                    ? "flex flex-col gap-2 py-2.5 pr-3.5"
-                    : cn("py-3", "flex items-center justify-between gap-1.5", inlineContentEndPad),
+                  "pointer-events-auto min-h-0 overflow-y-visible transition-opacity duration-250 [overflow-x:clip] data-expanded:opacity-100",
+                  isCompact
+                    ? "flex items-center py-2 ps-3 pe-8 text-[13px] leading-[18px]"
+                    : cn(
+                        "pl-3.5 text-sm",
+                        stackedActionLayout
+                          ? "flex flex-col gap-2 py-2.5 pr-3.5"
+                          : cn(
+                              "py-3",
+                              "flex items-center justify-between gap-1.5",
+                              inlineContentEndPad,
+                            ),
+                      ),
                   hideCollapsedContent &&
                     "not-data-expanded:pointer-events-none not-data-expanded:opacity-0",
                 )}
@@ -788,6 +815,7 @@ function Toasts({ position }: { position: ToastPosition }) {
                 <ToastBodyContent
                   {...bodyDescriptor}
                   actionProps={toast.actionProps}
+                  compact={isCompact}
                   toastData={toast.data}
                   toastDescription={toast.description}
                   toastType={toast.type}
@@ -867,10 +895,10 @@ function AnchoredToasts() {
                   </Toast.Content>
                 ) : (
                   <>
-                    <div className={toastCornerDismissClass}>
+                    <div className="absolute top-2 right-2 z-20 flex">
                       <button
                         aria-label={gt`Dismiss notification`}
-                        className={toastCornerOrbClass}
+                        className={toastDismissButtonClass}
                         data-slot="toast-close"
                         onClick={() =>
                           handleToastDismissClick(
