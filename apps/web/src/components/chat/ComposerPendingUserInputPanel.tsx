@@ -263,14 +263,16 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   );
   const questionTextAlign = promptDirection === "rtl" ? "text-right" : "text-left";
   const questionOptionsBody = (
-    <div id={questionTextId}>
-      <ChatMarkdown
-        text={activeQuestion.question}
-        cwd={cwd}
-        threadRef={threadRef}
-        lineBreaks
-        className={cn("pt-0.5 text-foreground/85", questionTextAlign)}
-      />
+    <>
+      <div id={questionTextId}>
+        <ChatMarkdown
+          text={activeQuestion.question}
+          cwd={cwd}
+          threadRef={threadRef}
+          lineBreaks
+          className={cn("pt-0.5 text-foreground/85", questionTextAlign)}
+        />
+      </div>
       {/* Rows span the header row's width so the radios align with the question text and the shortcut column sits under the dismiss button. */}
       <div
         ref={optionsRef}
@@ -350,7 +352,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
           );
         })}
       </div>
-    </div>
+    </>
   );
 
   if (embeddedInActivityPill) {
