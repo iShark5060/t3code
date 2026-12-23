@@ -49,7 +49,8 @@ jobs:
           }
 
           const files = [];
-          for (let page = 1; page <= 10; page += 1) {
+          let truncated = true;
+          for (let page = 1; page <= 50; page += 1) {
             const url = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}/pulls/${process.env.PR_NUMBER}/files?limit=50&page=${page}`;
             const response = await fetch(url, {
               headers: {
@@ -63,11 +64,17 @@ jobs:
             }
             const batch = await response.json();
             for (const file of batch) files.push(file.filename);
-            if (batch.length < 50) break;
+            if (batch.length < 50) {
+              truncated = false;
+              break;
+            }
           }
 
           console.log(files.join('\n'));
-          if (files.some((file) => relevant.test(file))) {
+          if (truncated) {
+            console.log('PR file list truncated; running pnpm audit');
+            setSkip('false');
+          } else if (files.some((file) => relevant.test(file))) {
             setSkip('false');
           } else {
             console.log('No dependency files changed; skipping pnpm audit');

@@ -31,6 +31,7 @@ const state = vi.hoisted(() => ({
   detailReads: [] as Array<string>,
   search: null as Record<string, string> | null,
   listTargets: [] as ReadonlyArray<{ environmentId: string }>,
+  localEnabled: true,
   remoteEnabled: false,
 }));
 const environmentId = EnvironmentId.make("env-1");
@@ -55,7 +56,7 @@ vi.mock(import("~/state/environments"), async (original) => ({
       {
         environmentId: "env-1",
         label: "Local",
-        entry: { enabled: true },
+        entry: { enabled: state.localEnabled },
         serverConfig: { environment: { capabilities: { issues: true } } },
       },
       {
@@ -124,6 +125,7 @@ vi.mock(import("~/state/use-atom-command"), async (original) => {
 
 import {
   ISSUES_PANEL_REF,
+  selectActiveRightPanelSurface,
   selectThreadRightPanelState,
   useRightPanelStore,
 } from "~/rightPanelStore";
@@ -135,6 +137,7 @@ function setup() {
   state.detailReads = [];
   state.search = null;
   state.listTargets = [];
+  state.localEnabled = true;
   state.remoteEnabled = false;
   const registry = AtomRegistry.make();
   state.registry = registry;
@@ -205,6 +208,47 @@ describe("IssuesPage targets", () => {
       expect(state.detailReads.some((target) => target.includes('"env-2"'))).toBe(true);
     });
   });
+
+  it("skips disabled issue and pull request tabs when closing the active tab", async () => {
+    using setupState = setup();
+    const store = useRightPanelStore.getState();
+    const issue = {
+      environmentId: "env-1",
+      projectId: "project-1",
+      tracker: "github",
+      scope: "owner/repo",
+    };
+    store.openIssue(ISSUES_PANEL_REF, { ...issue, key: "7" });
+    store.openIssue(ISSUES_PANEL_REF, { ...issue, environmentId: "env-2", key: "8" });
+    store.openPullRequest(ISSUES_PANEL_REF, {
+      environmentId: "env-2",
+      projectId: "project-1",
+      repository: "owner/repo",
+      number: 10,
+    });
+    store.openIssue(ISSUES_PANEL_REF, { ...issue, key: "9" });
+    const ui = () => (
+      <RegistryContext value={setupState.registry}>
+        <IssuesPage />
+      </RegistryContext>
+    );
+    await using screen = await render(ui());
+    const close = (key: string) => screen.getByRole("button", { name: `Close #${key}` });
+    const active = () =>
+      selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, ISSUES_PANEL_REF);
+    await expect.element(close("10")).not.toBeInTheDocument();
+    state.remoteEnabled = true;
+    await screen.rerender(ui());
+    await expect.element(close("10")).toBeVisible();
+    state.remoteEnabled = false;
+    await screen.rerender(ui());
+    await expect.element(close("10")).not.toBeInTheDocument();
+    await act(() => (close("7").element() as HTMLButtonElement).click());
+    expect(active()).toMatchObject({ kind: "issue", environmentId: "env-1", key: "9" });
+    await act(() => (close("9").element() as HTMLButtonElement).click());
+    expect(active()).toBeNull();
+    expect(panelSurfaces()).toHaveLength(2);
+  });
 });
 
 describe("IssuesPage selection", () => {
@@ -248,9 +292,10 @@ describe("IssuesPage selection", () => {
     setupState.registry.set(answers, [[environmentId, issuePage("7", "Selected issue", "next")]]);
     const listOnly = { who: "all", status: "open" };
     state.search = listOnly;
+    let pageKey = 0;
     const ui = () => (
       <RegistryContext value={setupState.registry}>
-        <IssuesPage />
+        <IssuesPage key={pageKey} />
       </RegistryContext>
     );
     await using screen = await render(ui());
@@ -275,6 +320,16 @@ describe("IssuesPage selection", () => {
     await screen.rerender(ui());
     await expect.element(row).toHaveAttribute("aria-current", "true");
     expect(panelOpen()).toBe(true);
+
+    state.localEnabled = false;
+    pageKey += 1;
+    await screen.rerender(ui());
+    state.search = listOnly;
+    await screen.rerender(ui());
+    state.localEnabled = true;
+    await screen.rerender(ui());
+    expect(panelOpen()).toBe(false);
+    expect(panelSurfaces()).toEqual(tabs);
   });
 
   it("copies the open issue link on Cmd/Ctrl+Shift+C with feedback", async () => {

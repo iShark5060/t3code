@@ -59,6 +59,6 @@ export function useComposerTypingGuard(
     onFocus,
     onBlur,
     onSend,
-    onReveal: () => dispatch({ type: "reveal" }),
+    onReveal: (ids: readonly string[]) => dispatch({ type: "reveal", requestIds: ids }),
   };
 }

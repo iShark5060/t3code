@@ -337,11 +337,15 @@ export const make = Effect.fn("OpenCodeServerLedger.make")(function* (input: {
 
   const stopGroup = Effect.fn("OpenCodeServerLedger.stopGroup")(function* (pgid: number) {
     signalGroup(pgid, "SIGTERM");
-    for (let attempt = 0; attempt < STOP_POLL_ATTEMPTS && groupExists(pgid); attempt++) {
+    for (
+      let attempt = 0;
+      attempt < STOP_POLL_ATTEMPTS && (yield* groupStillRunning(pgid));
+      attempt++
+    ) {
       yield* Effect.sleep(STOP_POLL_INTERVAL);
     }
     // The group never emptied, so its pgid cannot have been reused.
-    if (groupExists(pgid)) signalGroup(pgid, "SIGKILL");
+    if (yield* groupStillRunning(pgid)) signalGroup(pgid, "SIGKILL");
   });
 
   // Runs after the server is stopped so it cannot start more commands meanwhile.

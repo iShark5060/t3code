@@ -386,7 +386,7 @@ function turnFailure(
         code: streamIdleTimeout ? "STREAM_IDLE_TIMEOUT" : "NETWORK_ERROR",
         retryable: true,
       });
-      return step?.reachedModel === true
+      return step?.reachedModel === true && !failedCheckpoint
         ? { failure, threadDisposition: "reusable", resumeWith: "continue" }
         : reusable(failure);
     }
@@ -408,7 +408,7 @@ function turnFailure(
     retryable: rateLimited || transientNotFound || Number(httpStatus) >= 500,
     resetAt: resetAtFrom(errorDetails, now) ?? null,
   });
-  return transientNotFound
+  return transientNotFound && !failedCheckpoint
     ? { failure, threadDisposition: "reusable", resumeWith: "continue" }
     : reusable(failure);
 }

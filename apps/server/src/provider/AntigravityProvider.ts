@@ -750,9 +750,15 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         state.authRevision !== before.authRevision &&
         state.draft.auth.status === "unauthenticated"
       ) {
-        return [advertisedRuntimeModes, state] as const;
+        return [undefined, state] as const;
       }
       const { message: _previousMessage, ...draft } = state.draft;
+      // A degraded session/resume reply lists no modes; that says nothing about Auto, so keep the
+      // current answer, read here so a newer session's answer is not overwritten.
+      const supportedRuntimeModes =
+        advertisedRuntimeModes ??
+        (authoritative ? undefined : draft.supportedRuntimeModes) ??
+        RUNTIME_MODES_WITHOUT_AUTO;
       const email = state.authRevision === before.authRevision ? sessionEmail : draft.auth.email;
       const listed = buildAntigravityModelsFromSession(started.sessionSetupResult, thinkingLevels, {
         defaultModel: defaultModelSlug,
@@ -783,9 +789,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           },
           checkedAt: updatedAt,
           models: replacesCatalog ? listed : keepKnownModels(draft.models, listed),
-          ...(advertisedRuntimeModes === undefined
-            ? {}
-            : { supportedRuntimeModes: advertisedRuntimeModes }),
+          supportedRuntimeModes,
           supportsTextGeneration,
           ...(isOtherAccount(state, email) ? { usageLimits: undefined } : {}),
           ...(cwd
@@ -804,13 +808,13 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             : {}),
         },
       } satisfies AntigravityProviderState;
-      return [draft.supportedRuntimeModes, next] as const;
+      return [[draft.supportedRuntimeModes, supportedRuntimeModes] as const, next] as const;
     });
     // Only a health check publishes limits. Publish the cleared ones before any read of the new
     // account, so a failed read cannot leave the previous account's windows under this address.
     // Reads wait from the moment the address is stored; a sign-out meanwhile cancels the read.
     // Forked: a health check can take 90 seconds and the session has already started.
-    const previousModes = yield* accountChanged
+    const modeChange = yield* accountChanged
       ? Effect.uninterruptible(
           Effect.gen(function* () {
             pendingAccountClears += 1;
@@ -833,9 +837,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           }),
         )
       : storeSession;
-    if (advertisedRuntimeModes !== undefined) {
-      yield* rememberRuntimeModes(previousModes, advertisedRuntimeModes);
-    }
+    if (modeChange) yield* rememberRuntimeModes(...modeChange);
     if (!accountChanged && (!before.draft.usageLimits || before.draft.usageLimits.unavailable)) {
       yield* refreshUsage();
     }

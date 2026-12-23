@@ -7,6 +7,7 @@ import {
   endpointDefaultPreferenceKey,
   isQrShareableEndpoint,
   isServerNetworkAccessible,
+  isShareableOrigin,
   resolveAdvertisedEndpointPairingUrl,
   resolveCurrentOriginPairingUrl,
   resolveLocalVersionStatusLabel,
@@ -63,10 +64,17 @@ describe("resolveCurrentOriginPairingUrl", () => {
   it.each([
     ["t3code://app/settings/connections", null],
     ["http://127.0.0.1:3774/settings", null],
+    ["http://localhost:3774/settings", null],
+    ["http://0.0.0.0:3774/settings", null],
+    ["http://[::]:3774/settings", null],
+    ["http://[::ffff:127.0.0.1]:3774/settings", null],
+    ["http://[::ffff:0.0.0.0]:3774/settings", null],
+    ["http://192.168.1.5:3774/settings", "http://192.168.1.5:3774/pair#token=abc"],
     ["http://t3.localhost:3773/settings/connections", null],
     ["http://t3.localhost.:3773/settings", null],
     ["https://host.example.ts.net/settings", "https://host.example.ts.net/pair#token=abc"],
   ])("from %s", (href, expected) => {
+    expect(isShareableOrigin(href)).toBe(expected !== null);
     expect(resolveCurrentOriginPairingUrl("abc", href)).toBe(expected);
   });
 });

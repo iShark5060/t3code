@@ -105,6 +105,9 @@ const TITLEBAR_DARK_SYMBOL_COLOR = "#f8fafc";
 const MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS = 500;
 // Wide enough for the right panel to sit beside the chat instead of opening as a sheet.
 const THREAD_POPOUT_SIZE = { width: 1080, height: 800 } as const;
+const PREVIEW_POPOUT_FRAME_PREFIX = "t3-preview-popout:";
+const PREVIEW_POPOUT_SIZE = { width: 640, height: 400 } as const;
+const PREVIEW_POPOUT_MIN_SIZE = { width: 320, height: 220 } as const;
 const DEVELOPMENT_LOAD_RETRY_DELAYS_MS = [100, 250, 500, 1_000, 2_000] as const;
 const RENDERER_RECOVERY_RELOAD_DELAY_MS = 500;
 const RENDERER_RECOVERY_MAX_ATTEMPTS = 3;
@@ -471,9 +474,11 @@ export const make = Effect.gen(function* () {
       direction === "reset" ? 0 : webContents.getZoomLevel() + (direction === "in" ? 0.5 : -0.5),
     );
     if (environment.platform === "darwin") syncMacosWindowButtons(window);
-    for (const popout of threadPopouts.values()) {
+    for (const [frameName, popout] of threadPopouts) {
       popout.webContents.setZoomLevel(webContents.getZoomLevel());
-      if (environment.platform === "darwin") syncMacosWindowButtons(popout);
+      if (environment.platform === "darwin" && !frameName.startsWith(PREVIEW_POPOUT_FRAME_PREFIX)) {
+        syncMacosWindowButtons(popout);
+      }
     }
     // App zoom propagates to guests; restore each preview's own zoom.
     yield* previewManager.reapplyZoom();
@@ -857,6 +862,21 @@ export const make = Effect.gen(function* () {
         return openWebLink(details);
       }
       const { workAreaSize } = Electron.screen.getDisplayMatching(window.getBounds());
+      if (details.frameName.startsWith(PREVIEW_POPOUT_FRAME_PREFIX)) {
+        return {
+          action: "allow",
+          overrideBrowserWindowOptions: {
+            width: Math.min(PREVIEW_POPOUT_SIZE.width, workAreaSize.width),
+            height: Math.min(PREVIEW_POPOUT_SIZE.height, workAreaSize.height),
+            minWidth: PREVIEW_POPOUT_MIN_SIZE.width,
+            minHeight: PREVIEW_POPOUT_MIN_SIZE.height,
+            alwaysOnTop: true,
+            autoHideMenuBar: true,
+            backgroundColor: window.getBackgroundColor(),
+            ...iconOption,
+          },
+        };
+      }
       return {
         action: "allow",
         overrideBrowserWindowOptions: {
@@ -950,12 +970,13 @@ export const make = Effect.gen(function* () {
       }
     };
     window.webContents.on("did-create-window", (popout, { frameName }) => {
+      const isPreviewPopout = frameName.startsWith(PREVIEW_POPOUT_FRAME_PREFIX);
       threadPopouts.set(frameName, popout);
       // The app runs in this window's page. A covered or minimized page stops its frames,
       // timers and resize observers, which would freeze every pop-out it draws.
       holdBackgroundThrottlingOff(window.webContents, "thread-popouts", true);
       popout.webContents.setZoomLevel(window.webContents.getZoomLevel());
-      if (environment.platform === "darwin") {
+      if (environment.platform === "darwin" && !isPreviewPopout) {
         syncMacosWindowButtons(popout);
         // The page that draws the pop-out runs in this window, so it hears the pop-out's state here.
         // A pop-out opened from a full screen window starts full screen without an enter event.
@@ -980,7 +1001,7 @@ export const make = Effect.gen(function* () {
       // Cmd/Ctrl+W must reach its renderer instead of the hidden DevTools menu item.
       popout.webContents.on("before-input-event", (event, input) => {
         quitShortcutHandler(event, input);
-        handleCloseTabShortcut(popout, event, input);
+        if (!isPreviewPopout) handleCloseTabShortcut(popout, event, input);
       });
       // The document must stay the empty one the app draws into.
       popout.webContents.on("will-navigate", (event, url) => {
@@ -1525,8 +1546,13 @@ export const make = Effect.gen(function* () {
         syncWindowAppearance(window, titleBarOverlay, shouldUseDarkColors, environment.platform),
       );
       // Chromium makes a pop-out's window, so ElectronWindow does not know it has an overlay.
-      for (const popout of threadPopouts.values()) {
-        yield* syncWindowAppearance(popout, true, shouldUseDarkColors, environment.platform);
+      for (const [frameName, popout] of threadPopouts) {
+        yield* syncWindowAppearance(
+          popout,
+          !frameName.startsWith(PREVIEW_POPOUT_FRAME_PREFIX),
+          shouldUseDarkColors,
+          environment.platform,
+        );
       }
     }).pipe(Effect.withSpan("desktop.window.syncAppearance")),
   });

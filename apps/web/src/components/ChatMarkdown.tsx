@@ -222,7 +222,7 @@ import { PullRequestLinkPreview } from "./pullRequest/PullRequestLinkPreview";
 import { IssueLinkPreview, IssueLinkPreviewFallback } from "./issue/IssueLinkPreview";
 import { MarkdownCodeBlock, SuspenseShikiCodeBlock } from "./chat/MarkdownCodeBlock";
 import { createMarkdownRenderer, type MarkdownParseOptions } from "./chat/markdownRenderer";
-import type { MarkdownExtensions } from "../markdown/wordsHast";
+import { isMarkdownCodeBlock, type MarkdownExtensions } from "../markdown/wordsHast";
 import {
   type MarkdownIslandOptions,
   renderHastWithIslands,
@@ -2271,8 +2271,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       return <pre {...props}>{children}</pre>;
     }
 
-    // Words gives generated Markdown blocks a source position and leaves raw HTML unpositioned.
-    const rawHtml = !node?.position;
+    const rawHtml = !isMarkdownCodeBlock(node);
     const language = extractFenceLanguage(codeBlock.className);
     const fenceTitle = extractFenceTitle(extractPreCodeMeta(node));
     const highlightedCode = (

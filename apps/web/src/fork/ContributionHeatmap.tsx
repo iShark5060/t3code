@@ -1,9 +1,12 @@
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
+import { SettingsIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Button } from "../components/ui/button";
+import { RedactedSensitiveText } from "../components/settings/RedactedSensitiveText";
 import { Input } from "../components/ui/input";
+import { SharedTooltipTrigger } from "../components/ui/shared-tooltip";
 import { useSidebar } from "../components/ui/sidebar";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import {
@@ -80,34 +83,42 @@ export function ContributionHeatmap() {
     EMPTY_CONTRIBUTION_ACCOUNT,
     ContributionAccountSchema,
   );
-  const [fetched, setFetched] = useState<readonly ContributionEntry[] | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [editing, setEditing] = useState(account.username.trim() === "");
+  const [fetched, setFetched] = useState<{
+    readonly key: string;
+    readonly entries: readonly ContributionEntry[];
+  } | null>(null);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(account);
   const host = account.host;
   const baseUrl = account.baseUrl;
   const username = account.username.trim();
-  const savedAccount = { host, baseUrl, username };
-  const cached = username
-    ? contributionEntriesFromJson(readCache(accountCacheKey(savedAccount)))
-    : null;
-  const entries = fetched ?? cached;
+  const cacheKey = accountCacheKey({ host, baseUrl, username });
+  const showForm = editing || !username;
+  const failed = failedKey === cacheKey;
+  const cached = username ? contributionEntriesFromJson(readCache(cacheKey)) : null;
+  const entries = fetched?.key === cacheKey ? fetched.entries : cached;
+  const openConfig = () => {
+    setDraft(account);
+    setEditing(true);
+  };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads the selected public account's commit days
   useEffect(() => {
     if (!username) return;
     const current = { host, baseUrl, username };
+    const key = accountCacheKey(current);
     const controller = new AbortController();
     const refresh = () => {
       void loadEntries(current, controller.signal)
         .then((next) => {
           if (controller.signal.aborted) return;
-          writeCache(accountCacheKey(current), next);
-          setFetched(next);
-          setFailed(false);
+          writeCache(key, next);
+          setFetched({ key, entries: next });
+          setFailedKey(null);
         })
         .catch(() => {
-          if (!controller.signal.aborted) setFailed(true);
+          if (!controller.signal.aborted) setFailedKey(key);
         });
     };
     refresh();
@@ -134,36 +145,52 @@ export function ContributionHeatmap() {
   return (
     <section className="shrink-0 border-t border-sidebar-border/60 px-3 py-2">
       <div className="mb-1.5 flex items-baseline justify-between gap-2">
-        <h2 className="text-xs font-medium text-sidebar-foreground">{gt`Activity`}</h2>
-        {account.username.trim() ? (
+        <h2 className="text-xs font-medium text-sidebar-foreground">
+          <SharedTooltipTrigger
+            render={
+              <button
+                type="button"
+                className="group inline-flex items-center gap-1 rounded-sm hover:text-foreground"
+                onClick={editing && username ? () => setEditing(false) : openConfig}
+              >
+                {gt`Activity`}
+                <SettingsIcon className="size-3 text-sidebar-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
+              </button>
+            }
+            label={gt`Configure activity`}
+          />
+        </h2>
+        {editing && username ? (
           <button
             type="button"
-            className="truncate text-2xs text-sidebar-muted-foreground"
-            onClick={() => {
-              setDraft(account);
-              setEditing((open) => !open);
-            }}
+            className="text-2xs text-sidebar-muted-foreground hover:text-foreground"
+            onClick={() => setEditing(false)}
           >
-            {editing ? gt`Close` : account.username}
+            {gt`Close`}
           </button>
-        ) : null}
+        ) : (
+          <RedactedSensitiveText
+            key={username}
+            value={username}
+            ariaLabel={gt`Toggle account label visibility`}
+            revealTooltip={gt`Click to reveal account`}
+            hideTooltip={gt`Click to hide account`}
+            className="truncate"
+          />
+        )}
       </div>
-      {editing ? (
+      {showForm ? (
         <AccountForm
           draft={draft}
           onChange={setDraft}
           onSave={(next) => {
             setAccount(next);
-            setFetched(null);
-            setFailed(false);
-            setEditing(next.username.trim() === "");
+            setEditing(false);
           }}
           onClear={() => {
             setAccount(EMPTY_CONTRIBUTION_ACCOUNT);
             setDraft(EMPTY_CONTRIBUTION_ACCOUNT);
-            setFetched(null);
-            setFailed(false);
-            setEditing(true);
+            setEditing(false);
           }}
         />
       ) : (
@@ -171,8 +198,11 @@ export function ContributionHeatmap() {
           <p className="mb-1.5 truncate text-2xs text-sidebar-muted-foreground tabular-nums">
             {summary}
           </p>
-          <div
-            className="grid gap-0.75"
+          <button
+            type="button"
+            aria-label={gt`Configure activity`}
+            className="grid w-full cursor-pointer gap-0.75"
+            onClick={openConfig}
             style={{
               gridTemplateColumns: `repeat(${CONTRIBUTION_WEEKS}, minmax(0, 1fr))`,
               gridTemplateRows: "repeat(7, 1fr)",
@@ -181,7 +211,7 @@ export function ContributionHeatmap() {
           >
             {model
               ? model.cells.map((cell, index) => (
-                  <div
+                  <span
                     key={cell.day}
                     className="aspect-square rounded-xs"
                     style={{
@@ -192,7 +222,7 @@ export function ContributionHeatmap() {
                   />
                 ))
               : null}
-          </div>
+          </button>
         </>
       )}
     </section>

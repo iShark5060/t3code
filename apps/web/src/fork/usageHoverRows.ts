@@ -1,10 +1,16 @@
-import type { ServerProviderUsageWindow } from "@t3tools/contracts";
-import { remainingPercent, usageLimitDisplayPercent } from "@t3tools/shared/usageLimits";
+import type { ServerProvider, ServerProviderUsageWindow } from "@t3tools/contracts";
+import {
+  planUsageWindows,
+  remainingPercent,
+  usageLimitDisplayPercent,
+} from "@t3tools/shared/usageLimits";
 
-const CURSOR_SHORT: Record<string, string> = {
+const NAMED_SHORT: Record<string, string> = {
   totalPercentUsed: "All",
   autoPercentUsed: "Auto",
   apiPercentUsed: "API",
+  seven_day_sonnet: "Sonnet",
+  seven_day_opus: "Opus",
 };
 
 const CURSOR_RANK: Record<string, number> = {
@@ -14,7 +20,7 @@ const CURSOR_RANK: Record<string, number> = {
 };
 
 export interface UsageHoverAccount {
-  readonly driver: string;
+  readonly driver: ServerProvider["driver"];
   readonly label: string;
   readonly windows: readonly ServerProviderUsageWindow[];
 }
@@ -22,17 +28,19 @@ export interface UsageHoverAccount {
 export interface UsageHoverBar {
   readonly id: string;
   readonly short: string;
+  readonly title: string;
   readonly displayed: number;
+  readonly secondary: boolean;
 }
 
 export interface UsageHoverRow {
-  readonly driver: string;
+  readonly driver: ServerProvider["driver"];
   readonly label: string;
   readonly bars: readonly UsageHoverBar[];
 }
 
 export function shortUsageLabel(window: ServerProviderUsageWindow): string {
-  const named = CURSOR_SHORT[window.id];
+  const named = NAMED_SHORT[window.id];
   if (named) return named;
   if (window.label.includes(" · ")) return window.label.split(" · ").slice(1).join(" · ");
   const mins = window.windowDurationMins;
@@ -71,8 +79,8 @@ function poolWindows(driver: string, accounts: readonly UsageHoverAccount[]) {
     }
   >();
   for (const account of accounts) {
-    for (const window of account.windows) {
-      const key = driver === "codex" ? window.kind : `${window.kind}:${window.id}`;
+    for (const window of planUsageWindows(driver, account.windows)) {
+      const key = `${window.kind}:${window.id}`;
       const group = groups.get(key);
       if (!group) {
         groups.set(key, { window, usedSum: window.usedPercent, count: 1 });
@@ -97,7 +105,7 @@ export function buildUsageHoverRows(
   accounts: readonly UsageHoverAccount[],
   showUsed: boolean,
 ): UsageHoverRow[] {
-  const byDriver = new Map<string, UsageHoverAccount[]>();
+  const byDriver = new Map<ServerProvider["driver"], UsageHoverAccount[]>();
   for (const account of accounts) {
     if (account.windows.length === 0) continue;
     const list = byDriver.get(account.driver);
@@ -115,7 +123,9 @@ export function buildUsageHoverRows(
       bars: windows.map((window) => ({
         id: window.id,
         short: shortUsageLabel(window),
+        title: window.label,
         displayed: usageLimitDisplayPercent(remainingPercent(window), showUsed),
+        secondary: driver === "antigravity" && window.id.toLowerCase().startsWith("3p-"),
       })),
     });
   }

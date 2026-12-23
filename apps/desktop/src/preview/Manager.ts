@@ -76,7 +76,11 @@ import {
   PREVIEW_PICTURE_IN_PICTURE_FRAME_CHANNEL,
   PREVIEW_PICTURE_IN_PICTURE_INPUT_CHANNEL,
 } from "../ipc/channels.ts";
-import { applyPictureInPictureInput, parsePictureInPictureInput } from "./pictureInPictureInput.ts";
+import {
+  PICTURE_IN_PICTURE_WINDOW_SCRIPT,
+  applyPictureInPictureInput,
+  parsePictureInPictureInput,
+} from "./pictureInPictureInput.ts";
 import * as DesktopBrowserHost from "./DesktopBrowserHost.ts";
 import { flattenBitmapOntoWhite } from "./flattenOntoWhite.ts";
 import * as PreviewPasskeys from "./Passkeys.ts";
@@ -216,71 +220,7 @@ const buildPreviewPictureInPictureDataUrl = (): string => {
   </head>
   <body>
     <img id="preview-frame" alt="Live browser preview" tabindex="0">
-    <script>
-      const frame = document.getElementById("preview-frame");
-      const modifiersOf = (event) => {
-        const modifiers = [];
-        if (event.shiftKey) modifiers.push("shift");
-        if (event.controlKey) modifiers.push("control");
-        if (event.altKey) modifiers.push("alt");
-        if (event.metaKey) modifiers.push("meta");
-        return modifiers;
-      };
-      const modifierBits = (event) =>
-        (event.altKey ? 1 : 0) + (event.controlKey ? 2 : 0) + (event.metaKey ? 4 : 0) + (event.shiftKey ? 8 : 0);
-      const buttonOf = (button) => (button === 1 ? "middle" : button === 2 ? "right" : "left");
-      const sendPointer = (type, action, event) => {
-        window.previewPictureInPicture.sendInput({
-          type,
-          action,
-          clientX: event.clientX,
-          clientY: event.clientY,
-          viewWidth: window.innerWidth,
-          viewHeight: window.innerHeight,
-          button: buttonOf(event.button),
-          clickCount: event.detail || 1,
-          deltaX: event.deltaX,
-          deltaY: event.deltaY,
-          modifiers: modifiersOf(event),
-        });
-      };
-      window.previewPictureInPicture.onFrame((next) => {
-        frame.src = "data:image/jpeg;base64," + next.data;
-      });
-      frame.addEventListener("pointerdown", (event) => {
-        frame.focus();
-        frame.setPointerCapture(event.pointerId);
-        sendPointer("mouse", "down", event);
-      });
-      frame.addEventListener("pointermove", (event) => sendPointer("mouse", "move", event));
-      frame.addEventListener("pointerup", (event) => sendPointer("mouse", "up", event));
-      frame.addEventListener("wheel", (event) => {
-        event.preventDefault();
-        sendPointer("wheel", undefined, event);
-      }, { passive: false });
-      frame.addEventListener("contextmenu", (event) => event.preventDefault());
-      window.addEventListener("keydown", (event) => {
-        if (event.isComposing) return;
-        event.preventDefault();
-        window.previewPictureInPicture.sendInput({
-          type: "key",
-          action: "down",
-          key: event.key,
-          text: event.key.length === 1 && !event.controlKey && !event.metaKey && !event.altKey ? event.key : "",
-          modifiers: modifierBits(event),
-        });
-      });
-      window.addEventListener("keyup", (event) => {
-        event.preventDefault();
-        window.previewPictureInPicture.sendInput({
-          type: "key",
-          action: "up",
-          key: event.key,
-          text: "",
-          modifiers: modifierBits(event),
-        });
-      });
-    </script>
+    <script>${PICTURE_IN_PICTURE_WINDOW_SCRIPT}</script>
   </body>
 </html>`;
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
@@ -511,7 +451,72 @@ interface PictureInPictureSession {
   readonly ready: Deferred.Deferred<void, PreviewManagerError>;
   readonly initializationScope: Scope.Closeable;
   guestSize: { width: number; height: number };
+  lastFrameSize: { width: number; height: number } | null;
+  displayScale: number;
 }
+
+const refreshPictureInPictureGuestSize = (
+  wc: Electron.WebContents,
+  session: PictureInPictureSession,
+  frameSize?: { readonly width: number; readonly height: number },
+): void => {
+  if (frameSize) {
+    if (
+      session.lastFrameSize?.width === frameSize.width &&
+      session.lastFrameSize?.height === frameSize.height
+    ) {
+      return;
+    }
+    session.lastFrameSize = { width: frameSize.width, height: frameSize.height };
+    session.guestSize = {
+      width: frameSize.width / session.displayScale,
+      height: frameSize.height / session.displayScale,
+    };
+  }
+  void wc
+    .executeJavaScript("({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})")
+    .then((measured: unknown) => {
+      if (
+        wc.isDestroyed() ||
+        typeof measured !== "object" ||
+        measured === null ||
+        !("width" in measured) ||
+        !("height" in measured) ||
+        typeof measured.width !== "number" ||
+        typeof measured.height !== "number" ||
+        !(measured.width > 0 && measured.height > 0)
+      ) {
+        return;
+      }
+      const rawZoom = wc.getZoomFactor();
+      const zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
+      const dpr =
+        "dpr" in measured &&
+        typeof measured.dpr === "number" &&
+        Number.isFinite(measured.dpr) &&
+        measured.dpr > 0
+          ? measured.dpr
+          : null;
+      if (dpr !== null) {
+        const displayScale = dpr / zoom;
+        if (Number.isFinite(displayScale) && displayScale > 0) {
+          session.displayScale = displayScale;
+          if (session.lastFrameSize) {
+            session.guestSize = {
+              width: session.lastFrameSize.width / displayScale,
+              height: session.lastFrameSize.height / displayScale,
+            };
+            return;
+          }
+        }
+      }
+      session.guestSize = {
+        width: measured.width * zoom,
+        height: measured.height * zoom,
+      };
+    })
+    .catch(() => undefined);
+};
 
 interface PendingRecording {
   readonly tabId: string;
@@ -3309,27 +3314,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     const pictureInPictureWindow = pictureInPictureSession?.window;
     if (!pictureInPictureSession || !pictureInPictureWindow || pictureInPictureWindow.isDestroyed())
       return;
-    if (
-      pictureInPictureSession.guestSize.width !== frame.width ||
-      pictureInPictureSession.guestSize.height !== frame.height
-    ) {
-      void wc
-        .executeJavaScript("({width:innerWidth,height:innerHeight})")
-        .then((size: unknown) => {
-          if (
-            typeof size !== "object" ||
-            size === null ||
-            !("width" in size) ||
-            !("height" in size) ||
-            typeof size.width !== "number" ||
-            typeof size.height !== "number" ||
-            !(size.width > 0 && size.height > 0)
-          )
-            return;
-          pictureInPictureSession.guestSize = { width: size.width, height: size.height };
-        })
-        .catch(() => undefined);
-    }
+    refreshPictureInPictureGuestSize(wc, pictureInPictureSession, {
+      width: frame.width,
+      height: frame.height,
+    });
     yield* Effect.gen(function* () {
       const previousAspectRatio = (yield* Ref.get(pictureInPictureAspectRatiosRef)).get(tabId);
       const aspectRatio = frame.width / frame.height;
@@ -3613,6 +3601,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           ready,
           initializationScope,
           guestSize: { width: 1280, height: 720 },
+          lastFrameSize: null,
+          displayScale: 1,
         };
         const onClosed = () => {
           runFork(
@@ -3632,31 +3622,13 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             }),
           );
         };
-        const refreshGuestSize = () => {
-          void wc
-            .executeJavaScript("({width:innerWidth,height:innerHeight})")
-            .then((size: unknown) => {
-              if (
-                typeof size !== "object" ||
-                size === null ||
-                !("width" in size) ||
-                !("height" in size) ||
-                typeof size.width !== "number" ||
-                typeof size.height !== "number" ||
-                !(size.width > 0 && size.height > 0)
-              )
-                return;
-              session.guestSize = { width: size.width, height: size.height };
-            })
-            .catch(() => undefined);
-        };
         const onPictureInPictureInput = (_event: unknown, channel: unknown, raw: unknown) => {
           if (channel !== PREVIEW_PICTURE_IN_PICTURE_INPUT_CHANNEL) return;
           const input = parsePictureInPictureInput(raw);
           if (!input || wc.isDestroyed()) return;
           applyPictureInPictureInput(wc, input, session.guestSize);
         };
-        refreshGuestSize();
+        refreshPictureInPictureGuestSize(wc, session);
         const pipWebContents = pictureInPictureWindow.webContents;
         yield* attempt(
           {

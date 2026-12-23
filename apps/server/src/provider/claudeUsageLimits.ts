@@ -169,7 +169,15 @@ function streamedWindow(
 ): ServerProviderUsageWindow | undefined {
   const usedPercent = utilization * 100;
   const resetsAt = isoFromEpochSeconds(resetsAtSeconds);
-  if (type in WINDOWS) return makeWindow(type, usedPercent, resetsAt);
+  if (type in WINDOWS) {
+    const window = makeWindow(type, usedPercent, resetsAt);
+    if (resetsAt) {
+      return window;
+    }
+    // Omit duration without a reset so borrowed weekly timestamps do not gain session pace.
+    const { windowDurationMins: _, ...withoutDuration } = window;
+    return withoutDuration;
+  }
   if (type === OVERAGE_INCLUDED_EVENT_TYPE && names.overageIncluded) {
     return scopedWindow(names.overageIncluded, usedPercent, resetsAt);
   }
@@ -285,7 +293,8 @@ export function claudeUsageResponseToLimits(input: {
     weekly?.resetsAt &&
     weekly.usedPercent >= 100
   ) {
-    windows[windows.indexOf(session)] = { ...session, resetsAt: weekly.resetsAt };
+    const { windowDurationMins: _, ...unstartedSession } = session;
+    windows[windows.indexOf(session)] = { ...unstartedSession, resetsAt: weekly.resetsAt };
   }
   // The CLI's overage allowlist currently has one model; events refer to its first entry.
   let overageIncluded: string | undefined;

@@ -9,22 +9,35 @@ function typing() {
 }
 
 describe("composer typing guard", () => {
-  it.each(["send", "blur", "reveal"] as const)(
-    "keeps a focused draft through a pause until %s",
-    (type) => {
-      let state = updateComposerTypingGuard(typing(), {
-        type: "requests",
-        requestIds: ["question", "approval"],
-        draftQuestionIds: ["question"],
-        now: 1200,
-      });
-      expect([...state.held]).toEqual(["question", "approval"]);
-      state = updateComposerTypingGuard(state, { type: "idle", draftQuestionIds: ["question"] });
-      expect([...state.held]).toEqual(["question"]);
-      state = updateComposerTypingGuard(state, { type });
-      expect([...state.held]).toEqual([]);
-    },
-  );
+  it.each(["send", "blur"] as const)("keeps a focused draft through a pause until %s", (type) => {
+    let state = updateComposerTypingGuard(typing(), {
+      type: "requests",
+      requestIds: ["question", "approval"],
+      draftQuestionIds: ["question"],
+      now: 1200,
+    });
+    expect([...state.held]).toEqual(["question", "approval"]);
+    state = updateComposerTypingGuard(state, { type: "idle", draftQuestionIds: ["question"] });
+    expect([...state.held]).toEqual(["question"]);
+    state = updateComposerTypingGuard(state, { type });
+    expect([...state.held]).toEqual([]);
+  });
+
+  it("keeps concurrent and newly arriving approvals held when revealing a question", () => {
+    let state = updateComposerTypingGuard(typing(), {
+      type: "requests",
+      requestIds: ["question", "approval"],
+      now: 1200,
+    });
+    state = updateComposerTypingGuard(state, { type: "reveal", requestIds: ["question"] });
+    expect([...state.held]).toEqual(["approval"]);
+    state = updateComposerTypingGuard(state, {
+      type: "requests",
+      requestIds: ["question", "approval", "another"],
+      now: 1300,
+    });
+    expect([...state.held]).toEqual(["approval", "another"]);
+  });
 
   it("protects a question arriving after a pause until the draft is cleared", () => {
     const state = updateComposerTypingGuard(typing(), {

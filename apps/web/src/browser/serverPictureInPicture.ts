@@ -19,6 +19,7 @@ export interface ServerPictureInPictureSession {
 let active: (ServerPictureInPictureSession & { readonly stop: () => void }) | null = null;
 const listeners = new Set<() => void>();
 let openedPopouts = 0;
+let openRequestId = 0;
 
 const emit = () => {
   for (const listener of listeners) listener();
@@ -60,13 +61,15 @@ export function useServerPictureInPictureSession(): ServerPictureInPictureSessio
 }
 
 export function closeServerPictureInPicture(): void {
+  openRequestId += 1;
   const current = active;
+  if (!current) return;
   active = null;
-  current?.stop();
+  current.stop();
   emit();
 }
 
-async function openPopoutWindow(): Promise<Window> {
+async function openPopoutWindow(requestId: number): Promise<Window | null> {
   const pictureInPicture = documentPictureInPicture();
   if (pictureInPicture) {
     try {
@@ -74,10 +77,14 @@ async function openPopoutWindow(): Promise<Window> {
     } catch {
       // Document PiP can refuse after the user gesture is gone; a normal window still works.
     }
+    if (requestId !== openRequestId) return null;
   }
   openedPopouts += 1;
   const name = `t3-preview-popout:${openedPopouts}`;
-  await window.desktopBridge?.allowThreadPopout(name);
+  if (window.desktopBridge) {
+    await window.desktopBridge.allowThreadPopout(name);
+    if (requestId !== openRequestId) return null;
+  }
   const child = window.open("about:blank", name, "popup=yes,width=640,height=400");
   if (child === null) throw new Error("The preview window could not be opened.");
   return child;
@@ -91,31 +98,45 @@ export async function openServerPictureInPicture(input: {
   readonly seed?: HTMLCanvasElement | null;
 }): Promise<void> {
   closeServerPictureInPicture();
-  const child = await openPopoutWindow();
+  const requestId = openRequestId;
+  const child = await openPopoutWindow(requestId);
+  if (child === null) return;
+  if (requestId !== openRequestId || child.closed) {
+    if (!child.closed) child.close();
+    return;
+  }
   makeNodesWithThisDocument(child.document);
   const stopMirroringStyles = mirrorDocumentStyles(child.document);
-  child.document.documentElement.style.height = "100%";
-  child.document.body.style.cssText = "margin:0;height:100%;overflow:hidden";
-  const mount = child.document.createElement("div");
-  mount.style.cssText = "height:100%";
-  child.document.body.append(mount);
-  const onLeave = () => {
-    if (active === current) closeServerPictureInPicture();
-  };
-  const current: ServerPictureInPictureSession & { readonly stop: () => void } = {
-    key: serverPictureInPictureKey(input.threadId, input.tabId),
-    environmentId: input.environmentId,
-    threadId: input.threadId,
-    tabId: input.tabId,
-    window: child,
-    mount,
-    stop: () => {
-      child.removeEventListener("pagehide", onLeave);
-      stopMirroringStyles();
-      if (!child.closed) child.close();
-    },
-  };
-  child.addEventListener("pagehide", onLeave);
-  active = current;
-  emit();
+  try {
+    child.document.documentElement.style.height = "100%";
+    child.document.body.style.cssText = "margin:0;height:100%;overflow:hidden";
+    const mount = child.document.createElement("div");
+    mount.style.cssText = "height:100%";
+    child.document.body.append(mount);
+    const onLeave = () => {
+      if (active === current) closeServerPictureInPicture();
+    };
+    const current: ServerPictureInPictureSession & { readonly stop: () => void } = {
+      key: serverPictureInPictureKey(input.threadId, input.tabId),
+      environmentId: input.environmentId,
+      threadId: input.threadId,
+      tabId: input.tabId,
+      window: child,
+      mount,
+      stop: () => {
+        window.removeEventListener("pagehide", onLeave);
+        child.removeEventListener("pagehide", onLeave);
+        stopMirroringStyles();
+        if (!child.closed) child.close();
+      },
+    };
+    window.addEventListener("pagehide", onLeave);
+    child.addEventListener("pagehide", onLeave);
+    active = current;
+    emit();
+  } catch (error) {
+    stopMirroringStyles();
+    if (!child.closed) child.close();
+    throw error;
+  }
 }

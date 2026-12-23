@@ -311,12 +311,24 @@ const readCodeWorkspaceFolders = Effect.fn("WorkspaceFolders.readCodeWorkspaceFo
   });
 });
 
+const readIgnoredRepositories = Effect.fnUntraced(function* (root: string) {
+  const path = yield* Path.Path;
+  return (
+    parseT3ProjectFile(
+      yield* readRegularFile(path.join(root, T3_PROJECT_FILE_NAME)).pipe(
+        Effect.orElseSucceed(() => ""),
+      ),
+    )?.ignoreRepositories ?? []
+  ).map((entry) => path.resolve(root, entry));
+});
+
 /**
  * Finds the repositories under `workspaceRoot` and the folders its `.code-workspace` file lists.
  */
 const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   input: WorkspaceScanFoldersInput,
   limit: number = PROJECT_TRACKED_FOLDERS_MAX,
+  ignoredRepositories?: readonly string[],
 ): Effect.fn.Return<
   WorkspaceScanFoldersResult,
   WorkspaceFoldersError,
@@ -381,7 +393,15 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
       yield* readRegularFile(path.join(root, ".gitmodules")).pipe(Effect.orElseSucceed(() => "")),
     ),
   );
+  const ignored = ignoredRepositories ?? (yield* readIgnoredRepositories(root));
+  const isIgnored = (folderPath: string) =>
+    ignored.some((entry) => isWithinRoot(path, folderPath, entry));
+  const realIgnored = yield* Effect.forEach(ignored, realPath, {
+    concurrency: DETECTION_CONCURRENCY,
+  });
   const realRoot = yield* realPath(root);
+  // Ignoring a link to the project or a parent must not exclude every checkout inside it.
+  const ignoredTargets = realIgnored.filter((entry) => !isWithinRoot(path, realRoot, entry));
   const resolved = yield* Effect.forEach(
     [
       ...(listed ?? []).map((folder) => ({ ...folder, source: "code-workspace" as const })),
@@ -394,6 +414,8 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   const candidates = resolved.flatMap(({ folder, real }) => {
     // The scanned folder and its parents are never tracked, however a symlink names them.
     if (seen.has(real) || isWithinRoot(path, realRoot, real)) return [];
+    if (isIgnored(folder.path) || ignoredTargets.some((entry) => isWithinRoot(path, real, entry)))
+      return [];
     seen.add(real);
     // Submodules follow their parent repository.
     return submodules.has(path.relative(root, folder.path).split(path.sep).join("/"))
@@ -432,25 +454,17 @@ export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* 
   const path = yield* Path.Path;
   const { realPath, ownsHistory } = yield* folderProbes;
   const root = path.resolve(expandHomePath(workspaceRoot.trim(), yield* HostProcess.HomeDirectory));
-  const ignored = (
-    parseT3ProjectFile(
-      yield* readRegularFile(path.join(root, T3_PROJECT_FILE_NAME)).pipe(
-        Effect.orElseSucceed(() => ""),
-      ),
-    )?.ignoreRepositories ?? []
-  ).map((entry) => path.resolve(root, entry));
+  const ignored = yield* readIgnoredRepositories(root);
   // Everything the scan could find would be dropped, so skip the walk.
   if (ignored.some((entry) => isWithinRoot(path, root, entry))) return [];
   // Uncapped: the folders outside the project are dropped below, and must not use up the room.
-  const scan = yield* scanFolders({ workspaceRoot }, Number.POSITIVE_INFINITY).pipe(Effect.option);
+  const scan = yield* scanFolders({ workspaceRoot }, Number.POSITIVE_INFINITY, ignored).pipe(
+    Effect.option,
+  );
   if (Option.isNone(scan)) return [];
   const realRoot = yield* realPath(root);
   const inside = yield* Effect.filter(
-    scan.value.folders.filter(
-      (folder) =>
-        folder.isGitRepository &&
-        !ignored.some((entry) => folder.path === entry || isWithinRoot(path, folder.path, entry)),
-    ),
+    scan.value.folders.filter((folder) => folder.isGitRepository),
     // A link to a repository elsewhere is not inside the project, whatever its name says, and a
     // worktree a workspace file lists follows another repository.
     (folder) =>
