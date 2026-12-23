@@ -30,6 +30,27 @@ describe("toastManager", () => {
     await expect.element(page.getByText(whole.trim())).not.toHaveClass("line-clamp-4");
   });
 
+  it("defaults to top-center and marks title-only confirmations compact", async () => {
+    toastManager.add({ type: "success", title: "Copied link" });
+    toastManager.add({ type: "info", title: "Detailed note", description: "More context here." });
+
+    await using _screen = await render(<ToastProvider>{null}</ToastProvider>);
+
+    expect(document.querySelector("[data-slot=toast-viewport]")).toHaveAttribute(
+      "data-position",
+      "top-center",
+    );
+    const compactToast =
+      page.getByText("Copied link").element().closest("[data-slot=toast-root]") ??
+      page.getByText("Copied link").element().closest("[data-position]");
+    const detailedToast = page
+      .getByText("Detailed note")
+      .element()
+      .closest("[data-compact-confirmation]");
+    expect(compactToast).toHaveAttribute("data-compact-confirmation");
+    expect(detailedToast).toBeNull();
+  });
+
   it("keeps the empty anchored toast viewport out of the accessibility tree", async () => {
     await using _screen = await render(<AnchoredToastProvider>{null}</AnchoredToastProvider>);
 

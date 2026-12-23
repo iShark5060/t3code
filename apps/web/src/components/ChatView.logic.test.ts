@@ -26,7 +26,11 @@ import {
 } from "./chat/threadSubagentsPanel.logic";
 import { NodeId, TurnItemId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { resolveThreadErrorBanner } from "./ChatView.logic";
+import { isThreadErrorShownInTimeline, resolveThreadErrorBanner } from "./ChatView.logic";
+import {
+  CHATGPT_USAGE_LIMIT_CODE,
+  CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
+} from "@t3tools/shared/usageLimits";
 import { ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
 import { deriveProviderInstanceEntries } from "../providerInstances";
 import { ensureInlineContextReferences } from "@t3tools/client-runtime/composer-editor/inline-context-references";
@@ -1166,5 +1170,77 @@ describe("reconcileProjectedSubagent", () => {
     expect(reconciled?.startedAt).toBe("2026-03-29T00:00:12.000Z");
     expect(reconciled?.completedAt).toBe("2026-03-29T00:00:20.000Z");
     expect(reconciled?.result).toBeNull();
+  });
+});
+
+describe("isThreadErrorShownInTimeline", () => {
+  const makeErrorRow = (message: string, position = 1) =>
+    ({
+      position,
+      visibility: "local",
+      item: {
+        id: TurnItemId.make(`err-${position}`),
+        threadId: ThreadId.make("thread-1"),
+        type: "error",
+        status: "failed",
+        failure: { class: "unknown", message },
+      },
+    }) as Parameters<typeof isThreadErrorShownInTimeline>[0]["turnItems"][number];
+
+  it("suppresses a server runtime error already shown as the latest timeline error", () => {
+    expect(
+      isThreadErrorShownInTimeline({
+        threadError: "stream disconnected before completion: Connection reset by peer",
+        threadErrorIsServerRuntimeError: true,
+        errorCode: null,
+        turnItems: [
+          makeErrorRow("older error", 1),
+          makeErrorRow("stream disconnected before completion: Connection reset by peer", 2),
+        ],
+      }),
+    ).toBe(true);
+    expect(
+      isThreadErrorShownInTimeline({
+        threadError: JSON.stringify({ error: { message: "Connection reset by peer" } }),
+        threadErrorIsServerRuntimeError: true,
+        errorCode: null,
+        turnItems: [makeErrorRow("Connection reset by peer")],
+      }),
+    ).toBe(true);
+  });
+
+  it("keeps local/draft errors, ChatGPT usage limit banners, and mismatched errors", () => {
+    expect(
+      isThreadErrorShownInTimeline({
+        threadError: "Connection reset by peer",
+        threadErrorIsServerRuntimeError: false,
+        errorCode: null,
+        turnItems: [makeErrorRow("Connection reset by peer")],
+      }),
+    ).toBe(false);
+    expect(
+      isThreadErrorShownInTimeline({
+        threadError: "Usage limit reached",
+        threadErrorIsServerRuntimeError: true,
+        errorCode: CHATGPT_USAGE_LIMIT_CODE,
+        turnItems: [makeErrorRow("Usage limit reached")],
+      }),
+    ).toBe(false);
+    expect(
+      isThreadErrorShownInTimeline({
+        threadError: "Workspace usage limit reached",
+        threadErrorIsServerRuntimeError: true,
+        errorCode: CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
+        turnItems: [makeErrorRow("Workspace usage limit reached")],
+      }),
+    ).toBe(false);
+    expect(
+      isThreadErrorShownInTimeline({
+        threadError: "Different error",
+        threadErrorIsServerRuntimeError: true,
+        errorCode: null,
+        turnItems: [makeErrorRow("Connection reset by peer")],
+      }),
+    ).toBe(false);
   });
 });

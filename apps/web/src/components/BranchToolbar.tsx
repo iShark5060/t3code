@@ -136,6 +136,8 @@ export interface BranchToolbarHandle {
 
 interface BranchToolbarProps {
   layout?: "composer" | "panel";
+  /** Renders inline inside the sleek composer tray without its own glass backing or top padding. */
+  embeddedInTray?: boolean;
   panelSection?: "all" | "machine" | "workspace" | "branch";
   /** Marks the machine row's icon with local checkout or worktree, for when no workspace row shows. */
   badgeWorkspaceMode?: boolean;
@@ -731,6 +733,7 @@ function useLabelsOverflow(): readonly [
 
 export const BranchToolbar = memo(function BranchToolbar({
   layout = "composer",
+  embeddedInTray = false,
   panelSection = "all",
   badgeWorkspaceMode = false,
   machineRowHidden = false,
@@ -911,15 +914,8 @@ export const BranchToolbar = memo(function BranchToolbar({
     );
   }
 
-  return (
-    <ComposerSurface.ContextStrip
-      ref={attachStrip}
-      data-compact={labelsOverflow ? "" : undefined}
-      className={cn(
-        "gap-1 text-xs font-normal text-foreground/70 dark:text-muted-foreground",
-        showBaseBranchHint && "flex-wrap",
-      )}
-    >
+  const composerStripContent = (
+    <>
       {showGitControls ? (
         <div className="contents @xl/composer-surface:hidden">
           <RunContextSelector {...runContextProps} />
@@ -930,7 +926,7 @@ export const BranchToolbar = memo(function BranchToolbar({
           className={cn(
             "min-h-7 min-w-10 items-center gap-1 sm:min-h-6",
             showGitControls ? "hidden @xl/composer-surface:flex" : "flex",
-            showBaseBranchHint ? "shrink-0" : "flex-1",
+            showBaseBranchHint ? "shrink-0" : embeddedInTray ? "min-w-0 shrink" : "flex-1",
           )}
         >
           {showEnvironmentIndicator && availableEnvironments && (
@@ -944,7 +940,7 @@ export const BranchToolbar = memo(function BranchToolbar({
                 {...(showEnvironmentPicker ? { onEnvironmentChange } : {})}
                 {...(addTargets.length > 0 ? { onAddToMachine: () => onAddToMachine(null) } : {})}
               />
-              {showGitControls ? (
+              {showGitControls && !embeddedInTray ? (
                 <Separator
                   orientation="vertical"
                   className="mx-0.5 h-3.5!"
@@ -992,7 +988,10 @@ export const BranchToolbar = memo(function BranchToolbar({
         <BranchToolbarBranchSelector
           forceNewWorktree={forceNewWorktree}
           ref={branchSelectorRef}
-          className="min-w-0 flex-initial justify-end @xl/composer-surface:ml-auto"
+          className={cn(
+            "min-w-0 flex-initial justify-end",
+            !embeddedInTray && "@xl/composer-surface:ml-auto",
+          )}
           environmentId={environmentId}
           threadId={threadId}
           {...(draftId ? { draftId } : {})}
@@ -1007,6 +1006,35 @@ export const BranchToolbar = memo(function BranchToolbar({
         />
       )}
       {trailing}
+    </>
+  );
+
+  if (embeddedInTray) {
+    return (
+      <div
+        ref={attachStrip}
+        data-slot="composer-context-strip"
+        data-compact={labelsOverflow ? "" : undefined}
+        className={cn(
+          "flex min-w-0 items-center gap-1 overflow-x-clip text-xs font-normal text-muted-foreground",
+          showBaseBranchHint && "flex-wrap",
+        )}
+      >
+        {composerStripContent}
+      </div>
+    );
+  }
+
+  return (
+    <ComposerSurface.ContextStrip
+      ref={attachStrip}
+      data-compact={labelsOverflow ? "" : undefined}
+      className={cn(
+        "gap-1 text-xs font-normal text-foreground/70 dark:text-muted-foreground",
+        showBaseBranchHint && "flex-wrap",
+      )}
+    >
+      {composerStripContent}
     </ComposerSurface.ContextStrip>
   );
 });

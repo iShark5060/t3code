@@ -26,6 +26,7 @@ import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   ComposerEffortColumn,
+  ComposerEffortControl,
   ComposerPickerFooter,
   describeComposerEffort,
 } from "./ComposerModelEffort";
@@ -145,9 +146,10 @@ export function ComposerControlsBar(props: {
   } = resolveComposerControlsOwnership({
     matchesDefault: accessMatchesDefault || props.permissionsShownInStrip,
     collapsed: composerControlsCollapsed,
+    alwaysShowPermissions: !composerControlsCollapsed && !props.permissionsShownInStrip,
     measuredHiddenBlockCount,
   });
-  const controlSize = composerControlsCollapsed ? "xs" : "sm";
+  const controlSize = "xs";
   const gt = useGT();
   const m = useMessages();
   const applyThreadModelPick = useApplyThreadModelPick();
@@ -167,6 +169,7 @@ export function ComposerControlsBar(props: {
     onPromptEdit,
   });
   const effort = describeComposerEffort(traitsInput, props.effortDisplay, controlSize, m);
+  const showStandaloneEffort = !composerControlsCollapsed && effort.suffix !== null;
   const restingBlockDefs = showModeBlock
     ? [
         {
@@ -219,13 +222,21 @@ export function ComposerControlsBar(props: {
       triggerClassName={cn(
         "group/model-trigger",
         MODEL_TRIGGER_STATES,
-        composerControlsCollapsed ? "min-w-13 shrink text-xs!" : "min-w-13",
+        composerControlsCollapsed
+          ? "min-w-13 shrink text-xs!"
+          : "min-w-13 text-xs! text-muted-foreground hover:text-foreground",
       )}
-      triggerSuffix={effort.suffix}
-      triggerDetail={effort.detail}
-      triggerShortcuts={
-        pickerOwnsModeShortcut ? "composer.effort composer.mode" : "composer.effort"
-      }
+      triggerSuffix={composerControlsCollapsed ? effort.suffix : undefined}
+      triggerDetail={composerControlsCollapsed ? effort.detail : null}
+      {...(showStandaloneEffort
+        ? pickerOwnsModeShortcut
+          ? { triggerShortcuts: "composer.mode" }
+          : {}
+        : {
+            triggerShortcuts: pickerOwnsModeShortcut
+              ? "composer.effort composer.mode"
+              : "composer.effort",
+          })}
       effortColumn={<ComposerEffortColumn traits={traitsInput} />}
       footer={
         <ComposerPickerFooter
@@ -269,6 +280,14 @@ export function ComposerControlsBar(props: {
   ) : (
     <>
       {composerModelPicker}
+      {showStandaloneEffort ? (
+        <ComposerEffortControl
+          traits={traitsInput}
+          effortDisplay={props.effortDisplay}
+          size={controlSize}
+          hidden={composerControlsHidden}
+        />
+      ) : null}
 
       <>
         {restingBlockDefs.map((def, index) => {

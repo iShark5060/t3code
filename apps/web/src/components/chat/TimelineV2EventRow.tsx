@@ -1,4 +1,5 @@
-import { useGT } from "gt-react";
+import { secretRequestDisplay } from "@t3tools/client-runtime/secret-request";
+import { useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import { WorkLogBlock } from "./WorkLog";
 import { use } from "react";
@@ -12,6 +13,7 @@ import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
 export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "event" }> }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
+  const messages = useMessages();
   const { item, visibility } = row.projectedItem;
   const retryRunId =
     visibility === "local" &&
@@ -50,6 +52,12 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
     );
   }
   if (item.type === "secret_request") {
+    if (
+      ctx.activityDockedInComposer &&
+      secretRequestDisplay(item, visibility, messages).kind === "pending"
+    ) {
+      return null;
+    }
     return (
       <SecretRequestCard
         environmentId={ctx.activeThreadEnvironmentId}

@@ -7,14 +7,19 @@ export function resolveComposerControlsOwnership(input: {
   /** Permissions hide while the mode is the default, or while the new-thread strip names it. */
   readonly matchesDefault: boolean;
   readonly collapsed: boolean;
+  /** Keep the labelled permissions chip visible in the desktop tray even at default mode. */
+  readonly alwaysShowPermissions?: boolean;
   /** How many trailing blocks the width measurement moved into the overflow menu. */
   readonly measuredHiddenBlockCount: number;
 }) {
-  const accessDisplay = input.matchesDefault
-    ? ("hidden" as const)
-    : input.collapsed
-      ? ("icon" as const)
-      : ("label" as const);
+  const accessDisplay =
+    input.alwaysShowPermissions && !input.collapsed
+      ? ("label" as const)
+      : input.matchesDefault
+        ? ("hidden" as const)
+        : input.collapsed
+          ? ("icon" as const)
+          : ("label" as const);
   const showModeBlock = accessDisplay !== "hidden";
   const modeHidden = showModeBlock && input.measuredHiddenBlockCount > 0;
   const hiddenBlockIds = modeHidden ? (["mode"] as const) : ([] as const);
