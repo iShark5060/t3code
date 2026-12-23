@@ -16,7 +16,9 @@ interface RoutingBenchmarkMetric {
 }
 
 const ROUTING_CEILINGS = {
-  "failover-lan-to-tailnet-ms": 4_000,
+  // LAN uses QUICK_CONNECTION_PROBE_TIMEOUT (6s) on blackhole to allow packet retransmission;
+  // this ceiling guards that failover adds <= 1s of overhead on top of that 6s probe.
+  "failover-lan-to-tailnet-ms": 7_000,
   // Tailnet intentionally uses CONNECTION_PROBE_TIMEOUT (15s) on blackhole to tolerate DERP spikes;
   // this ceiling guards that failover adds <= 1s of overhead on top of that 15s probe.
   "failover-tailnet-to-relay-ms": 16_000,
