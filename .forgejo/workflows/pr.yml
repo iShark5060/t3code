@@ -36,6 +36,7 @@ jobs:
         run: vp i --frozen-lockfile
 
       - name: Check
+        id: check
         run: vp run check
 
       - name: Ensure Electron runtime is installed
@@ -48,6 +49,7 @@ jobs:
           node apps/web/node_modules/playwright/cli.js install-deps chromium
 
       - name: Test server
+        id: server
         env:
           # Default cache is node_modules/.vite/task-cache, which the next checkout deletes.
           # /root is the volume build-t3 keeps between jobs.
@@ -55,11 +57,15 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$VITE_CACHE_PATH"
+          # Vitest appends a full job summary per invocation, one per uncached server file.
+          export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/server.md"
           # fileParallelism stays off in apps/server. Four processes keep about 6 cores busy.
           vp run test:cached -- --concurrency 4 apps/server
 
       - name: Test web, desktop, and packages
+        id: workspaces
         run: >-
+          GITHUB_STEP_SUMMARY="$RUNNER_TEMP/workspaces.md"
           vp run --parallel --concurrency-limit 4
           --filter @t3tools/web
           --filter @t3tools/desktop
@@ -67,3 +73,32 @@ jobs:
           --filter oxlint-plugin-t3code
           --filter "./packages/*"
           test
+
+      - name: Validation summary
+        if: always() && !cancelled()
+        run: |
+          cd "$RUNNER_TEMP"
+          python3 - >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import re
+          from pathlib import Path
+
+          def row(label, result, filename):
+              report = Path(filename)
+              text = report.read_text() if report.exists() else ""
+              def total(field):
+                  return sum(map(int, re.findall(rf"^- \*\*{field}\*\*: .*?(\d+) total$", text, re.M)))
+
+              if "- **Test Results**:" not in text:
+                  print(f"| {label} | {result} | - | - | - | - |")
+                  return
+              failed = sum(map(int, re.findall(r"^- \*\*Test Results\*\*: .*?\*\*(\d+) failures?\*\*", text, re.M)))
+              print(f"| {label} | {result} | {total('Test Files')} | {total('Test Results')} | {failed} | {total('Other')} |")
+
+          print("## Validation\n")
+          print("| Step | Result | Files | Tests run | Failed tests | Skipped or todo |")
+          print("| --- | --- | ---: | ---: | ---: | ---: |")
+          print("| Format, lint and types | ${{ steps.check.outcome }} | - | - | - | - |")
+          row("Server", "${{ steps.server.outcome }}", "server.md")
+          row("Web, desktop and packages", "${{ steps.workspaces.outcome }}", "workspaces.md")
+          print("\nCounts exclude cache hits. See the step logs for individual tests.")
+          PY
