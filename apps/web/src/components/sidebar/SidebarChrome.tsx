@@ -55,6 +55,7 @@ import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUp
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { CodeKitty } from "../../fork/CodeKitty";
 import { ContributionHeatmap } from "../../fork/ContributionHeatmap";
 import { UsageLimitsHoverCard } from "../../fork/UsageLimitsHover";
 
@@ -320,7 +321,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
 
   return (
     // Keep room for undo and updates at the minimum sidebar width.
-    <SidebarMenu className="flex-row items-center @max-[14.5rem]:has-[[data-host-pressure]]:[&_[data-size=icon]]:max-w-6">
+    <SidebarMenu className="flex-row items-center @max-[16.5rem]:has-[>li:nth-child(6)]:[&_[data-size=icon]]:max-w-6">
       {isOnUtilityPage ? (
         <SidebarMenuItem className="min-w-0 flex-1">
           <SidebarMenuButton onClick={handleBackClick}>
@@ -369,6 +370,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               detail={<UsageLimitsHoverCard />}
             />
           ) : null}
+          <CodeKitty />
         </>
       )}
       <SidebarThreadUndoNotice />
