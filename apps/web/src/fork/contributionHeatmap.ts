@@ -19,13 +19,13 @@ export const EMPTY_CONTRIBUTION_ACCOUNT: ContributionAccount = {
   username: "",
 };
 
-export function formatLocalDay(date: Date): string {
+function formatLocalDay(date: Date): string {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
-export function aggregateByLocalDay(entries: readonly ContributionEntry[]): Map<string, number> {
+function aggregateByLocalDay(entries: readonly ContributionEntry[]): Map<string, number> {
   const byDay = new Map<string, number>();
   for (const entry of entries) {
     const timestamp = Number(entry.timestamp);

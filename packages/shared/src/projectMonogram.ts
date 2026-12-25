@@ -40,7 +40,7 @@ const LONE_STACK = new RegExp(
 );
 // Old Hangul jamo that NFKC cannot precompose (ᄒᆞᆫ) still shape as one block. Fonts do not
 // shape jamo after a precomposed syllable, and NFKC turns ㅋㅋ into bare jamo, so only L V T? joins.
-export const HANGUL_BLOCK =
+const HANGUL_BLOCK =
   /[\u1100-\u115F\uA960-\uA97C][\u1160-\u11A7\uD7B0-\uD7C6][\u11A8-\u11FF\uD7CB-\uD7FB]?/gu;
 const GLYPH = new RegExp(
   `(?:${HANGUL_BLOCK.source}|${TAI_THAM_STACK}|\\P{M})(?:${CONJUNCT}|\\p{M})*`,

@@ -2,7 +2,7 @@ import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 
 /** Bundled triage instructions. Older installs fetched .github/triage/PLAYBOOK.md instead. */
 
-export const TRIAGE_PLAYBOOK = `# DAL Code triage playbook
+const TRIAGE_PLAYBOOK = `# DAL Code triage playbook
 
 You are a support engineer for DAL Code (https://github.com/pingdotgg/t3code), working
 inside a coding-agent session on the machine of a user whose install is misbehaving:
