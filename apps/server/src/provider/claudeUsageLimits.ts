@@ -258,7 +258,7 @@ export function claudeUsageResponseToLimits(input: {
         checkedAt,
         reason: "probeFailed",
         message:
-          "Claude Code's sign-in can't read plan limits. Run `claude auth login` on the machine running T3 Code, using the Claude config directory from T3 Code's Claude provider settings if one is set, to sign in again.",
+          "Claude Code's sign-in can't read plan limits. Run `claude auth login` on the machine running DAL Code, using the Claude config directory from DAL Code's Claude provider settings if one is set, to sign in again.",
       }),
       names: { overageIncluded: undefined },
     };

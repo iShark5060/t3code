@@ -168,6 +168,10 @@ function deactivate(): void {
 
 function restoreClerkSession(): Promise<void> {
   markStartupPhase("Clerk restore started");
+  if (!CLERK_PUBLISHABLE_KEY) {
+    markStartupPhase("Clerk restore finished");
+    return Promise.resolve();
+  }
   return nativeClerk()
     .configure(CLERK_PUBLISHABLE_KEY)
     .finally(() => markStartupPhase("Clerk restore finished"));

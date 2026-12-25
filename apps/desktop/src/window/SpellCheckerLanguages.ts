@@ -18,7 +18,7 @@ const findBaseLanguage = (base: string, available: ReadonlyArray<string>): strin
   available.find((language) => language.toLowerCase().startsWith(`${base}-`));
 
 /**
- * The dictionaries for the OS languages, or undefined when the session already has them. T3 Code
+ * The dictionaries for the OS languages, or undefined when the session already has them. DAL Code
  * offers no dictionary picker, so the list is recomputed on each launch and follows OS changes.
  * English is the app's source language and always stays covered, as the packaged default did.
  */

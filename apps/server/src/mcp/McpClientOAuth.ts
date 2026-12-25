@@ -1,4 +1,4 @@
-// T3 Code signs agents' MCP servers in itself and keeps the tokens in its secret store.
+// DAL Code signs agents' MCP servers in itself and keeps the tokens in its secret store.
 // Only the MCP gateway reads them, to add them to the upstream request; they never reach
 // provider config, logs, transcripts or tool output.
 import type { ResolvedMcpServer } from "@t3tools/contracts";
@@ -557,7 +557,7 @@ const make = Effect.gen(function* () {
     redirectUri: string,
   ) {
     const body = yield* encodeRegistration({
-      client_name: "T3 Code",
+      client_name: "DAL Code",
       redirect_uris: [redirectUri],
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
@@ -572,7 +572,7 @@ const make = Effect.gen(function* () {
       const code = sent !== undefined && REGISTRATION_ERROR_CODES.has(sent) ? ` (${sent})` : "";
       return yield* fail(
         server,
-        `${server.name} didn't register T3 Code as a client${code}. Edit the server, set Client registration to Manual, and enter a client ID you registered with it.`,
+        `${server.name} didn't register DAL Code as a client${code}. Edit the server, set Client registration to Manual, and enter a client ID you registered with it.`,
       );
     }
     return { clientId, issuedClientSecret: stringOf(response.body?.client_secret) };

@@ -111,7 +111,7 @@ export const make = Effect.fn("OpenCodeServerLedger.make")(function* (input: {
   const platform = yield* HostProcess.Platform;
   const directory = path.join(input.stateDir, ENTRY_DIRECTORY);
   const recordable = platform === "linux" || platform === "darwin";
-  // A T3 Code server started from one of those commands carries a marker too.
+  // A DAL Code server started from one of those commands carries a marker too.
   const inheritedMarker = yield* Config.String(SERVER_MARKER_ENV).pipe(Config.withDefault(""));
   // Darwin ships /bin/ps. Linux test hosts that cover the Darwin path may only have `ps` on PATH.
   const psCommand = (yield* fs.exists("/bin/ps").pipe(Effect.orElseSucceed(() => false)))
@@ -328,7 +328,7 @@ export const make = Effect.fn("OpenCodeServerLedger.make")(function* (input: {
     ) {
       return;
     }
-    yield* Effect.logInfo("Stopping an OpenCode server left by a previous T3 Code server", {
+    yield* Effect.logInfo("Stopping an OpenCode server left by a previous DAL Code server", {
       pid: entry.pgid,
       port: entry.port,
     });

@@ -150,11 +150,11 @@ describe("ssh command", () => {
   it.effect.each([
     {
       name: "surfaces stdout when stderr only contains known_hosts warnings",
-      stdout: "ServerOwnsDatabaseError: Another T3 Code process owns ~/.t3/userdata\n",
+      stdout: "ServerOwnsDatabaseError: Another DAL Code process owns ~/.t3/userdata\n",
       stderr:
         "Warning: Permanently added '192.0.2.10' (ED25519) to the list of known hosts.\r\n" +
         "Warning: Permanently added '198.51.100.20' (ED25519) to the list of known hosts.\r\n",
-      expectedMessage: "ServerOwnsDatabaseError: Another T3 Code process owns ~/.t3/userdata",
+      expectedMessage: "ServerOwnsDatabaseError: Another DAL Code process owns ~/.t3/userdata",
     },
     {
       name: "keeps real stderr errors when preceded by known_hosts warnings",

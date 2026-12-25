@@ -1548,7 +1548,7 @@ function sortProjectsByActivity<TProject extends SidebarProject>(
     .map(({ project }) => project);
 }
 
-/** The project whose draft the home route (and the T3 Code logo) opens. */
+/** The project whose draft the home route (and the DAL Code logo) opens. */
 export function resolveHomeDraftProject(
   projects: ReadonlyArray<EnvironmentProject>,
   threads: ReadonlyArray<EnvironmentThreadShell>,

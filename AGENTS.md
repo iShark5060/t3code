@@ -1,4 +1,4 @@
-# T3 Code
+# DAL Code
 
 This fork builds two artifacts. A Windows x64 desktop installer, and a Linux x86_64 CLI archive that runs the server with no Node installed on the host. The web UI is inside both. Mobile, marketing, and the T3 Connect relay stay in the tree so upstream cherry-picks still apply. Do not build them.
 
@@ -6,13 +6,13 @@ Origin is Forgejo at `git.darkavianlabs.com/shark5060/t3code`. CI lives in `.for
 
 ## Terminology
 
-- **you** = the agent reading this file. **user** = the person driving this fork. **agent** = a coding agent running inside T3 Code.
+- **you** = the agent reading this file. **user** = the person driving this fork. **agent** = a coding agent running inside DAL Code.
 - Domain terms live in [00_glossary.md](docs/internals/00_glossary.md).
 
 ## The three ways to hurt yourself
 
 1. **Killing by pattern.** Never `pkill -f`, `pgrep | kill`, or `kill` a PID you found by matching a name, path, or worktree string. Your own agent process has this worktree's path in its argv, and this machine runs several other dev servers at once. Kill only a PID you captured at spawn, or the owner of your port from `ss -H -ltnp` after confirming `/proc/<pid>/cwd` is your worktree.
-2. **Writing to the live install.** `~/.t3/userdata` is the live T3 Code database. Reading or copying from it is fine. Never start a server against it, never open it read-write, never clean it up.
+2. **Writing to the live install.** `~/.t3/userdata` is the live DAL Code database. Reading or copying from it is fine. Never start a server against it, never open it read-write, never clean it up.
 3. **Baking in origins.** Never set `VITE_HTTP_URL` or `VITE_WS_URL` for dev. Dev is single-origin and Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known`. Setting them bakes localhost into the bundle and breaks every remote browser.
 
 ## Where code lives

@@ -45,10 +45,10 @@ export function AboutScreen() {
         footer={
           isAndroid
             ? m(
-                msg`${{ product: "T3 Code" }} for Android, built on NitroUI. It shares ${{ package: "@t3tools/client-runtime" }} with the other clients.`,
+                msg`${{ product: "DAL Code" }} for Android, built on NitroUI. It shares ${{ package: "@t3tools/client-runtime" }} with the other clients.`,
               )
             : m(
-                msg`${{ product: "T3 Code" }} for iOS, built on NitroUI. It shares ${{ package: "@t3tools/client-runtime" }} with the other clients.`,
+                msg`${{ product: "DAL Code" }} for iOS, built on NitroUI. It shares ${{ package: "@t3tools/client-runtime" }} with the other clients.`,
               )
         }
       >
@@ -87,12 +87,6 @@ export function AboutScreen() {
           chevron
           onPress={() => navigation.push("Licenses", undefined)}
         />
-        <GroupedRow
-          icon="doc.text"
-          title={m(msg("Legal"))}
-          chevron
-          onPress={() => navigation.push("Legal", undefined)}
-        />
       </GroupedSection>
       {presentations.size === 0 ? null : (
         <GroupedSection title={m(msg("Environments"))}>
@@ -104,7 +98,7 @@ export function AboutScreen() {
               detail={
                 presentation.serverConfig === null
                   ? m(msg("Not connected"))
-                  : `T3 Code ${presentation.serverConfig.environment.serverVersion}`
+                  : `DAL Code ${presentation.serverConfig.environment.serverVersion}`
               }
             />
           ))}
@@ -352,21 +346,10 @@ export function LicenseDetailScreen() {
   );
 }
 
-const LEGAL_URL = "https://t3.codes/legal";
+const LEGAL_URL = "";
 
-// apps/mobile's legal-document-url allow list: the legal index and the pages it links to.
-const LEGAL_DOCUMENT_URLS = [
-  LEGAL_URL,
-  "https://t3.codes/privacy-policy",
-  "https://t3.codes/terms-of-service",
-  "https://t3.codes/security-policy",
-];
-
-function isLegalDocumentUrl(value: string): boolean {
-  if (!URL.canParse(value)) return false;
-  const url = new URL(value);
-  const identity = `${url.origin}${url.pathname.replace(/\/+$/, "") || "/"}`;
-  return LEGAL_DOCUMENT_URLS.includes(identity);
+function isLegalDocumentUrl(_value: string): boolean {
+  return false;
 }
 
 /**
@@ -400,7 +383,7 @@ export function LegalScreen() {
         <WebView
           key={reloadKey}
           source={{ url: LEGAL_URL }}
-          allowedURLs={LEGAL_DOCUMENT_URLS}
+          allowedURLs={[]}
           opensLinksExternally
           javaScriptEnabled={false}
           ephemeral

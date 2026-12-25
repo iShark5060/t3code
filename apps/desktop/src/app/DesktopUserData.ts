@@ -47,7 +47,7 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
     // Dev renderers share the t3code-dev://app origin, so each T3 home needs its own profile.
     if (input.isDevelopment) return path.join(input.stateDir, "electron");
     const destinationPath = path.join(input.appDataDirectory, "t3code-v2");
-    const legacyPath = path.join(input.appDataDirectory, "T3 Code (Alpha)");
+    const legacyPath = path.join(input.appDataDirectory, "DAL Code (Alpha)");
     const inspect = (resourcePath: string) =>
       fs
         .exists(resourcePath)

@@ -209,7 +209,7 @@ function cloneFailureDetail(
   ) {
     return detail;
   }
-  return `${detail} Git has no credentials for ${url.host} and T3 Code cannot prompt for them. Set up a Git credential helper for ${url.host} on the server (your host's CLI may offer one), or clone with the SSH URL and an SSH key, then retry.`;
+  return `${detail} Git has no credentials for ${url.host} and DAL Code cannot prompt for them. Set up a Git credential helper for ${url.host} on the server (your host's CLI may offer one), or clone with the SSH URL and an SSH key, then retry.`;
 }
 
 function httpsFallbackUrl(

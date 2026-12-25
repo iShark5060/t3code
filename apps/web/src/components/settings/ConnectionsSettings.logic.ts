@@ -439,7 +439,7 @@ export function isServerNetworkAccessible(input: {
 
 const SERVER_DIRECT_ENDPOINT_PROVIDER = {
   id: "server-direct",
-  label: "T3 Code",
+  label: "DAL Code",
   kind: "core",
   isAddon: false,
 } as const;

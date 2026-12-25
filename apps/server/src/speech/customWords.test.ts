@@ -22,7 +22,7 @@ it("corrects each streaming partial the same as a fresh corrector would", () => 
 it("leaves ordinary words and spoken capitals that a dictionary term only resembles", () => {
   const corrector = makeSpeechTextCorrector(
     [],
-    ["T3 Code", "kb"].map((term) => ({ term, aliases: [] })),
+    ["DAL Code", "kb"].map((term) => ({ term, aliases: [] })),
   );
   expect(corrector("I want to code this. The KB has a page.")).toBe(
     "I want to code this. The KB has a page.",

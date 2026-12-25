@@ -29,7 +29,7 @@ const nativeUpdater = vi.hoisted(() => {
   electronModule.exports = {
     app: {
       getVersion: () => "1.0.0",
-      getName: () => "T3 Code",
+      getName: () => "DAL Code",
       isPackaged: true,
       quit: () => undefined,
       once: () => undefined,
@@ -56,7 +56,7 @@ describe("ElectronUpdater NSIS install", () => {
       const path = yield* Path.Path;
       const resourcesPath = path.join("app", "resources");
       const installerPath = path.join("updater", "pending", "T3-Code-Setup.exe");
-      const installDirectory = path.join("Program Files", "T3 Code");
+      const installDirectory = path.join("Program Files", "DAL Code");
 
       const previousResourcesPath = Object.getOwnPropertyDescriptor(process, "resourcesPath");
       yield* Effect.acquireRelease(

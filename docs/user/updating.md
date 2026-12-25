@@ -1,10 +1,10 @@
-# Updating T3 Code
+# Updating DAL Code
 
-T3 Code clients and servers can run on different machines and must share a compatible orchestration protocol. When a server or provider is behind, the sidebar update button and **Settings → Environments** handle updates.
+DAL Code clients and servers can run on different machines and must share a compatible orchestration protocol. When a server or provider is behind, the sidebar update button and **Settings → Environments** handle updates.
 
 ## Update everything at once
 
-The desktop app and servers running as a T3 Code background service download updates for their current track in advance. Preparing an update leaves the app and server running. Choose when to install it, since restarting can interrupt work. Nightly builds can download several times a day.
+The desktop app and servers running as a DAL Code background service download updates for their current track in advance. Preparing an update leaves the app and server running. Choose when to install it, since restarting can interrupt work. Nightly builds can download several times a day.
 
 Click the **Update** button at the bottom of the sidebar (web or desktop) to update outdated providers, behind servers, and the desktop app in one step.
 
@@ -21,11 +21,11 @@ In the desktop app, change **Settings → About → Update track** to switch con
 
 ## Continue threads after restarts
 
-**Settings → Maintenance → Continue threads after restarts** is enabled by default. After an update, crash, or reboot (once T3 Code starts again), supported active threads automatically resume—and threads waiting on subagents or monitors are woken and notified that background work stopped.
+**Settings → Maintenance → Continue threads after restarts** is enabled by default. After an update, crash, or reboot (once DAL Code starts again), supported active threads automatically resume—and threads waiting on subagents or monitors are woken and notified that background work stopped.
 
 - Threads waiting for your approval/answer/secret—or archived, snoozed, or settled—are not auto-resumed.
 - After 3 consecutive crash recoveries of an unfinished turn, the thread waits for your next message.
-- Updating from V1? Read [Threads from older T3 Code versions](./thread-migration.md).
+- Updating from V1? Read [Threads from older DAL Code versions](./thread-migration.md).
 
 ## Update a connected server manually
 
@@ -53,9 +53,9 @@ Turn on **Automatically update provider CLIs** in **Settings → Providers → A
 
 - **Version mismatch**: Update whichever side (app or server) the connection notice names.
 - **Failed update**: Retry once; confirm you updated the host machine (not just the client) and that only one server owns the T3 home directory.
-- **Update refused: run `t3 update --yes` on the server machine**: An update from the app must finish upgrading the database within 30 minutes, or it rolls back. When a large database or an earlier timeout makes that unlikely, the server refuses the update and keeps running. Update on the host instead, in a terminal outside T3 Code, since stopping the service closes T3 Code's terminals. It has no time limit but makes no backup, and the server is down until the upgrade ends. On Linux:
+- **Update refused: run `t3 update --yes` on the server machine**: An update from the app must finish upgrading the database within 30 minutes, or it rolls back. When a large database or an earlier timeout makes that unlikely, the server refuses the update and keeps running. Update on the host instead, in a terminal outside DAL Code, since stopping the service closes DAL Code's terminals. It has no time limit but makes no backup, and the server is down until the upgrade ends. On Linux:
   1. Stop the service: `systemctl --user stop t3code`.
   2. Copy the database with its `-wal` and `-shm` files, for example `mkdir -p ~/t3-backup && cp ~/.t3/userdata/statev2.sqlite* ~/t3-backup/`.
   3. Run `t3 update --yes`. It returns right away and the service finishes the upgrade; follow "Upgrading database (N of M)" in `~/.t3/userdata/logs/boot-service.log`. If the upgrade is interrupted, finished steps are kept and only the interrupted one starts over.
-- **macOS Alpha → Beta**: Open `/Applications/T3 Code (Beta).app` manually and re-pin it to the Dock.
+- **macOS Alpha → Beta**: Open `/Applications/DAL Code (Beta).app` manually and re-pin it to the Dock.
 - **Desktop won't start?** If the recovery window reports an incompatible migration history, use the build that last wrote to the database or install a compatible update. Select **Update** if available or **Copy details** for a bug report.

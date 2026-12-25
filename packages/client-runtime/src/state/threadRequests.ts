@@ -68,7 +68,7 @@ export interface ThreadPendingApproval {
   readonly reason?: string;
   readonly fullAccessOverride?: ProviderApprovalFullAccessOverride;
   readonly appName?: string;
-  /** Set when T3 Code itself asks to run a repository's push hooks; `detail` is the same in one sentence. */
+  /** Set when DAL Code itself asks to run a repository's push hooks; `detail` is the same in one sentence. */
   readonly pushHooks?: ProviderApprovalPushHooks;
   readonly options?: ReadonlyArray<ProviderApprovalOption>;
   readonly responseCapability: "live" | "not_resumable";
@@ -337,7 +337,7 @@ export function approvalDetail(
     : approval.detail;
 }
 
-// Adapters write these labels in English for the choices T3 Code itself names. Any other label is
+// Adapters write these labels in English for the choices DAL Code itself names. Any other label is
 // the provider's own text and is shown as sent.
 const APPROVAL_OPTION_LABELS: ReadonlyMap<string, string | Msg> = new Map<string, string | Msg>([
   ["Allow once", msg("Allow once")],
@@ -350,7 +350,7 @@ const APPROVAL_OPTION_LABELS: ReadonlyMap<string, string | Msg> = new Map<string
   ["Cancel", msg({ context: "verb, response to an approval request" })`Cancel`],
 ]);
 
-/** A provider's approval options with the labels T3 Code wrote in the language on screen. */
+/** A provider's approval options with the labels DAL Code wrote in the language on screen. */
 export function localizeApprovalOptions(
   options: ReadonlyArray<ProviderApprovalOption>,
   resolve: M = mSource,
@@ -375,7 +375,7 @@ export function fullAccessOverrideExplanation(
       )
     : resolve(
         msg(
-          "Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip, such as a delete whose path it can't verify. T3 Code can't turn these off, so check the request and approve it if it's what you expect.",
+          "Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip, such as a delete whose path it can't verify. DAL Code can't turn these off, so check the request and approve it if it's what you expect.",
         ),
       );
 }

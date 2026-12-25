@@ -445,8 +445,8 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     return record(target, null, {
       text:
         unusable === null
-          ? `T3 Code stopped watching pull request #${target.link.number} (${target.link.url}) because it failed to read it from the host ${READ_FAILURE_LIMIT} times in a row. Check it yourself, and call watch_pull_request only if it is still open.`
-          : `T3 Code stopped watching pull request #${target.link.number} (${target.link.url}) because the T3 Code server cannot use the host: ${unusable} Fix that on the server, then call watch_pull_request only if it is still open.`,
+          ? `DAL Code stopped watching pull request #${target.link.number} (${target.link.url}) because it failed to read it from the host ${READ_FAILURE_LIMIT} times in a row. Check it yourself, and call watch_pull_request only if it is still open.`
+          : `DAL Code stopped watching pull request #${target.link.number} (${target.link.url}) because the DAL Code server cannot use the host: ${unusable} Fix that on the server, then call watch_pull_request only if it is still open.`,
       notification: {
         source: { kind: "monitor" },
         outcome: "failed",
@@ -705,7 +705,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     pauses.set(group.key, { ...pause, reported: true });
     yield* eachTarget(group, (target) =>
       record(target, target.watch, {
-        text: `T3 Code has not been able to read pull request #${target.link.number} (${target.link.url}) for ${minutes(now - pause.since)} minutes because the host is rate limiting requests. The watch stays on and resumes when the limit resets; check the pull request yourself if you need its state sooner.`,
+        text: `DAL Code has not been able to read pull request #${target.link.number} (${target.link.url}) for ${minutes(now - pause.since)} minutes because the host is rate limiting requests. The watch stays on and resumes when the limit resets; check the pull request yourself if you need its state sooner.`,
         notification: {
           source: { kind: "monitor" },
           outcome: "updated",

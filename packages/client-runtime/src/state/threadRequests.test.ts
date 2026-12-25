@@ -580,7 +580,7 @@ describe("approval card copy", () => {
     return `[${english}]` as typeof english;
   };
 
-  it("translates the labels T3 Code wrote and leaves a provider's own as sent", () => {
+  it("translates the labels DAL Code wrote and leaves a provider's own as sent", () => {
     const warning = "Saves a rule";
     expect(
       localizeApprovalOptions(

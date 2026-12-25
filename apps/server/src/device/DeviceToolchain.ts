@@ -45,7 +45,7 @@ export class DeviceToolchainInstallError extends Schema.TaggedError<DeviceToolch
 ) {
   override get message(): string {
     if (this.reason === "npm_not_found")
-      return "Device support needs npm, which is not on the T3 server's PATH. Install npm (it comes with Node.js from nodejs.org), restart T3 Code, then retry.";
+      return "Device support needs npm, which is not on the T3 server's PATH. Install npm (it comes with Node.js from nodejs.org), restart DAL Code, then retry.";
     if (this.reason === "release_age_blocked") {
       const policy = this.releaseAgeCutoff
         ? `min-release-age / before cutoff: ${this.releaseAgeCutoff}`

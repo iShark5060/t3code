@@ -91,7 +91,7 @@ const makeHarness = Effect.fn("ServiceTest.makeHarness")(function* (input: {
   const presentationLayer = Layer.succeed(
     ClientCapabilities.ClientPresentation,
     ClientCapabilities.ClientPresentation.of({
-      metadata: { label: "T3 Code Test", deviceType: "desktop" },
+      metadata: { label: "DAL Code Test", deviceType: "desktop" },
     }),
   );
 
