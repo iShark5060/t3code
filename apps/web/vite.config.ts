@@ -114,7 +114,20 @@ const namesUnitTest = namedTestFiles?.some((file) => !/\.browser\.test\.tsx?$/.t
 
 // Hash checkout paths to ports 20000-23999; Vitest's fixed port collides under inherited strictPort.
 // Stay below ephemeral ranges: Windows reserves Hyper-V/WSL blocks there and EACCES is not skipped.
-const browserTestApiPort = 20_000 + ((Hash.string(import.meta.dirname) >>> 0) % 4_000);
+const vitestCacheDir = process.env.T3_VITEST_CACHE_DIR?.trim() || undefined;
+const testShardIndex = (() => {
+  const equalsArg = process.argv.find((arg) => arg.startsWith("--shard="));
+  const value = equalsArg
+    ? equalsArg.slice("--shard=".length)
+    : (() => {
+        const index = process.argv.indexOf("--shard");
+        return index >= 0 ? process.argv[index + 1] : undefined;
+      })();
+  const match = value?.match(/^(\d+)\/\d+$/);
+  return match ? Number(match[1]) : undefined;
+})();
+const browserTestApiPort =
+  20_000 + (((Hash.string(import.meta.dirname) >>> 0) + (testShardIndex ?? 0)) % 4_000);
 
 // Requests under this path never answer, so a test can hold a download open without CDP Fetch
 // interception (Fetch.enable can reply before the test frame's requests pass through it).
@@ -417,6 +430,7 @@ export default defineConfig(({ command, mode }) => {
       ? resolveTaggedSourceVersion(`${import.meta.dirname}/../..`, pkg.version)
       : pkg.version);
   return {
+    ...(testShardIndex ? { cacheDir: `node_modules/.vite-shard-${testShardIndex}` } : {}),
     run: {
       tasks: {},
     },
@@ -563,6 +577,7 @@ export default defineConfig(({ command, mode }) => {
     },
     worker: { format: "es", plugins: () => [wholeCjkFontsOnlyPlugin()] },
     test: {
+      ...(vitestCacheDir ? { fsModuleCachePath: vitestCacheDir } : {}),
       projects: [
         ...(namesUnitTest === false ? [] : [defineProject(unitTestProject)]),
         ...(namesBrowserTest === false ? [] : [defineProject(browserTestProject)]),

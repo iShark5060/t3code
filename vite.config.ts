@@ -44,6 +44,7 @@ const ownedTestProjects = await (async () => {
 })();
 const includesTestProject = (project: string) => ownedTestProjects?.has(project) ?? true;
 const cachedInclude = await cachedTestInclude();
+const vitestCacheDir = process.env.T3_VITEST_CACHE_DIR?.trim() || undefined;
 
 const RESTRICTED_IMPORT_PATHS = [
   {
@@ -329,7 +330,13 @@ export default defineConfig({
   test: {
     environment: "node",
     // Fixture subprocesses must not inherit the outer task runner’s cache policy.
-    env: { VP_REMOTE_CACHE: "off", VP_REMOTE_CACHE_URL: "", T3_CACHED_TEST_INCLUDE: "" },
+    env: {
+      VP_REMOTE_CACHE: "off",
+      VP_REMOTE_CACHE_URL: "",
+      T3_CACHED_TEST_INCLUDE: "",
+      T3_VITEST_CACHE_DIR: "",
+    },
+    ...(vitestCacheDir ? { fsModuleCachePath: vitestCacheDir } : {}),
     include: cachedInclude ?? ["**/*.{test,spec,story}.?(c|m)[jt]s?(x)"],
     exclude: TEST_EXCLUDE,
     hookTimeout: 60_000,

@@ -5,6 +5,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Config from "effect/Config";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -132,7 +133,12 @@ export const knipCheck = Effect.fn("knipCheck")(function* (input: {
     "cli.js",
   );
 
-  const cacheDir = path.join(cwd, "node_modules/.cache/knip-check");
+  const configuredCacheDir = Option.getOrUndefined(
+    yield* Config.option(Config.String("T3_KNIP_CACHE_DIR")),
+  )?.trim();
+  const cacheDir = configuredCacheDir
+    ? path.resolve(cwd, configuredCacheDir)
+    : path.join(cwd, "node_modules/.cache/knip-check");
   const current = yield* fingerprint(cwd, [
     preprocessor,
     yield* path.fromFileUrl(new URL(import.meta.url)),

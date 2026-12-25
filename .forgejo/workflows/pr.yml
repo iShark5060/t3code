@@ -1,5 +1,5 @@
-# build-t3 is a root Debian x86_64 runner. Node comes from setup-vp.
-# The image also needs git, python3, a C toolchain, pkg-config, and libsecret headers.
+# build-t3 is a root Debian x86_64 runner with 10 CPUs and 24 GiB RAM shared with active T3 work.
+# /root persists across runs, so Vite+, Playwright, and the task/knip/Vitest caches live there.
 name: PR checks
 
 on:
@@ -13,66 +13,209 @@ jobs:
   validate:
     runs-on: build-t3
     timeout-minutes: 120
+    env:
+      VITE_CACHE_PATH: /root/.cache/t3-vite-task
+      T3_KNIP_CACHE_DIR: /root/.cache/t3-knip-check
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
 
-      - name: Install build libraries
+      - name: Detect affected suites
+        id: changes
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
+          paths_file="$RUNNER_TEMP/changed-paths"
+          rm -f "$paths_file"
+          head2="$(git rev-parse --verify -q HEAD^2 || true)"
+          if [[ -n "$PR_HEAD_SHA" && "$head2" == "$PR_HEAD_SHA" ]]; then
+            git diff --name-only --no-renames -z HEAD^1 HEAD > "$paths_file" || rm -f "$paths_file"
+          elif [[ -n "$PR_BASE_SHA" ]] && git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+            if base="$(git merge-base "$PR_BASE_SHA" HEAD 2>/dev/null)"; then
+              git diff --name-only --no-renames -z "$base" HEAD > "$paths_file" || rm -f "$paths_file"
+            fi
+          fi
+          PATHS_FILE="$paths_file" node <<'EOF' >> "$GITHUB_OUTPUT"
+          const fs = require("node:fs");
+          const { decide, readWorkspace } = require("./.github/scripts/ci-changes.cjs");
+
+          const pathsFile = process.env.PATHS_FILE;
+          const files =
+            pathsFile && fs.existsSync(pathsFile)
+              ? fs.readFileSync(pathsFile, "utf8").split("\0").filter(Boolean)
+              : null;
+          if (files === null) {
+            console.error("Could not resolve PR diff; running every test suite.");
+          }
+          const packages = readWorkspace();
+          const { affected, outputs } = decide(files, packages, false);
+          const affectedSet = new Set(affected);
+          const testServer = Boolean(outputs.test_server);
+          const testWeb = Boolean(outputs.test_web);
+          const testDesktop = affectedSet.has("@t3tools/desktop");
+          const needsChromium = testWeb || testServer;
+          const packageDirs = packages
+            .filter(
+              (pkg) =>
+                pkg.hasTest &&
+                affectedSet.has(pkg.name) &&
+                (pkg.dir.startsWith("packages/") ||
+                  pkg.dir === "scripts" ||
+                  pkg.dir === "oxlint-plugin-t3code"),
+            )
+            .map((pkg) => pkg.dir)
+            .sort();
+          console.log(`test_server=${testServer}`);
+          console.log(`test_web=${testWeb}`);
+          console.log(`test_desktop=${testDesktop}`);
+          console.log(`needs_chromium=${needsChromium}`);
+          console.log(`package_dirs=${packageDirs.join(" ")}`);
+          EOF
+
+      - name: Ensure build libraries
+        run: |
+          set -euo pipefail
+          if command -v python3 gcc g++ make pkg-config git >/dev/null 2>&1 && pkg-config --exists libsecret-1; then
+            echo "Build libraries already installed."
+            exit 0
+          fi
           apt-get update
           apt-get install -y python3 build-essential pkg-config libsecret-1-dev ca-certificates git
 
+      - name: Check cached Vite+
+        id: vp_cache
+        run: |
+          set -euo pipefail
+          vp_ver="$(sed -nE 's/^  vite-plus: ([0-9][^ ]*)$/\1/p' pnpm-workspace.yaml)"
+          node_ver="$(node -p 'require("./package.json").engines.node')"
+          pnpm_ver="$(node -p 'require("./package.json").packageManager')"
+          stamp="${vp_ver}|${node_ver}|${pnpm_ver}"
+          echo "stamp=${stamp}" >> "$GITHUB_OUTPUT"
+          if [[ -x /root/.vite-plus/bin/vp && -f /root/.vite-plus/.t3-setup-stamp && "$(cat /root/.vite-plus/.t3-setup-stamp)" == "$stamp" ]]; then
+            echo "/root/.vite-plus/bin" >> "$GITHUB_PATH"
+            /root/.vite-plus/bin/vp env use "$node_ver"
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Setup Vite+
+        if: steps.vp_cache.outputs.hit != 'true'
         uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
         with:
           node-version-file: package.json
           cache: false
           run-install: false
 
-      - name: Install
-        run: vp i --frozen-lockfile
+      - name: Record Vite+ cache
+        if: steps.vp_cache.outputs.hit != 'true'
+        env:
+          VP_STAMP: ${{ steps.vp_cache.outputs.stamp }}
+        run: |
+          set -euo pipefail
+          if [[ -x /root/.vite-plus/bin/vp ]]; then
+            printf '%s' "$VP_STAMP" > /root/.vite-plus/.t3-setup-stamp
+          fi
+
+      - name: Install and prepare caches
+        run: |
+          set -euo pipefail
+          vp i --frozen-lockfile
+          mkdir -p "$VITE_CACHE_PATH" "$T3_KNIP_CACHE_DIR"
+          lock_hash="$(sha256sum pnpm-lock.yaml | cut -c1-16)"
+          vitest_root="/root/.cache/t3-vitest-cache"
+          vitest_dir="$vitest_root/$lock_hash"
+          mkdir -p "$vitest_dir"
+          for entry in "$vitest_root"/*; do
+            if [[ -d "$entry" && "$(basename "$entry")" != "$lock_hash" ]]; then
+              rm -rf "$entry"
+            fi
+          done
+          echo "T3_VITEST_CACHE_DIR=$vitest_dir" >> "$GITHUB_ENV"
 
       - name: Check
         id: check
         run: vp run check
 
+      - name: Knip
+        id: knip
+        run: vp run knip:check
+
       - name: Ensure Electron runtime is installed
+        if: steps.changes.outputs.test_desktop == 'true'
         run: vp run --filter @t3tools/desktop ensure:electron
 
-      - name: Install Chromium for web tests
+      - name: Ensure Chromium for tests
+        if: steps.changes.outputs.needs_chromium == 'true'
         run: |
           set -euo pipefail
-          node apps/web/node_modules/playwright/cli.js install --only-shell chromium
-          node apps/web/node_modules/playwright/cli.js install-deps chromium
+          rev="$(node -p 'require("./apps/server/node_modules/playwright-core/browsers.json").browsers.find(b => b.name === "chromium-headless-shell").revision')"
+          pw_dir="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
+          browser="$(find "$pw_dir/chromium_headless_shell-$rev" -name chrome-headless-shell -type f -print -quit 2>/dev/null || true)"
+          if [[ -z "$browser" ]]; then
+            node apps/web/node_modules/playwright/cli.js install --only-shell chromium
+            browser="$(find "$pw_dir/chromium_headless_shell-$rev" -name chrome-headless-shell -type f -print -quit 2>/dev/null || true)"
+          fi
+          test -n "$browser"
+          if ldd "$browser" | grep -q '=> not found'; then
+            node apps/web/node_modules/playwright/cli.js install-deps chromium
+          fi
 
       - name: Test server
         id: server
-        env:
-          # Default cache is node_modules/.vite/task-cache, which the next checkout deletes.
-          # /root is the volume build-t3 keeps between jobs.
-          VITE_CACHE_PATH: /root/.cache/t3-vite-task
+        if: steps.changes.outputs.test_server == 'true'
         run: |
           set -euo pipefail
-          mkdir -p "$VITE_CACHE_PATH"
-          # Vitest appends a full job summary per invocation, one per uncached server file.
+          # Vitest appends a full job summary per invocation, one per cached group.
           export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/server.md"
-          # fileParallelism stays off in apps/server. Four processes keep about 6 cores busy.
-          vp run test:cached -- --concurrency 4 apps/server
+          # fileParallelism stays off in apps/server; five processes keep headroom on the shared host.
+          vp run test:cached -- --group-size 4 --concurrency 5 apps/server
 
-      - name: Test web, desktop, and packages
-        id: workspaces
-        run: >-
-          GITHUB_STEP_SUMMARY="$RUNNER_TEMP/workspaces.md"
-          vp run --parallel --concurrency-limit 4
-          --filter @t3tools/web
-          --filter @t3tools/desktop
-          --filter @t3tools/scripts
-          --filter oxlint-plugin-t3code
-          --filter "./packages/*"
-          test
+      - name: Test web
+        id: web
+        if: steps.changes.outputs.test_web == 'true'
+        run: |
+          set -euo pipefail
+          (
+            export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/web-1.md"
+            vp run --filter @t3tools/web test --shard 1/2
+          ) &
+          pid1=$!
+          (
+            export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/web-2.md"
+            vp run --filter @t3tools/web test --shard 2/2
+          ) &
+          pid2=$!
+          status=0
+          wait "$pid1" || status=1
+          wait "$pid2" || status=1
+          exit "$status"
+
+      - name: Test desktop
+        id: desktop
+        if: steps.changes.outputs.test_desktop == 'true'
+        run: GITHUB_STEP_SUMMARY="$RUNNER_TEMP/desktop.md" vp run --filter @t3tools/desktop test
+
+      - name: Test packages
+        id: packages
+        if: steps.changes.outputs.package_dirs != ''
+        env:
+          PACKAGE_DIRS: ${{ steps.changes.outputs.package_dirs }}
+        run: |
+          set -euo pipefail
+          export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/packages.md"
+          # shellcheck disable=SC2086
+          vp run test:cached -- --group-size 16 --concurrency 5 $PACKAGE_DIRS
 
       - name: Validation summary
         if: always() && !cancelled()
@@ -82,9 +225,10 @@ jobs:
           import re
           from pathlib import Path
 
-          def row(label, result, filename):
-              report = Path(filename)
-              text = report.read_text() if report.exists() else ""
+          def row(label, result, *filenames):
+              text = "\n".join(
+                  Path(name).read_text() for name in filenames if Path(name).exists()
+              )
               def total(field):
                   return sum(map(int, re.findall(rf"^- \*\*{field}\*\*: .*?(\d+) total$", text, re.M)))
 
@@ -98,7 +242,10 @@ jobs:
           print("| Step | Result | Files | Tests run | Failed tests | Skipped or todo |")
           print("| --- | --- | ---: | ---: | ---: | ---: |")
           print("| Format, lint and types | ${{ steps.check.outcome }} | - | - | - | - |")
+          print("| Unused code (knip) | ${{ steps.knip.outcome }} | - | - | - | - |")
           row("Server", "${{ steps.server.outcome }}", "server.md")
-          row("Web, desktop and packages", "${{ steps.workspaces.outcome }}", "workspaces.md")
+          row("Web", "${{ steps.web.outcome }}", "web-1.md", "web-2.md")
+          row("Desktop", "${{ steps.desktop.outcome }}", "desktop.md")
+          row("Packages", "${{ steps.packages.outcome }}", "packages.md")
           print("\nCounts exclude cache hits. See the step logs for individual tests.")
           PY
