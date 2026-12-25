@@ -35,7 +35,7 @@ There is no standalone Intel Mac binary in this fork. Build a server from source
 This fork's release workflow publishes a Windows x64 installer and a Linux x86_64 CLI archive. See the [release runbook](../operations/03_release.md). Do not use Homebrew `t3-code`, WinGet `T3Tools.T3Code`, Scoop `t3code`, AUR `t3code-bin`, or Nix `t3code`. Those packages install official T3 Code.
 
 - **Ubuntu and Debian**: Install the `.deb` package. DAL Code asks for your password when it installs an update.
-- **Linux AppImage**: Make the file executable and run it directly (`chmod +x ./T3-Code-*.AppImage && ./T3-Code-*.AppImage`). Extracted copies cannot update themselves. If you already extracted the app, point your shortcut to the original AppImage. On Ubuntu or Debian, you can also install the `.deb` and use its launcher.
+- **Linux AppImage**: Make the file executable and run it directly (`chmod +x ./DAL-Code-*.AppImage && ./DAL-Code-*.AppImage`). Extracted copies cannot update themselves. If you already extracted the app, point your shortcut to the original AppImage. On Ubuntu or Debian, you can also install the `.deb` and use its launcher.
 - **Arch Linux**: Update AUR packages with your AUR helper (`yay -Syu`).
 - **NixOS / Home Manager**: Add `pkgs.t3code` to `environment.systemPackages` or `home.packages` (`t3code-desktop` launches the app; `t3` is included). Update via Nix rather than the in-app updater.
 

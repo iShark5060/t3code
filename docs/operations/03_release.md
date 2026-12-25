@@ -3,7 +3,7 @@
 Dispatch **Release** in Forgejo. The workflow is `.forgejo/workflows/release.yml`. It runs on the Linux `build-t3` runner and publishes one release, tag `v<version>`, with two assets:
 
 - `t3-<version>-linux-x64.tar.gz`, the headless CLI archive. It runs without Node on the host.
-- `T3-Code-<version>-x64.exe`, the unsigned Windows installer. It is cross-compiled on Linux and embeds that CLI archive as the WSL runtime.
+- `DAL-Code-<version>-x64.exe`, the unsigned Windows installer. It is cross-compiled on Linux and embeds that CLI archive as the WSL runtime.
 
 `SHA256SUMS` is uploaded next to them. The desktop app does not check for updates. Point an external script at the Forgejo release list.
 
