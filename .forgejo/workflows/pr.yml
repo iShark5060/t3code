@@ -20,7 +20,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
           persist-credentials: false
           sparse-checkout: |
             /*
@@ -31,55 +30,96 @@ jobs:
       - name: Detect affected suites
         id: changes
         env:
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          paths_file="$RUNNER_TEMP/changed-paths"
-          rm -f "$paths_file"
-          head2="$(git rev-parse --verify -q HEAD^2 || true)"
-          if [[ -n "$PR_HEAD_SHA" && "$head2" == "$PR_HEAD_SHA" ]]; then
-            git diff --name-only --no-renames -z HEAD^1 HEAD > "$paths_file" || rm -f "$paths_file"
-          elif [[ -n "$PR_BASE_SHA" ]] && git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
-            if base="$(git merge-base "$PR_BASE_SHA" HEAD 2>/dev/null)"; then
-              git diff --name-only --no-renames -z "$base" HEAD > "$paths_file" || rm -f "$paths_file"
-            fi
-          fi
-          PATHS_FILE="$paths_file" node <<'EOF' >> "$GITHUB_OUTPUT"
-          const fs = require("node:fs");
+          node <<'EOF' >> "$GITHUB_OUTPUT"
           const { decide, readWorkspace } = require("./.github/scripts/ci-changes.cjs");
 
-          const pathsFile = process.env.PATHS_FILE;
-          const files =
-            pathsFile && fs.existsSync(pathsFile)
-              ? fs.readFileSync(pathsFile, "utf8").split("\0").filter(Boolean)
-              : null;
-          if (files === null) {
-            console.error("Could not resolve PR diff; running every test suite.");
+          async function loadChangedFiles() {
+            const apiUrl = process.env.GITHUB_API_URL;
+            const repo = process.env.GITHUB_REPOSITORY;
+            const prNumber = process.env.PR_NUMBER;
+            const token = process.env.GITHUB_TOKEN;
+            if (!apiUrl || !repo || !prNumber || !token) {
+              console.error("Missing Forgejo PR API environment; running every test suite.");
+              return null;
+            }
+            const changed = new Set();
+            let truncated = true;
+            for (let page = 1; page <= 50; page += 1) {
+              const url = `${apiUrl}/repos/${repo}/pulls/${prNumber}/files?limit=50&page=${page}`;
+              const response = await fetch(url, {
+                headers: {
+                  Accept: "application/json",
+                  Authorization: `token ${token}`,
+                },
+              });
+              if (!response.ok) {
+                console.error(
+                  `Forgejo PR files request failed with HTTP ${response.status}; running every test suite.`,
+                );
+                return null;
+              }
+              const batch = await response.json();
+              if (!Array.isArray(batch)) {
+                console.error("Forgejo PR files response was not an array; running every test suite.");
+                return null;
+              }
+              for (const entry of batch) {
+                if (entry?.filename) changed.add(entry.filename);
+                if (entry?.previous_filename) changed.add(entry.previous_filename);
+              }
+              if (batch.length < 50) {
+                truncated = false;
+                break;
+              }
+            }
+            if (truncated) {
+              console.error("PR file list truncated; running every test suite.");
+              return null;
+            }
+            const files = [...changed].sort();
+            console.error(`Resolved ${files.length} changed path(s) from PR #${prNumber}.`);
+            return files;
           }
-          const packages = readWorkspace();
-          const { affected, outputs } = decide(files, packages, false);
-          const affectedSet = new Set(affected);
-          const testServer = Boolean(outputs.test_server);
-          const testWeb = Boolean(outputs.test_web);
-          const testDesktop = affectedSet.has("@t3tools/desktop");
-          const needsChromium = testWeb || testServer;
-          const packageDirs = packages
-            .filter(
-              (pkg) =>
-                pkg.hasTest &&
-                affectedSet.has(pkg.name) &&
-                (pkg.dir.startsWith("packages/") ||
-                  pkg.dir === "scripts" ||
-                  pkg.dir === "oxlint-plugin-t3code"),
-            )
-            .map((pkg) => pkg.dir)
-            .sort();
-          console.log(`test_server=${testServer}`);
-          console.log(`test_web=${testWeb}`);
-          console.log(`test_desktop=${testDesktop}`);
-          console.log(`needs_chromium=${needsChromium}`);
-          console.log(`package_dirs=${packageDirs.join(" ")}`);
+
+          (async () => {
+            let files = null;
+            try {
+              files = await loadChangedFiles();
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              console.error(`Could not load PR files (${message}); running every test suite.`);
+            }
+            const packages = readWorkspace();
+            const { affected, outputs } = decide(files, packages, false);
+            const affectedSet = new Set(affected);
+            const testServer = Boolean(outputs.test_server);
+            const testWeb = Boolean(outputs.test_web);
+            const testDesktop = affectedSet.has("@t3tools/desktop");
+            const needsChromium = testWeb || testServer;
+            const packageDirs = packages
+              .filter(
+                (pkg) =>
+                  pkg.hasTest &&
+                  affectedSet.has(pkg.name) &&
+                  (pkg.dir.startsWith("packages/") ||
+                    pkg.dir === "scripts" ||
+                    pkg.dir === "oxlint-plugin-t3code"),
+              )
+              .map((pkg) => pkg.dir)
+              .sort();
+            console.error(
+              `Suites: server=${testServer} web=${testWeb} desktop=${testDesktop} chromium=${needsChromium} packages=${packageDirs.join(",") || "none"}`,
+            );
+            console.log(`test_server=${testServer}`);
+            console.log(`test_web=${testWeb}`);
+            console.log(`test_desktop=${testDesktop}`);
+            console.log(`needs_chromium=${needsChromium}`);
+            console.log(`package_dirs=${packageDirs.join(" ")}`);
+          })();
           EOF
 
       - name: Ensure build libraries
