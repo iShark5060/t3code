@@ -68,7 +68,7 @@ export function CodeKitty() {
         </SharedTooltipTrigger>
         <PopoverPopup side="top" width="sm">
           <div className="flex items-center gap-2">
-            <span className="size-[32px] overflow-clip dark:drop-shadow-xs dark:drop-shadow-white">
+            <span className="size-[32px] overflow-clip">
               <img
                 src="/kitty/IDLE.png"
                 alt=""
@@ -143,10 +143,7 @@ export function CodeKitty() {
               aria-hidden
               className="pointer-events-none fixed inset-0 z-46 overflow-clip select-none"
             >
-              <div
-                ref={cat}
-                className="group absolute top-0 left-0 [image-rendering:pixelated] dark:drop-shadow-xs dark:drop-shadow-white"
-              >
+              <div ref={cat} className="group absolute top-0 left-0 [image-rendering:pixelated]">
                 <div className="relative h-[64px] w-[80px] origin-top-left overflow-clip">
                   <img ref={strip} alt="" draggable={false} className="h-[64px] max-w-none" />
                   <img

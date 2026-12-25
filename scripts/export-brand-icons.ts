@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import sharp from "sharp";
 
 import { BRAND_ASSET_PATHS, DEVELOPMENT_PUBLIC_ICON_OVERRIDES } from "./lib/brand-assets.ts";
 import { encodePngIco, readPngDimensions, WINDOWS_ICON_SIZES } from "./lib/icon-export.ts";
@@ -165,7 +166,7 @@ export class IconExportRenditionError extends Schema.TaggedError<IconExportRendi
   "IconExportRenditionError",
   {
     sourcePath: Schema.String,
-    outputPath: Schema.String,
+    outputPath: Schema.optional(Schema.String),
     expectedSize: Schema.Int,
     actualWidth: Schema.optional(Schema.Int),
     actualHeight: Schema.optional(Schema.Int),
@@ -177,7 +178,7 @@ export class IconExportRenditionError extends Schema.TaggedError<IconExportRendi
       this.actualWidth === undefined || this.actualHeight === undefined
         ? "an invalid PNG"
         : `${this.actualWidth}x${this.actualHeight}`;
-    return `Icon Composer produced ${actual}; expected ${this.expectedSize}x${this.expectedSize} for ${this.sourcePath}.`;
+    return `Icon export produced ${actual}; expected ${this.expectedSize}x${this.expectedSize} for ${this.sourcePath}.`;
   }
 }
 
@@ -547,7 +548,7 @@ const renderIcon = Effect.fn("iconExport.renderIcon")(function* (
   return buffer;
 });
 
-const renderVariant = Effect.fn("iconExport.renderVariant")(function* (
+const renderIos = Effect.fn("iconExport.renderIos")(function* (
   toolPath: string,
   repositoryRoot: string,
   temporaryDirectory: string,
@@ -570,43 +571,70 @@ const renderVariant = Effect.fn("iconExport.renderVariant")(function* (
     return yield* new IconExportSourceMissingError({ sourcePath: variant.source });
   }
 
-  const renditionCache = new Map<string, Buffer>();
-  const render = Effect.fn("iconExport.renderVariant.rendition")(function* (
-    platform: IconPlatform,
-    size: number,
-  ) {
-    const cacheKey = `${platform}-${size}`;
-    const cached = renditionCache.get(cacheKey);
-    if (cached) return cached;
+  const outputPath = path.join(temporaryDirectory, `${variant.label}-iOS-1024.png`);
+  return yield* renderIcon(toolPath, sourcePath, outputPath, "iOS", 1024);
+});
 
-    const outputPath = path.join(temporaryDirectory, `${variant.label}-${platform}-${size}.png`);
-    const contents = yield* renderIcon(toolPath, sourcePath, outputPath, platform, size);
-    renditionCache.set(cacheKey, contents);
-    return contents;
-  });
-
-  const ios = yield* render("iOS", 1024);
-  const icoRenditions = yield* Effect.forEach(
-    WINDOWS_ICON_SIZES,
-    (size) => render("iOS", size).pipe(Effect.map((contents) => ({ size, contents }))),
-    { concurrency: 1 },
+const renderAppIcons = Effect.fn("iconExport.renderAppIcons")(function* (repositoryRoot: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const sourcePath = path.join(repositoryRoot, BRAND_ASSET_PATHS.productionLogoSvg);
+  const logo = Buffer.from(yield* fs.readFile(sourcePath));
+  const render = (size: number, inset = 0) =>
+    Effect.tryPromise({
+      try: () => {
+        const image = sharp(logo, { density: 288 }).resize(size - 2 * inset);
+        if (inset)
+          image.extend({
+            top: inset,
+            bottom: inset,
+            left: inset,
+            right: inset,
+            background: "#0000",
+          });
+        return image.png().toBuffer();
+      },
+      catch: (cause) => new IconExportRenditionError({ sourcePath, expectedSize: size, cause }),
+    });
+  const layers = yield* Effect.forEach(WINDOWS_ICON_SIZES, (size) =>
+    render(size).pipe(Effect.map((contents) => ({ size, contents }))),
   );
   const ico = yield* Effect.try({
-    try: () => encodePngIco(icoRenditions),
-    catch: (cause) => new IconExportEncodingError({ variant: variant.label, cause }),
+    try: () => encodePngIco(layers),
+    catch: (cause) => new IconExportEncodingError({ variant: "DAL Code", cause }),
   });
-
-  return new Map<string, Buffer>([
-    [variant.outputs.ios, ios],
-    [variant.outputs.universal, ios],
-    [variant.outputs.appleTouch, yield* render("iOS", 180)],
-    [variant.outputs.webIcon192, yield* render("iOS", 192)],
-    [variant.outputs.webIcon512, yield* render("iOS", 512)],
-    [variant.outputs.favicon16, yield* render("iOS", 16)],
-    [variant.outputs.favicon32, yield* render("iOS", 32)],
-    [variant.outputs.faviconIco, ico],
-    [variant.outputs.windowsIco, ico],
-  ]);
+  const icons = {
+    universal: yield* render(1024),
+    macos: yield* render(1024, 100),
+    appleTouch: yield* render(180),
+    webIcon192: yield* render(192),
+    webIcon512: yield* render(512),
+    favicon16: yield* render(16),
+    favicon32: yield* render(32),
+    faviconIco: ico,
+    windowsIco: ico,
+  };
+  const generated = new Map<string, Buffer>();
+  for (const { outputs } of ICON_VARIANTS) {
+    for (const key of Object.keys(icons) as Array<keyof typeof icons>) {
+      generated.set(outputs[key], icons[key]);
+    }
+  }
+  generated.set("apps/web/public/favicon.svg", logo);
+  generated.set(
+    "apps/web/public/logo-transparent.svg",
+    Buffer.from(yield* fs.readFile(path.join(repositoryRoot, "assets/prod/logo-transparent.svg"))),
+  );
+  for (const override of DEVELOPMENT_PUBLIC_ICON_OVERRIDES) {
+    const sourceContents = generated.get(override.sourceRelativePath);
+    if (sourceContents === undefined) {
+      return yield* Effect.die(
+        new Error(`Generated development web icon is missing: ${override.sourceRelativePath}`),
+      );
+    }
+    generated.set(override.targetRelativePath, sourceContents);
+  }
+  return generated;
 });
 
 const writeAtomically = Effect.fn("iconExport.writeAtomically")(function* (
@@ -699,9 +727,8 @@ const isCurrent = Effect.fn("iconExport.isCurrent")(function* (
   return Buffer.from(actual).equals(expected);
 });
 
-export const exportBrandIcons = Effect.fn("exportBrandIcons")(function* (checkOnly: boolean) {
+const renderIosIcons = Effect.fn("iconExport.renderIosIcons")(function* (repositoryRoot: string) {
   const fs = yield* FileSystem.FileSystem;
-  const repositoryRoot = yield* RepositoryRoot;
   const tool = yield* resolveIconComposerTool();
   const temporaryDirectory = yield* fs
     .makeTempDirectoryScoped({
@@ -724,26 +751,20 @@ export const exportBrandIcons = Effect.fn("exportBrandIcons")(function* (checkOn
   const generated = new Map<string, Buffer>();
   for (const variant of ICON_VARIANTS) {
     yield* Console.log(`Rendering ${variant.label} from ${variant.source}...`);
-    const variantAssets = yield* renderVariant(
-      tool.path,
-      repositoryRoot,
-      temporaryDirectory,
-      variant,
+    generated.set(
+      variant.outputs.ios,
+      yield* renderIos(tool.path, repositoryRoot, temporaryDirectory, variant),
     );
-    for (const [relativePath, contents] of variantAssets) {
-      generated.set(relativePath, contents);
-    }
   }
+  return generated;
+});
 
-  for (const override of DEVELOPMENT_PUBLIC_ICON_OVERRIDES) {
-    const sourceContents = generated.get(override.sourceRelativePath);
-    if (sourceContents === undefined) {
-      return yield* Effect.die(
-        new Error(`Generated development web icon is missing: ${override.sourceRelativePath}`),
-      );
-    }
-    generated.set(override.targetRelativePath, sourceContents);
-  }
+export const exportBrandIcons = Effect.fn("exportBrandIcons")(function* (
+  checkOnly: boolean,
+  ios = false,
+) {
+  const repositoryRoot = yield* RepositoryRoot;
+  const generated = yield* ios ? renderIosIcons(repositoryRoot) : renderAppIcons(repositoryRoot);
 
   if (checkOnly) {
     const stale = yield* Effect.filter(
@@ -776,13 +797,13 @@ export const exportBrandIconsCommand = Command.make(
       Flag.withDescription("Verify generated icon assets without modifying files."),
       Flag.withDefault(false),
     ),
+    ios: Flag.Boolean("ios").pipe(
+      Flag.withDescription("Export only the iOS Icon Composer projects."),
+      Flag.withDefault(false),
+    ),
   },
-  ({ check }) => exportBrandIcons(check).pipe(Effect.scoped),
-).pipe(
-  Command.withDescription(
-    "Export development, preview, and production assets from Icon Composer projects.",
-  ),
-);
+  ({ check, ios }) => exportBrandIcons(check, ios).pipe(Effect.scoped),
+).pipe(Command.withDescription("Export DAL Code desktop and web icons from the production logo."));
 
 if (import.meta.main) {
   Command.run(exportBrandIconsCommand, { version: "0.0.0" }).pipe(

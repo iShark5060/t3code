@@ -25,7 +25,7 @@ export function walk(from: Point, to: Point, scale: number): Move {
   return {
     ...to,
     pose: run ? "RUN" : "WALK",
-    duration: Math.max(300, (distance / (run ? 220 : 70)) * 1000),
+    duration: Math.max(900, (distance / (run ? 120 : 50)) * 1000),
   };
 }
 
@@ -40,13 +40,14 @@ export function trip(from: Point, current: Perch, target: Perch, scale: number):
   const climb = current.y - target.y > 8 * scale;
   const landing = footing(target, edge + direction * (climb ? 0 : 54 * scale), scale);
   const jump = climb ? { x: edge, y: target.y + 16 * scale } : landing;
+  const distance = Math.hypot(launch.x - jump.x, launch.y - jump.y) / scale;
   moves.push({
     ...jump,
     pose: "JUMP",
-    duration: 360 + Math.hypot(launch.x - jump.x, launch.y - jump.y) / scale,
+    duration: 600 + (distance / 400) * 1000,
   });
   // CLIMB is one pull-up: the paws catch the lip, then the hind feet come over.
-  if (climb) moves.push({ ...landing, pose: "CLIMB", duration: 810 });
+  if (climb) moves.push({ ...landing, pose: "CLIMB", duration: 1170 });
   return moves;
 }
 

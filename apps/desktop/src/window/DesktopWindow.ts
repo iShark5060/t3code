@@ -1358,8 +1358,10 @@ export const make = Effect.gen(function* () {
     if (Option.isSome(existingWindow)) return;
 
     const shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
+    const iconOption = getIconOption(yield* assets.iconPaths, environment.platform);
     if (yield* Ref.get(desktopState.quitting)) return;
     const splash = yield* electronWindow.create({
+      ...iconOption,
       width: 360,
       height: 220,
       resizable: false,

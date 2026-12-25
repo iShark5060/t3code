@@ -91,9 +91,16 @@ export function startKitty(
     strip.parentElement!.style.transform = `scale(${facing * scale}, ${scale}) translate(-40px, ${name === "CLIMB" ? -34 : -48}px)`;
     strip.src = `/kitty/${name}.png`;
     if (cycles && !reduced) {
+      // The previous sheet can still determine the image width while the new one loads.
+      const lastFrame = (frames[name] - 1) * 80;
       sprite = strip.animate(
-        { transform: ["translateX(0)", "translateX(-100%)"] },
-        { duration, iterations: cycles, easing: `steps(${frames[name]})` },
+        { transform: ["translateX(0)", `translateX(-${lastFrame}px)`] },
+        {
+          duration,
+          iterations: cycles,
+          easing: `steps(${frames[name]}, jump-none)`,
+          fill: "forwards",
+        },
       );
     }
   }
@@ -131,7 +138,10 @@ export function startKitty(
     const { pose: name, duration } = move;
     if (name === "CLIMB") feet = { x: feet.x, y: move.y };
     if (feet.x !== move.x) facing = feet.x < move.x ? -1 : 1;
-    const cycles = name === "RUN" || name === "WALK" ? Math.max(1, Math.round(duration / 850)) : 1;
+    const cycles =
+      name === "RUN" || name === "WALK"
+        ? Math.max(1, Math.round(duration / (frames[name] * 110)))
+        : 1;
     pose(name, cycles, duration / cycles);
     const path = name === "JUMP" ? jumpPath(feet, move, scale) : [feet, move];
     motion = cat.animate({ transform: path.map(translate) }, { duration, fill: "forwards" });
