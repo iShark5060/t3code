@@ -2,7 +2,7 @@
 
 This fork builds two artifacts. A Windows x64 desktop installer, and a Linux x86_64 CLI archive that runs the server with no Node installed on the host. The web UI is inside both. Mobile, marketing, and the T3 Connect relay stay in the tree so upstream cherry-picks still apply. Do not build them.
 
-Origin is Forgejo at `git.darkavianlabs.com/shark5060/t3code`. CI lives in `.forgejo/workflows`. Pull requests run format, lint, typecheck, and the server, web, desktop, and package tests. A release is a manual dispatch of `release.yml` on the `build-t3` runner. It publishes one Forgejo release containing the Linux archive and the Windows installer.
+Origin is Forgejo at `git.darkavianlabs.com/Dark-Avian-Labs/code`. CI lives in `.forgejo/workflows`. Pull requests run format, lint, typecheck, and the server, web, desktop, and package tests. A release is a manual dispatch of `release.yml` on the `build-t3` runner. It publishes one Forgejo release containing the Linux archive and the Windows installer.
 
 ## Terminology
 

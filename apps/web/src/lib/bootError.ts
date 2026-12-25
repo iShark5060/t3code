@@ -1,8 +1,8 @@
 import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
 
 const FALLBACK_TRIAGE_COMMAND = "npx t3 triage";
-const DOWNLOAD_URL = "https://git.darkavianlabs.com/shark5060/t3code/releases";
-const ISSUE_URL = "https://git.darkavianlabs.com/shark5060/t3code/issues";
+const DOWNLOAD_URL = "https://git.darkavianlabs.com/Dark-Avian-Labs/code/releases";
+const ISSUE_URL = "https://git.darkavianlabs.com/Dark-Avian-Labs/code/issues";
 const LAST_FAILURE_KEY = "t3code:boot-failed-at";
 const REPEAT_FAILURE_MS = 5 * 60_000;
 const MAX_CAUSES = 3;
