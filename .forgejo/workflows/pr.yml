@@ -224,22 +224,7 @@ jobs:
       - name: Test web
         id: web
         if: steps.changes.outputs.test_web == 'true'
-        run: |
-          set -euo pipefail
-          (
-            export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/web-1.md"
-            vp run --filter @t3tools/web test --shard 1/2
-          ) &
-          pid1=$!
-          (
-            export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/web-2.md"
-            vp run --filter @t3tools/web test --shard 2/2
-          ) &
-          pid2=$!
-          status=0
-          wait "$pid1" || status=1
-          wait "$pid2" || status=1
-          exit "$status"
+        run: GITHUB_STEP_SUMMARY="$RUNNER_TEMP/web.md" vp run --filter @t3tools/web test
 
       - name: Test desktop
         id: desktop
@@ -265,10 +250,9 @@ jobs:
           import re
           from pathlib import Path
 
-          def row(label, result, *filenames):
-              text = "\n".join(
-                  Path(name).read_text() for name in filenames if Path(name).exists()
-              )
+          def row(label, result, filename):
+              report = Path(filename)
+              text = report.read_text() if report.exists() else ""
               def total(field):
                   return sum(map(int, re.findall(rf"^- \*\*{field}\*\*: .*?(\d+) total$", text, re.M)))
 
@@ -284,7 +268,7 @@ jobs:
           print("| Format, lint and types | ${{ steps.check.outcome }} | - | - | - | - |")
           print("| Unused code (knip) | ${{ steps.knip.outcome }} | - | - | - | - |")
           row("Server", "${{ steps.server.outcome }}", "server.md")
-          row("Web", "${{ steps.web.outcome }}", "web-1.md", "web-2.md")
+          row("Web", "${{ steps.web.outcome }}", "web.md")
           row("Desktop", "${{ steps.desktop.outcome }}", "desktop.md")
           row("Packages", "${{ steps.packages.outcome }}", "packages.md")
           print("\nCounts exclude cache hits. See the step logs for individual tests.")
