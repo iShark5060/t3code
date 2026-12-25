@@ -104,8 +104,8 @@ describe.runIf(NodeProcess.platform === "darwin" || NodeProcess.platform === "li
   () => {
     it("accepts only the desktop's own packaged helper as an alternate backend executable", () => {
       const contents = "/Applications/Renamed.app/Contents";
-      const desktop = `${contents}/MacOS/T3 Code (Nightly)`;
-      const helper = `${contents}/Frameworks/T3 Code (Nightly) Helper.app/Contents/MacOS/T3 Code (Nightly) Helper`;
+      const desktop = `${contents}/MacOS/DAL Code (Nightly)`;
+      const helper = `${contents}/Frameworks/DAL Code (Nightly) Helper.app/Contents/MacOS/DAL Code (Nightly) Helper`;
       assert.isTrue(matchesBackendExecutable(desktop, helper, "darwin"));
       assert.isFalse(
         matchesBackendExecutable(desktop, helper.replace("Renamed", "Other"), "darwin"),

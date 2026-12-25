@@ -110,7 +110,7 @@ export function runServicePreflight(input: {
   const { launcherVersion, lastUpdate, liveBytes } = trial;
   const runLocally = [
     "Nothing was stopped or changed.",
-    `On the server machine, in a terminal outside T3 Code, stop the service, copy ${input.databasePath} with its -wal and -shm files (this way makes no backup), then run \`t3 update --yes\`.`,
+    `On the server machine, in a terminal outside DAL Code, stop the service, copy ${input.databasePath} with its -wal and -shm files (this way makes no backup), then run \`t3 update --yes\`.`,
     "It has no time limit, and the server is down until the upgrade ends.",
   ];
   if (

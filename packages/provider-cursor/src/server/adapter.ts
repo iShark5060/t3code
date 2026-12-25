@@ -264,7 +264,7 @@ export function makeCursorAgentOptions(input: {
   const policy = cursorRuntimeAgentPolicy(input.runtimePolicy, input.platform);
   return {
     model: cursorSdkModelSelection(input.modelSelection, input.models, input.sdkModels),
-    name: `T3 Code ${input.threadId}`,
+    name: `DAL Code ${input.threadId}`,
     mode: input.runtimePolicy.interactionMode === "plan" ? "plan" : "agent",
     ...(input.apiKey === undefined ? {} : { apiKey: input.apiKey }),
     local: {
@@ -311,7 +311,7 @@ function cursorBlockedMcpServersNotice(servers: ReadonlyArray<string>): string {
   return [
     ...(servers.includes(T3_MCP_SERVER)
       ? [
-          "Your Grok Build team's MCP policy blocks T3 Code's MCP server, so Grok Build runs in this thread without T3 Code tools such as delegation, thread tools, and device control. A Grok Build team admin can allow the t3-code server.",
+          "Your Grok Build team's MCP policy blocks DAL Code's MCP server, so Grok Build runs in this thread without DAL Code tools such as delegation, thread tools, and device control. A Grok Build team admin can allow the t3-code server.",
         ]
       : []),
     ...(others.length === 0
@@ -3106,7 +3106,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               signInNoticeServers.add(server);
               return emitNotice(
                 context,
-                `The ${server} MCP server needs a sign-in, so Grok Build runs without it. Enable Settings → Labs → MCP gateway so T3 Code can sign in for Grok Build.`,
+                `The ${server} MCP server needs a sign-in, so Grok Build runs without it. Enable Settings → Labs → MCP gateway so DAL Code can sign in for Grok Build.`,
               );
             };
             // The message depends on which servers run, so a retry without blocked servers rebuilds it.

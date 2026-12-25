@@ -54,7 +54,7 @@ export class ServerBrowserOperationError extends Schema.TaggedError<ServerBrowse
 const isServerBrowserOperationError = Schema.is(ServerBrowserOperationError);
 
 const NOT_PAINTING_MESSAGE =
-  "The browser is not producing screenshot frames. For a desktop tab, show or restore the T3 Code window and try again.";
+  "The browser is not producing screenshot frames. For a desktop tab, show or restore the DAL Code window and try again.";
 
 export const isNotPainting = (cause: unknown) =>
   isServerBrowserOperationError(cause) && cause.message === NOT_PAINTING_MESSAGE;

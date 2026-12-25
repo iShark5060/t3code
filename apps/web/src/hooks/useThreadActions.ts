@@ -668,7 +668,7 @@ export function useThreadActions() {
         return null;
       }
       // A shell that leaves idle subagent children out cannot prove nobody else uses the
-      // worktree, so the server's list decides. Only a server that says T3 Code made the
+      // worktree, so the server's list decides. Only a server that says DAL Code made the
       // worktree may remove it: a failed read, or an older server that cannot tell, keeps
       // the user's own checkout.
       const occupants = await loadWorktreeThreadIds({

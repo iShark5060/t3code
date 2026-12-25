@@ -373,7 +373,7 @@ export const make = Effect.gen(function* () {
       if (!denied) return;
       return yield* new ProjectInvalidError({
         projectId,
-        detail: `T3 Code cannot read ${workspaceRoot}. Check the folder's permissions, or on macOS allow T3 Code to access it in System Settings > Privacy & Security.`,
+        detail: `DAL Code cannot read ${workspaceRoot}. Check the folder's permissions, or on macOS allow DAL Code to access it in System Settings > Privacy & Security.`,
       });
     },
   );

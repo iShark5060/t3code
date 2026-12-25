@@ -1761,7 +1761,7 @@ export function parsePermissionRequest(
     named ??
     toolCall?.title ??
     (typeof params.sessionId === "string" ? `Session ${params.sessionId}` : undefined);
-  // The agent sent no title here, so the state title is the summary T3 Code made of the kind.
+  // The agent sent no title here, so the state title is the summary DAL Code made of the kind.
   const detailSummary =
     named === undefined && toolCall?.title !== undefined
       ? GENERATED_SUMMARY_KINDS.get(toolCall.title)

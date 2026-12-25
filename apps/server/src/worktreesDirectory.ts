@@ -104,7 +104,7 @@ export const makeIsManagedWorktreePath = Effect.map(
     Effect.map(segments(worktreePath), (found) => found?.length === 2),
 );
 
-/** Whether T3 Code made this checkout: anywhere inside a managed worktree folder, task folders included. */
+/** Whether DAL Code made this checkout: anywhere inside a managed worktree folder, task folders included. */
 export const makeIsInsideManagedWorktreesDirectory = Effect.gen(function* () {
   const path = yield* Path.Path;
   const segments = yield* makeManagedWorktreeSegments;

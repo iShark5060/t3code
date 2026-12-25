@@ -54,7 +54,7 @@ export function renderSystemdServiceUnit(plan: SystemdServiceUnitPlan): string {
   // The user manager has no reliable network-online target; server networking retries itself.
   return [
     "[Unit]",
-    "Description=T3 Code server",
+    "Description=DAL Code server",
     "StartLimitIntervalSec=300",
     "StartLimitBurst=5",
     "",

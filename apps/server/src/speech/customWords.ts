@@ -127,7 +127,7 @@ export function makeSpeechTextCorrector(
       const longest = candLen > custLen ? candLen : custLen;
       const lenDiff = candLen > custLen ? candLen - custLen : custLen - candLen;
       if (lenDiff > (longest * 0.25 > 2 ? longest * 0.25 : 2)) continue;
-      // Digits are not misheard spellings: "to code" is not "T3 Code".
+      // Digits are not misheard spellings: "to code" is not "DAL Code".
       if (digits(candidate) !== digits(custom.key)) continue;
       const score = editDistance(candidate, custom.key) / longest;
       if (score < MATCH_THRESHOLD && (!best || score < best.score))

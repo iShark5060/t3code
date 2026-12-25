@@ -620,7 +620,7 @@ describe("IssueService", () => {
           .pipe(Effect.result);
         expect(unknown).toMatchObject({
           _tag: "Failure",
-          failure: { detail: expect.stringContaining("No project in T3 Code is on") },
+          failure: { detail: expect.stringContaining("No project in DAL Code is on") },
         });
         expect(new Set(requests)).toEqual(
           new Set([

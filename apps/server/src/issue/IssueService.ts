@@ -1126,7 +1126,7 @@ const make = Effect.gen(function* () {
         }
         return yield* new IssueOperationError({
           operation: "resolveUrl",
-          detail: `No project in T3 Code is on ${link.host}. Add any ${link.host} project to read its issues.`,
+          detail: `No project in DAL Code is on ${link.host}. Add any ${link.host} project to read its issues.`,
         });
       }
       // Team keys repeat across workspaces, and each account reaches one: try the accounts in

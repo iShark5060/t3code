@@ -66,10 +66,10 @@ const CLAUDE_HOST_SESSION_VARIABLES = [
 ];
 
 /**
- * Base env for the Claude processes T3 Code runs, before `makeClaudeEnvironment`.
+ * Base env for the Claude processes DAL Code runs, before `makeClaudeEnvironment`.
  * The Agent SDK and the CLI name their own entrypoint. Claude Code keeps defaults such as its
- * tuned auto-compact window for the entrypoints it knows, so T3 Code sets none of its own.
- * Claude Code reads an entrypoint from the process env, not its settings `env`, so T3 Code applies that override itself.
+ * tuned auto-compact window for the entrypoints it knows, so DAL Code sets none of its own.
+ * Claude Code reads an entrypoint from the process env, not its settings `env`, so DAL Code applies that override itself.
  */
 export const mergeClaudeProcessEnvironment = Effect.fn("mergeClaudeProcessEnvironment")(function* (
   config: Pick<ClaudeSettings, "homePath" | "enabled">,
@@ -88,7 +88,7 @@ export const mergeClaudeProcessEnvironment = Effect.fn("mergeClaudeProcessEnviro
   };
   for (const name of CLAUDE_HOST_SESSION_VARIABLES) delete baseEnvironment[name];
   // The desktop runs the server as Node through Electron. Commands Claude runs inherit its env, so
-  // an Electron app they start (T3 Code itself, VS Code) would run as Node and exit.
+  // an Electron app they start (DAL Code itself, VS Code) would run as Node and exit.
   delete baseEnvironment.ELECTRON_RUN_AS_NODE;
   const environment = yield* withVendorCliInstallPath(
     yield* mergeProviderInstanceEnvironment(instanceEnvironment, baseEnvironment),

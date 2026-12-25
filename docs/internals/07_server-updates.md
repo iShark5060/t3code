@@ -17,7 +17,7 @@ local `t3 update` passes the same arguments, but must never be refused this way:
 and is the way out. Only the server's own request runs the preflight with the launcher's context
 and no agent thread id. T3 terminals and the Claude, Codex, Pi and Muse Code agents inherit the
 context but set the thread id; other agents' shells do not, so `t3 update` run from one can be
-refused, and the message says to use a terminal outside T3 Code.
+refused, and the message says to use a terminal outside DAL Code.
 
 Installations use exact versions and stage/preflight before publishing an immutable runtime so
 restarts never depend on npm cache eviction or a moving tag.

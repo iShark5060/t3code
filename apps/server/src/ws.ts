@@ -4941,7 +4941,7 @@ const layerWsRpc = (
                     operation: "GitWorkflowService.removeWorktree",
                     command: "git worktree remove",
                     cwd: input.cwd,
-                    detail: "T3 Code did not create this worktree, so it was kept.",
+                    detail: "DAL Code did not create this worktree, so it was kept.",
                   }),
               ),
               Effect.andThen(

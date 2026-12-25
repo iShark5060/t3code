@@ -66,7 +66,7 @@ export class AgentDeviceStartError extends Schema.TaggedError<AgentDeviceStartEr
       this.reason === "command_failed"
         ? `Inspect daemon diagnostics in ${this.stateDir}.`
         : this.reason === "state_dir_unsafe"
-          ? "Make that folder writable only by you (for example `chmod go-w <folder>`), or start T3 Code with a base directory only you can write."
+          ? "Make that folder writable only by you (for example `chmod go-w <folder>`), or start DAL Code with a base directory only you can write."
           : `Inspect daemon.lock and daemon diagnostics in ${this.stateDir}. Stop older clients and daemons with their original CLI before manually repairing retained state.`;
     return `Agent tools failed to start${exit}. ${detail} ${recovery}`;
   }
