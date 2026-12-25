@@ -446,6 +446,10 @@
         object-fit: contain;
       }
 
+      html:not(.dark) #boot-shell-logo {
+        filter: brightness(0);
+      }
+
       #boot-shell-progress {
         position: absolute;
         top: calc(100% + 8px);
@@ -742,7 +746,7 @@
     <div id="root">
       <div id="boot-shell">
         <div id="boot-shell-card" aria-label="DAL Code splash screen">
-          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="DAL Code" />
+          <img id="boot-shell-logo" src="/logo-transparent.svg" alt="DAL Code" />
           <div id="boot-shell-progress" hidden>
             <p id="boot-shell-progress-title">Finishing update</p>
             <div id="boot-shell-progress-track" aria-hidden="true">
