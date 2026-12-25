@@ -104,7 +104,7 @@ export function desktopUpdateChannelOf(version: string): "latest" | "nightly" {
 }
 
 export function desktopDownloadPage(_channel: "latest" | "nightly"): string {
-  return "https://git.darkavianlabs.com/shark5060/t3code/releases";
+  return "https://git.darkavianlabs.com/Dark-Avian-Labs/code/releases";
 }
 
 /**

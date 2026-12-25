@@ -34,13 +34,13 @@ export default defineConfig({
   description:
     "How to install, use, and run DAL Code, the open-source control plane for coding agents.",
   logo: { image: "/logo.svg", text: "Code", href: "https://darkavianlabs.com" },
-  github: { owner: "shark5060", repo: "t3code", dir: "apps/docs" },
+  github: { owner: "Dark-Avian-Labs", repo: "code", dir: "apps/docs" },
   theme: { mode: "dark", toggle: false },
   content: { root: DOCS_ROOT },
   navigation: {
     sidebar: sidebarFromReadme(),
     actions: [
-      { href: "https://git.darkavianlabs.com/shark5060/t3code/releases", label: "Download" },
+      { href: "https://git.darkavianlabs.com/Dark-Avian-Labs/code/releases", label: "Download" },
     ],
     // The footer lists GitHub as a text link, like t3.codes.
     repo: false,
@@ -49,8 +49,8 @@ export default defineConfig({
   footer: {
     copyright: `© ${new Date().getFullYear()} T3 Tools Inc and Lutz Schwemer Panchez (https://darkavianlabs.com) · MIT licensed`,
     links: [
-      { label: "Source", href: "https://git.darkavianlabs.com/shark5060/t3code" },
-      { label: "Download", href: "https://git.darkavianlabs.com/shark5060/t3code/releases" },
+      { label: "Source", href: "https://git.darkavianlabs.com/Dark-Avian-Labs/code" },
+      { label: "Download", href: "https://git.darkavianlabs.com/Dark-Avian-Labs/code/releases" },
     ],
   },
   ai: { openInChat: false },
