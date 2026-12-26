@@ -233,7 +233,9 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
 function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
   return (
     <span className="inline-flex min-w-0 items-baseline gap-1 text-sm font-medium tracking-tight">
-      <T3AppIcon className="mr-0.5 size-5 shrink-0 self-center" />
+      <T3AppIcon
+        className={cn("mr-0.5 size-5 shrink-0 self-center", onBackdrop && "light:invert-0")}
+      />
       <T3Wordmark aria-label="DAL" className="h-[1cap] w-auto shrink-0" />
       <span
         className={cn(

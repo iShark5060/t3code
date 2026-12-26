@@ -578,12 +578,14 @@ const renderIos = Effect.fn("iconExport.renderIos")(function* (
 const renderAppIcons = Effect.fn("iconExport.renderAppIcons")(function* (repositoryRoot: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const sourcePath = path.join(repositoryRoot, BRAND_ASSET_PATHS.productionLogoSvg);
-  const logo = Buffer.from(yield* fs.readFile(sourcePath));
-  const render = (size: number, inset = 0) =>
+  const logoPath = path.join(repositoryRoot, BRAND_ASSET_PATHS.productionLogoSvg);
+  const markPath = path.join(repositoryRoot, "assets/prod/logo-transparent.svg");
+  const logo = Buffer.from(yield* fs.readFile(logoPath));
+  const mark = Buffer.from(yield* fs.readFile(markPath));
+  const render = (size: number, { inset = 0, transparent = false } = {}) =>
     Effect.tryPromise({
       try: () => {
-        const image = sharp(logo, { density: 288 }).resize(size - 2 * inset);
+        const image = sharp(transparent ? mark : logo, { density: 288 }).resize(size - 2 * inset);
         if (inset)
           image.extend({
             top: inset,
@@ -594,7 +596,12 @@ const renderAppIcons = Effect.fn("iconExport.renderAppIcons")(function* (reposit
           });
         return image.png().toBuffer();
       },
-      catch: (cause) => new IconExportRenditionError({ sourcePath, expectedSize: size, cause }),
+      catch: (cause) =>
+        new IconExportRenditionError({
+          sourcePath: transparent ? markPath : logoPath,
+          expectedSize: size,
+          cause,
+        }),
     });
   const layers = yield* Effect.forEach(WINDOWS_ICON_SIZES, (size) =>
     render(size).pipe(Effect.map((contents) => ({ size, contents }))),
@@ -605,7 +612,7 @@ const renderAppIcons = Effect.fn("iconExport.renderAppIcons")(function* (reposit
   });
   const icons = {
     universal: yield* render(1024),
-    macos: yield* render(1024, 100),
+    macos: yield* render(1024, { inset: 100 }),
     appleTouch: yield* render(180),
     webIcon192: yield* render(192),
     webIcon512: yield* render(512),
@@ -621,10 +628,16 @@ const renderAppIcons = Effect.fn("iconExport.renderAppIcons")(function* (reposit
     }
   }
   generated.set("apps/web/public/favicon.svg", logo);
-  generated.set(
-    "apps/web/public/logo-transparent.svg",
-    Buffer.from(yield* fs.readFile(path.join(repositoryRoot, "assets/prod/logo-transparent.svg"))),
-  );
+  generated.set("apps/web/public/logo-transparent.svg", mark);
+  generated.set("apps/docs/public/logo.svg", mark);
+  generated.set("apps/docs/public/favicon.ico", ico);
+  generated.set("apps/docs/public/apple-touch-icon.png", icons.appleTouch);
+  for (const size of [512, 1024]) {
+    generated.set(
+      `assets/prod/logo-transparent-${size}.png`,
+      yield* render(size, { transparent: true }),
+    );
+  }
   for (const override of DEVELOPMENT_PUBLIC_ICON_OVERRIDES) {
     const sourceContents = generated.get(override.sourceRelativePath);
     if (sourceContents === undefined) {

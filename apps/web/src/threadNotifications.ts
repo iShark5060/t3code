@@ -48,11 +48,11 @@ export function setNotificationBadge(count: number) {
     canvas.width = canvas.height = 64;
     const context = canvas.getContext("2d");
     if (context) {
-      context.fillStyle = "#e5484d";
+      context.fillStyle = bridge ? "white" : "#e5484d";
       context.beginPath();
       context.arc(32, 32, 28, 0, Math.PI * 2);
       context.fill();
-      context.fillStyle = "white";
+      context.fillStyle = bridge ? "black" : "white";
       context.font = `600 ${count > 9 ? 30 : 40}px "Segoe UI", sans-serif`;
       context.textAlign = "center";
       context.textBaseline = "middle";
