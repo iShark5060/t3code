@@ -239,8 +239,9 @@ jobs:
         run: |
           set -euo pipefail
           export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/packages.md"
+          # cached-tests.test.ts spawns a nested `vp run`, which cannot run inside an outer fspy-traced task.
           # shellcheck disable=SC2086
-          vp run test:cached -- --group-size 16 --concurrency 5 $PACKAGE_DIRS
+          vp run test:cached -- --group-size 16 --concurrency 5 --uncached scripts/lib/cached-tests.test.ts $PACKAGE_DIRS
 
       - name: Validation summary
         if: always() && !cancelled()
