@@ -1,11 +1,11 @@
 # Brand icons
 
 `prod/logo.svg` is the DAL Code app icon for desktop and web in every channel.
-The startup screen uses `prod/logo-transparent.svg` so the theme background shows through.
+Use `prod/logo-transparent.svg` for in-app logos, including the startup screen and sidebar.
 
 Run `vp run icons:export` from the repository root after changing either SVG.
-It regenerates the web assets in `apps/web/public`, the channel copies, and the desktop
-icons, including the Windows ICO and the 1024px macOS PNG with a 100px inset.
+It regenerates the web and docs icons, the 512px and 1024px transparent PNGs, and each
+channel's desktop icons, including the Windows ICO and the 1024px macOS PNG with a 100px inset.
 Run `vp run icons:check` to verify the generated files without changing them.
 Do not edit the generated PNG or ICO files directly.
 

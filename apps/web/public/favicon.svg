@@ -5,47 +5,333 @@
         <path d="M410.353,0C466.453,0 512,45.547 512,101.647L512,410.353C512,466.453 466.453,512 410.353,512L101.647,512C45.547,512 0,466.453 0,410.353L0,101.647C0,45.547 45.547,0 101.647,0L410.353,0Z"/>
         <path d="M410.353,0C466.453,0 512,45.547 512,101.647L512,410.353C512,466.453 466.453,512 410.353,512L101.647,512C45.547,512 0,466.453 0,410.353L0,101.647C0,45.547 45.547,0 101.647,0L410.353,0ZM410.353,1.042L101.647,1.042C46.121,1.042 1.042,46.121 1.042,101.647L1.042,410.353C1.042,465.879 46.121,510.958 101.647,510.958L410.353,510.958C465.879,510.958 510.958,465.879 510.958,410.353L510.958,101.647C510.958,46.121 465.879,1.042 410.353,1.042Z"/>
     </g>
-    <g id="Cleann-Feather-Lower" affinity:id="Cleann Feather Lower" transform="matrix(0.149538,0,0,0.149538,1.588498,-10)">
+    <g transform="matrix(1,0,0,1,0,-16)">
+                <defs>
+                    <mask id="Mask">
+                        <g transform="matrix(6.687272,-0,-0,6.687272,-10.622721,173.869076)"><image id="_Image2" width="512px" height="512px" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAAAAADRE4smAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAFPklEQVR4nO3dQY7CMBAAQYzy/y+zP9g5WJYRXXUNJJFozW3M+rwoe99+Ae4SQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIO65/QLsWcP1z3DdBIgTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIG5N++Psmfb3J6d/HxMgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4C45/YL7O7PT3b362/v90/P372/CRAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQNw6/f/0t/f/T+/XT26fLzAxAeIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiHt2b3B7/313///09ye3zzcwAeIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiFun999vO33+wOnnn2YCxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQ90wf+PXzA6b3//b9/l0mQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcevX99/5nwkQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNA3B8r5Rn/W38bbAAAAABJRU5ErkJggg=="/>
+                        </g>
+                    </mask>
+                </defs>
+                <defs>
+                    <mask id="Mask1">
+                        <g transform="matrix(6.687272,-0,-0,6.687272,56.25,106.996354)"><image id="_Image4" width="512px" height="512px" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAAAAADRE4smAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAFK0lEQVR4nO3cUQrCMBQAQSO9/5X1CAFDjHVnfgs2leX9vYzXg7Ln6QNwlgDiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBx1+kD3N2YPH995RSfMwHiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogbv76/vrp/f/f9/d1MgDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4n7+foBVs/sBZv79/zEB4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIu04fYLa/P9vPt/+/xgSIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBu+/0Au/f/d98f8O9MgDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4sZsv375BZt/f2b3992dCRAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQNx1+gCr7P+vMQHiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogb9uvbTIA4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADi3qhCEv+vUfWaAAAAAElFTkSuQmCC"/>
+                        </g>
+                    </mask>
+                </defs>
+            <defs>
+                <mask id="Mask2">
+                    <g id="Pixel-Lower" affinity:id="Pixel Lower" transform="matrix(1,-0,-0,1,-0,16)"><image id="_Image5" width="512px" height="512px" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAAAAADRE4smAAAACXBIWXMAAA7EAAAOxAGVKw4bAAADQUlEQVR4nO3cOW4DQQwAQcn//7P1BAZjYlbuqlTQHtjGZOTrBQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8D+9bz8AZ36H36cP/PNXD8J3EkCcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSDOfoBl0/z+ZPsDOQHiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAoi7vh/gdH5+cvqCt+f7p/ufXt8JECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNA3Pp+gNvz/9vz9ZPb+wUmToA4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOKOx89vz7+fzv9v/39ye7+BEyBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngLhxvPx0/v227f0D2/ff5gSIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSDueHz96fsDphecnv/p8/2nnABxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcS9nz7fzy4nQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHEfCccT2NkbtzgAAAAASUVORK5CYII="/>
+                    </g>
+                </mask>
+            </defs>
+            <defs>
+                <mask id="Mask3">
+                    <g id="Pixel-Upper" affinity:id="Pixel Upper" transform="matrix(1,-0,-0,1,-0,16)"><image id="_Image6" width="512px" height="512px" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAAAAADRE4smAAAACXBIWXMAAA7EAAAOxAGVKw4bAAADKklEQVR4nO3cMQ7CQAwAQUD8/8vQ01xxOplkZ1oKnGjlznk8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgF/P6QGu7rP4/d9f8Gt6AGYJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEEPfv5+vb9/dXv98/zQaIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSDu9ufxq+8DrNz9BdkAcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHEjZ+/r+73VwO6/99jA8QJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEEPc+/Qen7/9Pfz/g7myAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiVuf126bv848/4MXZAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxL2nB9jl/n+PDRAngDgBxAkgTgBxAogTQJwA4gQQJ4A4AcQJIE4AcQKIE0CcAOIEECeAOAHECSBOAHECiBNAnADiBBAngDgBxAkgTgBxAogTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA3MDzMz0Bo17TAzBLAHECiBNAnADiBBAngDgBxAkgTgBxAogTQJwA4gQQJ4C4L+1GDN5pcPIYAAAAAElFTkSuQmCC"/>
+                    </g>
+                </mask>
+            </defs>
         <defs>
-            <mask id="Mask">
-                <g transform="matrix(6.687272,-0,-0,6.687272,-10.622721,66.872721)"><image id="_Image1" width="512px" height="512px" xlink:href="data:image/png;base64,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"/>
+            <mask id="Mask4">
+                <g transform="matrix(1,-0,-0,1,-0,16)"><image id="_Image7" width="512px" height="512px" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAAAAADRE4smAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAOU0lEQVR4nO3df2zU9R3H8fd9W0qFtjSCILC6AnaLDh3dD5QSf2wxc9MlRgGJjmT+4bIthpnpoiYmDFyIcYozurklGn/FbYCgf81JsjnFWMApNC6SmKpUjEWkkLb8Kgft7Y/+bu/3fe/7pvd6Pv6hvd5d38nnyff7vd7d92JWJHXXXNZQPXXKOZMnTSoLYsX6LSUt0dd7Jn7q5InjR1t3/euzIv2S8JemcukVjQ1zqoPQ71hbX/eB1j1vvd0T9v2GG0DtbTcuqgn1HjFad8vW57rDvMPwAqhcdfO3zw3t3pDakfc2vxjaliCkABrXNJ3Hjj46iUPND+wJ5Z7CWLWZa1fMCOFukJuOTWs7Cr+XggMov/MXC/i/7yPx8ZNPnCnwPgpcu+vvX1xW4AQoRO876/9R0B0UFMDq304v6JcjDIfXPVHArfMPILjvnmkF/GKEp+uhh/ryvW2+AZT/bvXUfH8nQnf88TV5HgzkF0DFhtsr8/t9KJKep++O53O7vA7h1v1zSXk+t0PxlC++r+yNPG6Xxxagaev5efwiFN+B5c053ybnAKq2XJvzL0FUti0/luMtcn3S7u7DrP9Z7NrDv87xFrltARa9Up/j/SNqbTe25HL1XLYAwTO763MbBtGr3/1MLouawxZg1o55OU8DD580Hcz6utnHsnw/6z9BzN9/U9bXzTaA4IWXKvKbBtGr2Pp8tgub5S5g9o6v5j0NPLQ1HcjqetmFsuJT1n+CqW9bkdX1svpT8KOP8qT/hFO2Ytq2LK6WzS5g48pCh4GLjbdkvk7mAII3rghhFnjY/r2MrxPIGEBFy0XhDAMHexszPUecKYDaD+aENQwctH+jM/0VMjwKqNvH+k9oc/bVpb9C+gAWflgb4jBwUPvhwrQ/T7sLqPvwnFCHgYeTX0/3zuJ0AdTu4/9/Keicl+Y4IE0AFez/S0T7vNSPBVIfAwQtrH+JmLMnzTKn/Ml/ePxfMi5+PeWPUgaw8cqijAIXV/091U9SPcvzh9uLNApcLEz1zFCKAFZsKN4s8LBk796klyd/FDD700nFHAYO4vVJXyGS9Bgg2MH6l5yK5uRrnezC53j9TwmqfzbZpcl2ActfKvIo8LHs5fGXJQlg1n5e/1ua4heMf7/A+F1AsIP1L1HJDgPGX/I07/8oWfOfGnfRuF3Aot2c9K10Jb419p2j41Z7X300o8BF29jt+9i/BN59c1SjwENt987RF4zZAlQd5giwtMWnjz6HyJiDwC2sf4mr2Dz6+9FbgKa3IxwFLhJNo3YCowNonx3pLPDQPnfkd6MOAtf9ONpR4KE69saI70ZuASqO8SSggtNVI14jOvIgcAPrL2HSIyO+GbEFKD/K+X819FQPn1l6xDHA+qujHwUeyif9e+jr4S1A0M3531Ucrxk6b8DwMcB9rL+MqfcOfTm8Bejk8z90dA2963NoC7Ca9Rcy7Y7Br4a2AB18/pOSjvMGvhjcAlzP+kuZcd3AF4NbgOYlXqPARfPS/n8HAijv4VSQWnor+/8YNLALuJP1F1O2uv/fgS1A64V+o8BF69fMbDCAmV/wUmA1iZkdZoPPBTz8XddZ4CA29VWzwS3AoRmus8BD/58CAjOzRtZf0IxFZgMBrPGdBD7WmA3sAg7O9J0ELg6eb/0BTDnGYwBFiSk9/buAW1l/SbFbrT8A3g4oaqX17wIOn+s9CVwcmW4WM6vp8h4ETqZ1W2B2m/cY8PJTs8BsmfcY8LLMLGbWVeM9B5x01VrMKk96jwE3k+OBLfUeAn6WWmB8LqiwKy2wRu8h4KfRAmvwHgJ+GiwwPhpK2ByLWW+GT49FCesrC+pYf2HB3OAa7xng6ZrgMu8R4OnygAcB0hqCau8R4Kk64MQw0qqCKd4jwNOU4BzvEeCpMpjsPQI8TQ44Pay0CgLQNing1CDSymJ9vC1IWSKW8B4BrnguUBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEEYA4AhBHAOIIQBwBiCMAcQQgjgDEBQnvCeApEfR5jwBPfUGv9wjw1Buc9h4Bnk4TgLZ4cMp7BHg6FZz0HgGeeoIT3iPA04nguPcI8HQsOOo9AjwdDVq9R4Cn1mCX9wjwtDNWt997Bjj6Ssx6eUJQV19ZYBwFCuu2wNq9h4CfdguMhwHCWi2wPd5DwM8eC+wt7yHgZ7vFrJKng3RNjgfW0+09Bbx0xS0wa/EeA15azAKzrd5jwMtWs5hZTZf3HHAyrdsCs+4j3nPAx5Hu/ncGvec9CHy8a/0BbPYeBD42mVnMzCpPxLxHgYPElJ7+LUDPIe9R4OHLHht4d3Cz8yRw0WzWvwuwxt2+k8BFY4sNBGCHZviOAgcd55kNniDiJddJ4GKTmQ1uAWZ+weMANYmZHWaDW4AvP3adBQ4+6jCzoXME/cVxErj4c/8/A5v+8p4yv1HgoLfyjJkNbQHOvOM4Cxzs6l//odPErXebBC4GF3zo6L9jutMk8ND/RwAzG9r1n/yR0yjwcM9/B74YfvzfOc1nFDjoqh38avidob93mQQuHhr6angLEHRP9RgFDo7XDJ0gdngL0PeEyyxw8PjwCYJHPAdQfrTSYRZEr6f6zNDXI84OceZph1ng4Knh9R+5BbCKY5MinwXRO10VH/5m5Plh4g9GPgscrB+x/jb6dQDts6MdBQ7a5478bvQZopZHOgk8JJaN+nZ0AM3bohwFHl7bOerbMS8FqzpcEeEsiN6pGcdGfT/mdSDxkz+IcBhE757to78f92LQffURTQIPbfPGXDDuNKE38jlyJSxxw9hLxgXQ8lwkk8DFs++PvWT8+wGCj8ZuJVAqPmkY9zGRSd4QMms/jwRKU/yCg+MuS3Kq8IM/iWAWOLhl/PqPfRhoZmZ7F3yz6LMgei8ke64n6XsCg4/rizsKHLQtSPY50cnfFDq7jcOAUhOvP5Ds4uQfF3JgVVFngYNVSdc/6TGAme2dtqSIsyB6Gx5Lfnmq94Ruu2hh0WZB9Db+PMUPUp8Y4s0rizMKHLx5daqfpA4g+N/FxRgFDvZekuwBgJmlC8Aq9s0pxjCI3Ofz4yl/lu7cQLX7atP8FBNF57zO1D9M96mRnZfyaTIl4OSladY/bQD22WIKmPBOLv4s3Y8znB6u7n32AhNb56Vp1z9TAFb7AUeCE9nnC9Nt/y3DLsDMOuftDW0YRG7v/AzrnzEAi1+yPdNVcLZ685LUj/8GZP7s+L6rNoUyDCK38eqUf/8Zks35IbfwzNCEtCHV3/9Hyu4k0Ste5PUBE018VVbngM/yLOGzm+sLmAXRa2tK/vz/WJmPAczM7MCCFwoYBpF7fkF265/tFsDMlv+V3cBEEb/l5WyvmsMHRczawTtGJoZPmpK8/juFLHcBZmYHL3yW9w1OAIlnGrJf/1y2AGa26JX63IZB5NpuGPf+v3Ry2AKYWcu8uzL+aQmeTt01L6f1z3ELYGZVm3/IB0ydrRKv3Xws87VGyWMxm7ZwLrGzU/uynZmvNEZuuwAzM2ues+507rdCsZ1eNzf39c9nC2BmFY/8jPMKn116nvpNXodn+e7Pyx/4FWeXP3scf2ztmczXSib/A7rg3nv5jJGzQ9eDD2d+3jeFgo7o71jLh07761j7pwJuXeBDuuvuv4xPnPTUu2v9qwXdQcGP6ctX//JC/jDgI/HRk3/Mc9c/JIy1m7F2JbuC6HVsXNdR+L2E9J930ZqmmWwHopP4svmBllDuKbxVq7x15XfODe3ekNqRdzf9rSesOwv3v23NbTct4rFhMXW1bH2+O8w7DH+7XbH0ysaGOTV5/I0ZafR1t7fu2f526E/GFm3HXff9yxuqq6ZUTq6YVBZweJCPRF/v6fipnhPHjrbufD39O/zy93/SxAw+hWAr+QAAAABJRU5ErkJggg=="/>
                 </g>
             </mask>
         </defs>
-        <g mask="url(#Mask)">
-            <g transform="matrix(4.166667,0,0,4.166667,3075.49625,3045.040833)">
-                <path d="M0,-342.526C-14.064,-291.282 -32.658,-245.18 -65.952,-204.5C-98.614,-163.846 -145.987,-128.633 -202.913,-99.592C-259.182,-70.573 -325.003,-47.723 -379.892,-32.246C-434.124,-16.794 -477.41,-8.692 -473.885,-9.598C-412.236,-36.236 -289.086,-65.311 -199.803,-114.297C-105.751,-163.437 -45.592,-232.512 0,-342.526M-1.062,-372.894C-11.444,-366.259 -24.789,-349.385 -48.325,-367.755C-47.91,-367.772 -84.339,-340.101 -96.649,-327.058C-109.033,-313.979 -116.708,-282.207 -117.343,-280.987C-120.894,-279.718 -117.428,-253.843 -220.117,-218.405C-330.591,-183.306 -344.646,-178.369 -354.675,-167.354C-318.341,-178.069 -265.087,-174.592 -265.281,-174.686C-265.465,-174.748 -327.821,-162.324 -403.366,-146.685C-476.679,-130.751 -563.18,-111.601 -560.215,-91.501C-519.672,-110.021 -466.21,-103.034 -466.283,-103.146C-572.535,-84.275 -633.415,-49.382 -658.024,-18.581C-684.22,12.122 -674.154,38.717 -674.471,38.492C-657.932,81.043 -263.337,115.402 -181.98,-21.018C-176.978,-11.047 -153.869,1.129 -153.783,1.086C-154.967,1.306 -3.57,-16.304 25.805,-174.369C26.232,-174.479 31.954,-195.818 32.724,-228.486C34.187,-261.292 34.969,-330.596 28.453,-354.089C21.937,-377.582 44.619,-432.757 49.987,-444.931C49.902,-444.92 48.621,-457.928 46.4,-457.38C44.021,-456.812 9.322,-379.528 -1.062,-372.894" style="fill:white;fill-rule:nonzero;stroke:black;stroke-width:1.67px;"/>
-            </g>
-        </g>
-    </g>
-    <g id="Clean-Feather-Upper" affinity:id="Clean Feather Upper" transform="matrix(0.149538,0,0,0.149538,-8.411502,0)">
-        <defs>
-            <mask id="Mask1">
-                <g transform="matrix(6.687272,-0,-0,6.687272,56.25,-0)"><image id="_Image2" width="512px" height="512px" xlink:href="data:image/png;base64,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"/>
+        <g mask="url(#Mask4)">
+            <g id="Cleann-Feather-Lower" affinity:id="Cleann Feather Lower" transform="matrix(0.149538,0,0,0.149538,1.588498,-10)">
+                <g mask="url(#Mask)">
+                    <g transform="matrix(4.166667,0,0,4.166667,3075.49625,3111.913555)">
+                        <path d="M0,-342.526C-14.064,-291.282 -32.658,-245.18 -65.952,-204.5C-98.614,-163.846 -145.987,-128.633 -202.913,-99.592C-259.182,-70.573 -325.003,-47.723 -379.892,-32.246C-434.124,-16.794 -477.41,-8.692 -473.885,-9.598C-412.236,-36.236 -289.086,-65.311 -199.803,-114.297C-105.751,-163.437 -45.592,-232.512 0,-342.526M-1.062,-372.894C-11.444,-366.259 -24.789,-349.385 -48.325,-367.755C-47.91,-367.772 -84.339,-340.101 -96.649,-327.058C-109.033,-313.979 -116.708,-282.207 -117.343,-280.987C-120.894,-279.718 -117.428,-253.843 -220.117,-218.405C-330.591,-183.306 -344.646,-178.369 -354.675,-167.354C-318.341,-178.069 -265.087,-174.592 -265.281,-174.686C-265.465,-174.748 -327.821,-162.324 -403.366,-146.685C-476.679,-130.751 -563.18,-111.601 -560.215,-91.501C-519.672,-110.021 -466.21,-103.034 -466.283,-103.146C-572.535,-84.275 -633.415,-49.382 -658.024,-18.581C-684.22,12.122 -674.154,38.717 -674.471,38.492C-657.932,81.043 -263.337,115.402 -181.98,-21.018C-176.978,-11.047 -153.869,1.129 -153.783,1.086C-154.967,1.306 -3.57,-16.304 25.805,-174.369C26.232,-174.479 31.954,-195.818 32.724,-228.486C34.187,-261.292 34.969,-330.596 28.453,-354.089C21.937,-377.582 44.619,-432.757 49.987,-444.931C49.902,-444.92 48.621,-457.928 46.4,-457.38C44.021,-456.812 9.322,-379.528 -1.062,-372.894" style="fill:url(#_Linear1);fill-rule:nonzero;stroke:black;stroke-width:1.67px;"/>
+                    </g>
                 </g>
-            </mask>
-        </defs>
-        <g mask="url(#Mask1)">
-            <g transform="matrix(4.166667,0,0,4.166667,2409.159167,1904.649167)">
-                <path d="M0,-342.041C-151.956,-252.999 -330.057,-21.33 -330.057,-21.33C-330.057,-21.33 -250.351,-210.286 0,-342.041M-203.088,-282.958C-258.586,-240.249 -339.805,-145.609 -364.24,-90.714C-340.098,-106.77 -325.688,-100.325 -325.688,-100.325C-325.688,-100.325 -320.846,-95.112 -330.887,-95.924C-340.915,-96.729 -368.609,-74.826 -377.332,-48.307C-386.068,-21.788 -387.63,-2.59 -387.63,-2.59C-387.63,-2.59 -405.349,107.985 -290.468,28.563C-270.897,17.19 -172.881,-86.847 -135.803,-113.48C-98.739,-140.115 -96.958,-161.928 -96.958,-161.928C-96.958,-161.928 -79.99,-217.894 -79.083,-198.244C-79.083,-198.244 -81.78,-174.009 -79.584,-173.046C-77.388,-172.083 -61.38,-186.497 -38.445,-212.083C-15.52,-237.671 83.095,-338.152 63.016,-377.552C87.779,-398.602 236.43,-442.102 237.833,-440.445C237.833,-440.445 231.208,-445.38 219.947,-450.026C210.162,-445.762 127.03,-427.915 32.793,-375.822C-2.83,-380.475 -77.509,-361.273 -88.039,-355.984C-98.556,-350.683 -53.205,-347.007 -53.205,-347.007C-43.488,-342.519 -142.198,-331.899 -203.088,-282.958" style="fill:white;fill-rule:nonzero;stroke:black;stroke-width:1.67px;"/>
+            </g>
+            <g id="Clean-Feather-Upper" affinity:id="Clean Feather Upper" transform="matrix(0.149538,0,0,0.149538,-8.411502,0)">
+                <g mask="url(#Mask1)">
+                    <g transform="matrix(4.166667,0,0,4.166667,2409.159167,1904.649167)">
+                        <path d="M0,-342.041C-151.956,-252.999 -330.057,-21.33 -330.057,-21.33C-330.057,-21.33 -250.351,-210.286 0,-342.041M-203.088,-282.958C-258.586,-240.249 -339.805,-145.609 -364.24,-90.714C-340.098,-106.77 -325.688,-100.325 -325.688,-100.325C-325.688,-100.325 -320.846,-95.112 -330.887,-95.924C-340.915,-96.729 -368.609,-74.826 -377.332,-48.307C-386.068,-21.788 -387.63,-2.59 -387.63,-2.59C-387.63,-2.59 -405.349,107.985 -290.468,28.563C-270.897,17.19 -172.881,-86.847 -135.803,-113.48C-98.739,-140.115 -96.958,-161.928 -96.958,-161.928C-96.958,-161.928 -79.99,-217.894 -79.083,-198.244C-79.083,-198.244 -81.78,-174.009 -79.584,-173.046C-77.388,-172.083 -61.38,-186.497 -38.445,-212.083C-15.52,-237.671 83.095,-338.152 63.016,-377.552C87.779,-398.602 236.43,-442.102 237.833,-440.445C237.833,-440.445 231.208,-445.38 219.947,-450.026C210.162,-445.762 127.03,-427.915 32.793,-375.822C-2.83,-380.475 -77.509,-361.273 -88.039,-355.984C-98.556,-350.683 -53.205,-347.007 -53.205,-347.007C-43.488,-342.519 -142.198,-331.899 -203.088,-282.958" style="fill:url(#_Linear3);fill-rule:nonzero;stroke:black;stroke-width:1.67px;"/>
+                    </g>
+                </g>
+            </g>
+            <g mask="url(#Mask2)">
+                <g transform="matrix(1,0,0,1,480,160)">
+                    <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                </g>
+                <g transform="matrix(1,0,0,1,0,192)">
+                    <g transform="matrix(1,0,0,1,448,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,480,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                </g>
+                <g transform="matrix(1,0,0,1,416,224)">
+                    <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                </g>
+                <g transform="matrix(1,0,0,1,0,256)">
+                    <g transform="matrix(1,0,0,1,384,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,416,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,448,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                </g>
+                <g transform="matrix(1,0,0,1,0,288)">
+                    <g transform="matrix(1,0,0,1,320,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,416,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                </g>
+                <g transform="matrix(1,0,0,1,0,320)">
+                    <g transform="matrix(1,0,0,1,256,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,288,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,384,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,448,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                </g>
+                <g transform="matrix(1,0,0,1,0,352)">
+                    <g transform="matrix(1,0,0,1,128,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,160,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,224,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,256,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,320,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,352,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,384,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                </g>
+                <g transform="matrix(1,0,0,1,0,384)">
+                    <g transform="matrix(1,0,0,1,96,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,192,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,256,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,288,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,320,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,416,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,448,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                </g>
+                <g transform="matrix(1,0,0,1,0,416)">
+                    <g transform="matrix(1,0,0,1,64,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,128,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,224,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,256,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,288,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,352,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,384,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,416,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                </g>
+                <g transform="matrix(1,0,0,1,0,448)">
+                    <g transform="matrix(1,0,0,1,32,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,64,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,160,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,192,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,288,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,320,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                </g>
+                <g transform="matrix(1,0,0,1,0,480)">
+                    <g transform="matrix(1,0,0,1,64,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,96,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,192,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,256,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                </g>
+            </g>
+            <g mask="url(#Mask3)">
+                <g>
+                    <g transform="matrix(1,0,0,1,416,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,480,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                </g>
+                <g transform="matrix(1,0,0,1,0,32)">
+                    <g transform="matrix(1,0,0,1,288,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,320,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,384,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                </g>
+                <g transform="matrix(1,0,0,1,0,64)">
+                    <g transform="matrix(1,0,0,1,224,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,256,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,320,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,384,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                </g>
+                <g transform="matrix(1,0,0,1,0,96)">
+                    <g transform="matrix(1,0,0,1,224,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,288,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,320,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,352,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                </g>
+                <g transform="matrix(1,0,0,1,0,128)">
+                    <g transform="matrix(1,0,0,1,160,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,192,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,256,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,320,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                </g>
+                <g transform="matrix(1,0,0,1,0,160)">
+                    <g transform="matrix(1,0,0,1,128,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,192,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,224,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,256,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,288,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                </g>
+                <g transform="matrix(1,0,0,1,0,192)">
+                    <g transform="matrix(1,0,0,1,128,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,192,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,256,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                </g>
+                <g transform="matrix(1,0,0,1,0,224)">
+                    <g transform="matrix(1,0,0,1,96,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,160,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,224,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                </g>
+                <g transform="matrix(1,0,0,1,0,256)">
+                    <g transform="matrix(1,0,0,1,96,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,160,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,192,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                </g>
+                <g transform="matrix(1,0,0,1,0,288)">
+                    <g transform="matrix(1,0,0,1,96,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                    <g transform="matrix(1,0,0,1,128,0)">
+                        <rect x="0" y="0" width="32" height="32" style="fill:white;"/>
+                    </g>
+                </g>
             </g>
         </g>
-    </g>
-    <g id="Pixel-Feather-Lower" affinity:id="Pixel Feather Lower" transform="matrix(1,0,0,1,10,-10)">
-        <rect x="448" y="336" width="16" height="16" style="fill:white;"/>
-        <rect x="400" y="352" width="16" height="16" style="fill:white;"/>
-        <rect x="448" y="384" width="16" height="16" style="fill:white;"/>
-        <rect x="320" y="304" width="16" height="16" style="fill:white;"/>
-        <rect x="288" y="320" width="16" height="16" style="fill:white;"/>
-        <path d="M416,400L432,400L432,416L416,416L416,432L400,432L400,416L416,416L416,400Z" style="fill:white;"/>
-        <path d="M336,368L352,368L352,384L368,384L368,400L352,400L352,416L368,416L368,432L384,432L384,464L368,464L368,448L352,448L352,464L304,464L304,448L288,448L288,496L256,496L256,480L272,480L272,464L240,464L240,496L224,496L224,512L96,512L96,496L112,496L112,480L80,480L80,464L64,464L64,448L48,448L48,464L16,464L16,448L48,448L48,416L64,416L64,432L80,432L80,400L96,400L96,384L112,384L112,368L128,368L128,384L112,384L112,400L144,400L144,368L176,368L176,352L224,352L224,336L256,336L256,352L288,352L288,384L304,384L304,400L320,400L320,416L288,416L288,384L256,384L256,368L240,368L240,352L224,352L224,384L208,384L208,368L176,368L176,384L208,384L208,400L224,400L224,384L256,384L256,400L240,400L240,432L224,432L224,416L192,416L192,400L176,400L176,416L128,416L128,432L96,432L96,464L144,464L144,496L160,496L160,448L144,448L144,432L160,432L160,448L176,448L176,464L192,464L192,480L176,480L176,496L192,496L192,480L208,480L208,496L224,496L224,448L192,448L192,432L224,432L224,448L272,448L272,432L256,432L256,416L288,416L288,432L320,432L320,416L336,416L336,448L352,448L352,416L336,416L336,400L320,400L320,384L336,384L336,368Z" style="fill:white;"/>
-    </g>
-    <g id="Pixel-Feather-Upper" affinity:id="Pixel Feather Upper">
-        <rect x="256" y="80" width="16" height="16" style="fill:white;"/>
-        <rect x="336" y="112" width="16" height="16" style="fill:white;"/>
-        <path d="M304,128L320,128L320,144L336,144L336,160L320,160L320,144L304,144L304,128Z" style="fill:white;"/>
-        <path d="M288,144L288,160L304,160L304,192L272,192L272,208L288,208L288,224L272,224L272,208L256,208L256,192L240,192L240,208L256,208L256,240L240,240L240,224L224,224L224,208L208,208L208,192L224,192L224,176L208,176L208,192L192,192L192,208L160,208L160,192L176,192L176,176L160,176L160,160L176,160L176,144L192,144L192,160L208,160L208,128L192,128L192,112L208,112L208,128L224,128L224,112L240,112L240,128L224,128L224,160L240,160L240,176L288,176L288,160L272,160L272,144L288,144Z" style="fill:white;"/>
-        <path d="M224,240L224,256L208,256L208,288L176,288L176,320L144,320L144,304L160,304L160,288L176,288L176,256L160,256L160,272L144,272L144,288L112,288L112,304L96,304L96,272L112,272L112,256L160,256L160,240L128,240L128,208L144,208L144,224L176,224L176,240L192,240L192,256L208,256L208,240L224,240Z" style="fill:white;"/>
     </g>
     <path id="Border" d="M410.353,0C466.453,0 512,45.547 512,101.647L512,410.353C512,466.453 466.453,512 410.353,512L101.647,512C45.547,512 0,466.453 0,410.353L0,101.647C0,45.547 45.547,0 101.647,0L410.353,0ZM410.353,1.042L101.647,1.042C46.121,1.042 1.042,46.121 1.042,101.647L1.042,410.353C1.042,465.879 46.121,510.958 101.647,510.958L410.353,510.958C465.879,510.958 510.958,465.879 510.958,410.353L510.958,101.647C510.958,46.121 465.879,1.042 410.353,1.042Z"/>
+    <defs>
+        <linearGradient id="_Linear1" x1="0" y1="0" x2="1" y2="0" gradientUnits="userSpaceOnUse" gradientTransform="matrix(726.099928,0,0,533.586737,-676.112928,-190.603473)"><stop offset="0" style="stop-color:rgb(230,230,230);stop-opacity:1"/><stop offset="1" style="stop-color:white;stop-opacity:1"/></linearGradient>
+        <linearGradient id="_Linear3" x1="0" y1="0" x2="1" y2="0" gradientUnits="userSpaceOnUse" gradientTransform="matrix(626.447804,0,0,507.295598,-388.614804,-196.378201)"><stop offset="0" style="stop-color:rgb(230,230,230);stop-opacity:1"/><stop offset="1" style="stop-color:white;stop-opacity:1"/></linearGradient>
+    </defs>
 </svg>

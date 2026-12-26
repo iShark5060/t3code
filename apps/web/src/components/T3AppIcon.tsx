@@ -1,5 +1,5 @@
-import appIconUrl from "../../../../assets/prod/logo.svg";
+import { cn } from "../lib/utils";
 
 export function T3AppIcon(props: { readonly className?: string }) {
-  return <img src={appIconUrl} alt="" className={props.className} />;
+  return <img src="/logo-transparent.svg" alt="" className={cn("light:invert", props.className)} />;
 }
