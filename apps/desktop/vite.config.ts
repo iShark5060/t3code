@@ -10,6 +10,7 @@ import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 
 const repoEnv = loadRepoEnv();
 const domTests = ["src/preview/PickPreload.test.ts"];
+const vitestCacheDir = process.env.T3_VITEST_CACHE_DIR?.trim() || undefined;
 
 // Install only bundle externals; the server bundle already carries its dependency tree.
 const isMainProcessExternal = (id: string) =>
@@ -198,6 +199,7 @@ export default defineConfig({
     },
   ],
   test: {
+    ...(vitestCacheDir ? { fsModuleCachePath: vitestCacheDir } : {}),
     // The Windows lane runs workspace suites concurrently; filesystem-heavy
     // desktop integration tests can exceed Vitest's 5 second default there.
     testTimeout: 15_000,

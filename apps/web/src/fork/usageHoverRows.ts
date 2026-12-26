@@ -39,7 +39,7 @@ export interface UsageHoverRow {
   readonly bars: readonly UsageHoverBar[];
 }
 
-export function shortUsageLabel(window: ServerProviderUsageWindow): string {
+function shortUsageLabel(window: ServerProviderUsageWindow): string {
   const named = NAMED_SHORT[window.id];
   if (named) return named;
   if (window.label.includes(" · ")) return window.label.split(" · ").slice(1).join(" · ");
